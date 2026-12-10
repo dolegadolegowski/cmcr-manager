@@ -91,7 +91,8 @@ struct LabSpeedAppTests {
         try? await Task.sleep(nanoseconds: 700_000_000)
         #expect(runner.count == 0)
         model.lessonInProgress = false
-        #expect(await AppTestEnvironment.wait() { runner.count == 1 })
+        // Also until the queue is drained, so the shared speed-test slot is free for the next test.
+        #expect(await AppTestEnvironment.wait() { runner.count == 1 && model.speedDrain == nil })
     }
 
     @Test func switchedOffInSettingsNothingIsQueued() {
