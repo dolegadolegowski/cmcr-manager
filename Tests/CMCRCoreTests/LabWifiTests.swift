@@ -126,6 +126,28 @@ import Testing
         #expect(unknownLab.summary(lab: lab).hasPrefix("pominięty – "))
     }
 
+    /// Hidden name, wired to the app: the others go, but the current network may be one of them – the confirmation
+    /// must say so instead of promising it stays (przegląd LAB-06).
+    @Test func forgetPlanWarnsWhenTheCurrentNameIsHidden() {
+        let lab = "Szkoła"
+        let hiddenWired = WiFiForgetPlan(state: WiFiState(info: Self.info(hidden: true, preferred: ["Szkoła", "Dom"])), lab: lab)
+        #expect(hiddenWired.currentUnknown && hiddenWired.keptCurrent == nil && hiddenWired.remove == ["Dom"])
+        #expect(hiddenWired.summary(lab: lab) == "zapomni: „Dom”; " + WiFiForgetPlan.currentUnknownWarning)
+        #expect(WiFiForgetPlan.currentUnknownWarning.contains("rozłączy"))
+        // Nothing to remove: nothing to warn about.
+        let onlyLab = WiFiForgetPlan(state: WiFiState(info: Self.info(hidden: true, preferred: ["Szkoła"])), lab: lab)
+        #expect(onlyLab.currentUnknown && onlyLab.summary(lab: lab) == "nic do usunięcia")
+        // A known name, or not connected at all: no warning.
+        let known = WiFiForgetPlan(state: WiFiState(info: Self.info(preferred: ["Szkoła", "Dom"])), lab: lab)
+        #expect(!known.currentUnknown && !known.summary(lab: lab).contains("rozłączy"))
+        let down = WiFiForgetPlan(state: WiFiState(info: Self.info(link: "down", ssid: nil, preferred: ["Szkoła", "Dom"])), lab: lab)
+        #expect(!down.currentUnknown && down.remove == ["Dom"])
+        // Refused: no flag either.
+        let overWiFi = WiFiForgetPlan(state: WiFiState(info: Self.info(hidden: true, preferred: ["Szkoła", "Dom"], mgmt: "wifi")),
+                                      lab: lab)
+        #expect(overWiFi.refusal != nil && !overWiFi.currentUnknown)
+    }
+
     // MARK: - Setting
 
     @Test func settingDefaultsToNoCheckAndRoundTrips() throws {
@@ -180,10 +202,13 @@ import Testing
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let fakes = #"""
             _w_log() { printf '%s\n' "$*" >> "$W/log"; }
+            # sudo -n works only with a NOPASSWD rule (file nopasswd), as on a Mac prepared with --sudo-nopasswd.
             sudo() {
+              local n=0
               while [ $# -gt 0 ]; do
-                case "$1" in -A|-n|-k|-H) shift ;; -u|-g|-p|-C|-h) shift 2 ;; --) shift; break ;; -*) shift ;; *) break ;; esac
+                case "$1" in -n) n=1; shift ;; -A|-k|-H) shift ;; -u|-g|-p|-C|-h) shift 2 ;; --) shift; break ;; -*) shift ;; *) break ;; esac
               done
+              if [ $n = 1 ] && [ ! -e "$W/nopasswd" ]; then echo "sudo: a password is required" >&2; return 1; fi
               [ $# -eq 0 ] && return 0
               _w_log "sudo $*"
               "$@"
@@ -219,7 +244,16 @@ import Testing
               if [ -f "$W/up" ]; then printf '%s: flags=8863\n\tstatus: active\n' "$1"
               else printf '%s: flags=8863\n\tstatus: inactive\n' "$1"; fi
             }
-            route() { echo "   route to: $3"; echo "interface: $(cat "$W/route" 2>/dev/null || echo en0)"; }
+            # As macOS route: an IPv6 address only with -inet6 („bad address” otherwise), IPv4 only without it.
+            route() {
+              local six=0
+              [ "$1" = -n ] && shift; [ "$1" = get ] && shift; [ "$1" = -inet6 ] && { six=1; shift; }
+              case "$1" in
+                *:*) [ $six = 1 ] || { echo "route: bad address: $1" >&2; return 68; } ;;
+                *) [ $six = 0 ] || { echo "$1: nodename nor servname provided, or not known" >&2; return 1; } ;;
+              esac
+              echo "   route to: $1"; echo "interface: $(cat "$W/route" 2>/dev/null || echo en0)"
+            }
             wdutil() { _w_log "wdutil $*"; echo "    SSID                 : $(cat "$W/ssid.root" 2>/dev/null || echo '<redacted>')"; }
             security() {
               local a="" prev="" x
@@ -240,10 +274,10 @@ import Testing
         func read(_ name: String) -> String { (try? String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8)) ?? "" }
         func touch(_ name: String) throws { try write(name, "") }
 
-        func run(_ script: RemoteScript, password: String = "haslo") async -> CommandResult {
+        func run(_ script: RemoteScript, password: String = "haslo", client: String = "10.0.0.5") async -> CommandResult {
             await ProcessRunner.run("/bin/sh", ["-c", script.remoteCommand()],
                                     environment: ["BASH_ENV": dir.appendingPathComponent("fakes.sh").path, "W": dir.path,
-                                                  "SSH_CLIENT": "10.0.0.5 50000 22"],
+                                                  "SSH_CLIENT": "\(client) 50000 22"],
                                     stdin: Data((password + "\n").utf8), timeout: 60)
         }
 
@@ -311,6 +345,30 @@ import Testing
         #expect(!box.read("log").contains("sudo"))
     }
 
+    /// A Mac prepared with --sudo-nopasswd and no password stored in the app: the root read works too, as every
+    /// other use of sudo does (przegląd LAB-08).
+    @Test func hiddenNameIsReadAsRootWithPasswordlessSudo() async throws {
+        let box = try Box()
+        defer { box.remove() }
+        try #require(await box.guardFakes(), "atrapy nieaktywne – test przerwany")
+        try box.touch("up")
+        try box.touch("nopasswd")
+        try box.write("ssid", "<redacted>")
+        try box.write("ssid.root", "Hotspot")
+        try box.write("route", "en1")
+        try box.write("pref", "Szkoła\nHotspot\nDom")
+        let check = WiFiState(info: Self.keys(await box.run(Scripts.wifiCheck(), password: "")))
+        #expect(check.ssid == "Hotspot" && check.ssidSource == "wdutil")
+        #expect(box.read("log").contains("sudo wdutil info"), "\(box.read("log"))")
+        // The removal reads the name the same way: the current network stays, the confirmed other one goes.
+        let r = await box.run(Scripts.wifiForgetOthers(lab: "Szkoła", networks: ["Dom"]), password: "")
+        #expect(r.exitCode == 0 && box.read("pref") == "Szkoła\nHotspot\n", "\(r.stdoutText)\(r.stderrText)")
+        // Still never sudo in the periodic status.
+        try box.write("log", "")
+        let status = WiFiState(info: Self.keys(await box.run(RemoteScript(Scripts.wifiStatusLines), password: "")))
+        #expect(status.ssidHidden && !box.read("log").contains("sudo"), "\(box.read("log"))")
+    }
+
     @Test func forgetRemovesOnlyConfirmedOtherNetworks() async throws {
         let box = try Box()
         defer { box.remove() }
@@ -358,6 +416,55 @@ import Testing
         try box.write("route", "en0")
         r = await box.run(Scripts.wifiForgetOthers(lab: "Szkoła", networks: ["Hotspot"]))
         #expect(r.exitCode == 0 && box.read("pref") == "Szkoła\n", "\(r.stdoutText)\(r.stderrText)")
+    }
+
+    /// An imacNN.local name often resolves to IPv6 link-local, so SSH_CLIENT is then e.g. fe80::…%en0: macOS route
+    /// needs -inet6 for it (przegląd LAB-07).
+    @Test func managementOverIPv6() async throws {
+        let box = try Box()
+        defer { box.remove() }
+        try #require(await box.guardFakes(), "atrapy nieaktywne – test przerwany")
+        try box.touch("up")
+        try box.write("ssid", "<redacted>")
+        try box.write("pref", "Szkoła\nHotspot")
+        try box.write("route", "en0")
+        for client in ["fe80::1c2b:3a4d:5e6f:7081%en0", "2001:db8::5", "::ffff:10.0.0.5", "10.0.0.5"] {
+            let r = await box.run(RemoteScript(Scripts.wifiStatusLines), password: "", client: client)
+            #expect(WiFiState(info: Self.keys(r)).management == .other, "\(client): \(r.stdoutText)")
+        }
+        try box.write("route", "en1")
+        let overWiFi = await box.run(RemoteScript(Scripts.wifiStatusLines), password: "", client: "fe80::1%en1")
+        #expect(WiFiState(info: Self.keys(overWiFi)).management == .wifi, "\(overWiFi.stdoutText)")
+        // Hidden name, wired over IPv6: the others go (as over IPv4).
+        try box.write("route", "en0")
+        let r = await box.run(Scripts.wifiForgetOthers(lab: "Szkoła", networks: ["Hotspot"]), client: "fe80::1%en0")
+        #expect(r.exitCode == 0 && box.read("pref") == "Szkoła\n", "\(r.stdoutText)\(r.stderrText)")
+    }
+
+    /// The same with the real route of this Mac (read-only lookups of loopback addresses).
+    @Test func managementWithTheRealRouteCommand() async {
+        for client in ["127.0.0.1", "::1", "fe80::1%lo0", "::ffff:127.0.0.1"] {
+            let r = await ProcessRunner.run("/bin/bash", ["--noprofile", "--norc", "-c",
+                                                          Scripts.wifiFunctions + "\ncmcr_wifi_mgmt lo0"],
+                                            environment: ["SSH_CLIENT": "\(client) 50000 22", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"])
+            #expect(r.stdoutText == "wifi\n", "\(client): \(r.stdoutText)\(r.stderrText)")
+        }
+    }
+
+    @Test func forgetSaysWhenTheCurrentNameIsHidden() async throws {
+        let box = try Box()
+        defer { box.remove() }
+        try #require(await box.guardFakes(), "atrapy nieaktywne – test przerwany")
+        try box.touch("up")
+        try box.write("ssid", "<redacted>")
+        try box.write("pref", "Szkoła\nDom")
+        let r = await box.run(Scripts.wifiForgetOthers(lab: "Szkoła", networks: ["Dom"]), password: "haslo")
+        #expect(r.exitCode == 0 && r.stdoutText.contains("macOS ukrywa nazwę sieci, z którą iMac jest teraz połączony"),
+                "\(r.stdoutText)\(r.stderrText)")
+        try box.write("ssid", "Szkoła")
+        try box.write("pref", "Szkoła\nDom")
+        let known = await box.run(Scripts.wifiForgetOthers(lab: "Szkoła", networks: ["Dom"]))
+        #expect(known.exitCode == 0 && !known.stdoutText.contains("ukrywa"), "\(known.stdoutText)")
     }
 
     @Test func forgetReportsAFailedRemoval() async throws {

@@ -10,7 +10,8 @@ extension ScriptCode {
 /// networks the teacher confirmed.
 extension Scripts {
     /// Shell functions shared by the status probe, the check and the removal. Read-only, no sudo except
-    /// `cmcr_wifi_ssid_root`, which is used only when the administrator's password came with the script.
+    /// `cmcr_wifi_ssid_root`, which is used only when the administrator's password came with the script or sudo needs
+    /// none (NOPASSWD rule).
     static let wifiFunctions = #"""
     cmcr_hex() { printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n'; }
     # The Wi-Fi device by its hardware port name: an iMac with Ethernet has it on en1, not en0.
@@ -33,19 +34,26 @@ extension Scripts {
       if [ -n "$s" ]; then WIFI_SSID="$s"; WIFI_SRC=networksetup; return 0; fi
       return 1
     }
-    # The same as root (wdutil), only when the administrator's password came with the script.
+    # The same as root (wdutil), only when the administrator's password came with the script or sudo needs none
+    # (a NOPASSWD rule, setup --sudo-nopasswd) – as asroot itself. Never in the periodic status (cmcr_wifi_probe 0).
     cmcr_wifi_ssid_root() {
       local s
-      [ "$(id -u)" -eq 0 ] || [ -n "$CMCR_PW" ] || return 1
+      [ "$(id -u)" -eq 0 ] || [ -n "$CMCR_PW" ] || sudo -n true 2>/dev/null || return 1
       s="$(asroot wdutil info 2>/dev/null | sed -n 's/^ *SSID *: //p' | head -n 1)"
       if [ -n "$s" ] && [ "$s" != "<redacted>" ]; then WIFI_SSID="$s"; WIFI_SRC=wdutil; return 0; fi
       return 1
     }
-    # How the app reaches this iMac: the interface of the route back to the SSH client.
+    # How the app reaches this iMac: the interface of the route back to the SSH client. An imacNN.local name often
+    # resolves to IPv6 link-local (SSH_CLIENT fe80::…%en0): route takes an IPv6 address only with -inet6
+    # (scope included); an IPv4-mapped one (::ffff:10.0.0.5) is looked up as IPv4.
     cmcr_wifi_mgmt() {
-      local c="${SSH_CLIENT%% *}" i
+      local c="${SSH_CLIENT%% *}" f="" i
       if [ -z "$c" ] || [ -z "$1" ]; then echo unknown; return; fi
-      i="$(route -n get "$c" 2>/dev/null | awk '/interface:/ {print $2; exit}')"
+      case "$c" in
+        ::ffff:*.*|::FFFF:*.*) c="${c##*:}" ;;
+        *:*) f=-inet6 ;;
+      esac
+      i="$(route -n get ${f:+"$f"} "$c" 2>/dev/null | awk '/interface:/ {print $2; exit}')"
       if [ -z "$i" ]; then echo unknown; elif [ "$i" = "$1" ]; then echo wifi; else echo other; fi
     }
     # wifi_* lines (WiFiState). $1 = 1: try root for a hidden name.
@@ -79,7 +87,8 @@ extension Scripts {
     static var wifiStatusLines: String { wifiFunctions + "\ncmcr_wifi_probe 0" }
 
     /// Wi‑Fi of one iMac on demand (`cmcrctl wifi`, „Sprawdź Wi‑Fi” in the app): the status keys, and when macOS hides
-    /// the network's name and the administrator's password is stored, the name read as root (wdutil). Changes nothing.
+    /// the network's name and the administrator's password is stored (or sudo needs none), the name read as root
+    /// (wdutil). Changes nothing.
     public static func wifiCheck() -> RemoteScript {
         RemoteScript(wifiFunctions + "\ncmcr_wifi_probe 1\nexit 0\n")
     }
@@ -89,7 +98,8 @@ extension Scripts {
     /// in the SSH session – and uses sudo for the removal itself. On the iMac, before anything is removed, the rules of
     /// `WiFiForgetPlan` are checked again on fresh data: exit `ScriptCode.wifiRefused` when the lab's network is not
     /// remembered or when the current network's name is hidden while the app reaches the iMac over Wi‑Fi (or it is not
-    /// known how); the lab's network and the network the iMac is connected to are never removed.
+    /// known how); the lab's network is never removed, nor the network the iMac is connected to when its name is known
+    /// (hidden with a wired connection to the app: said in the output, it may be among the removed ones).
     public static func wifiForgetOthers(lab: String, networks: [String]) -> RemoteScript {
         RemoteScript(#"""
         LAB=\#(shQuote(lab))
@@ -117,6 +127,8 @@ extension Scripts {
           elif [ "$MGMT" != other ]; then
             echo "✘ macOS ukrywa nazwę sieci, z którą iMac jest teraz połączony, a z aplikacją łączy się on przez Wi-Fi (albo nie wiadomo jak) – nic nie usunięto, bo zapomnienie tej sieci mogłoby odciąć iMaca. Zrób to przy komputerze." >&2
             exit \#(ScriptCode.wifiRefused)
+          else
+            echo "• macOS ukrywa nazwę sieci, z którą iMac jest teraz połączony – jeśli to jedna z usuwanych, iMac się od niej rozłączy (z aplikacją łączy się przewodowo)"
           fi
         fi
         removed=0; failed=0

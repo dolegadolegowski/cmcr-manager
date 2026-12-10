@@ -63,6 +63,14 @@ struct LabWifiAppTests {
         reset()
     }
 
+    /// The confirmation promises the current network stays only when its name is known (przegląd LAB-06).
+    @Test func confirmationDoesNotPromiseAHiddenCurrentNetworkStays() {
+        let text = WiFiModel.forgetConfirmMessage(lab: "Szkoła", list: "imac01: zapomni: „Dom”")
+        #expect(text.contains("„Szkoła”") && text.hasSuffix("\n\nimac01: zapomni: „Dom”"))
+        #expect(!text.contains("i sieć, z którą iMac jest teraz połączony, zostają"))
+        #expect(text.contains("gdy znana jest jej nazwa"))
+    }
+
     @Test func longListsAreShortened() {
         let lines = (1...15).map { "imac\($0): zapomni: „Dom”" }
         let text = WiFiModel.shortList(lines)

@@ -32,6 +32,10 @@ if [ "$w_guard" != 6 ] || [ "$w_guard_root" != 6 ]; then
   fail "atrapy Wi‑Fi nieaktywne – pomijam zestaw (wynik: $w_guard / $w_guard_root)"
 else
 pass "atrapy Wi‑Fi aktywne (także w trybie root)"
+# The route back to the app comes from the Wi‑Fi fake even with later fakes of route (speed test) defined after it.
+wifi_reset "Szkoła" wifi
+out="$(ctlpw exec 'route -n get 10.0.0.5' 1 | tail -1)"
+expect "atrapa route: trasa do aplikacji przez Wi‑Fi (en1)" "$out" "interface: en1"
 
 section "Wi‑Fi – stan"
 rm -rf "$WIFI"
@@ -85,6 +89,37 @@ out="$(wfpw status 1 --json)"
 expect "status: okresowy stan nigdy nie używa sudo" "$out" '"wifi_ssid" : "hidden"'
 expect_not "status: bez wdutil" "$(fakelog)" "wdutil"
 
+# sudo without a password (setup --sudo-nopasswd) and no password stored: the name is read as root too (przegląd LAB-08).
+wifi_reset "<redacted>" wifi
+echo "Hotspot Ani" > "$WIFI/ssid.root"
+: > "$WIFI/sudo.nopasswd"
+clear_fakelog
+out="$(wf wifi 1)"
+expect "wifi: sudo bez hasła – nazwa odczytana jako root" "$out" \
+  "⚠ imac01: Wi‑Fi „Hotspot Ani” – inna sieć niż sieć pracowni „Szkoła” (połączenie z aplikacją: Wi‑Fi)"
+expect "wifi: sudo bez hasła – wdutil przez sudo" "$(fakelog)" "sudo(nopasswd) wdutil info"
+out="$(wf wifi forget-others 1 --yes)"; code=$?
+expect_code "forget-others: sudo bez hasła, nazwa odczytana jako root – kod 0" "$code" 0 "$out"
+expect "forget-others: sudo bez hasła – bieżąca sieć zostaje" "$out" "zostaje „Hotspot Ani” – iMac jest z nią teraz połączony"
+[ "$(cat "$WIFI/preferred")" = "$(printf 'Szkoła\nHotspot Ani')" ] && pass "forget-others: sudo bez hasła – zapomniano tylko inną sieć" \
+  || fail "forget-others: sudo bez hasła – zapamiętane sieci" "$(cat "$WIFI/preferred")"
+rm -f "$WIFI/sudo.nopasswd"
+
+# An imacNN.local name over IPv6 link-local: the route back to the app is still found (przegląd LAB-07).
+wifi_reset "<redacted>" other
+echo "fe80::1c2b:3a4d:5e6f:7081%en0" > "$WIFI/ssh-client"
+out="$(wf wifi 1)"
+expect "wifi: SSH przez IPv6 – połączenie przewodowe rozpoznane" "$out" "(połączenie z aplikacją: przewodowe (np. Ethernet))"
+echo wifi > "$WIFI/mgmt"
+out="$(wf wifi 1)"
+expect "wifi: SSH przez IPv6 – połączenie przez Wi‑Fi rozpoznane" "$out" "(połączenie z aplikacją: Wi‑Fi)"
+echo other > "$WIFI/mgmt"
+out="$(wfpw wifi forget-others 1 --yes)"; code=$?
+expect_code "forget-others: SSH przez IPv6, nazwa ukryta, połączenie przewodowe – kod 0" "$code" 0 "$out"
+[ "$(cat "$WIFI/preferred")" = "Szkoła" ] && pass "forget-others: SSH przez IPv6 – została tylko sieć pracowni" \
+  || fail "forget-others: SSH przez IPv6 – zapamiętane sieci" "$(cat "$WIFI/preferred")"
+rm -f "$WIFI/ssh-client"
+
 section "Wi‑Fi – zapomnij inne sieci"
 wifi_reset "Szkoła" other
 clear_fakelog
@@ -128,10 +163,14 @@ expect "forget-others: nazwa ukryta, połączenie przez Wi‑Fi – odmowa" "$ou
   "Nie ma czego zapominać."
 expect_code "forget-others: odmowa – kod 1" "$code" 1 "$out"
 expect_not "forget-others: odmowa – nic nie usunięto" "$(fakelog)" "removepreferredwirelessnetwork"
-# Hidden, but wired to the app: the others go.
+# Hidden, but wired to the app: the others go – and the current network may be one of them, which is said before the
+# question and on the iMac (przegląd LAB-06).
 echo other > "$WIFI/mgmt"
 out="$(wfpw wifi forget-others 1 --yes)"; code=$?
 expect_code "forget-others: nazwa ukryta, połączenie przewodowe – kod 0" "$code" 0 "$out"
+expect "forget-others: nazwa ukryta – uwaga, że bieżąca sieć może zostać zapomniana" "$out" \
+  "zapomni: „Hotspot Ani”, „Dom, 2”; uwaga: macOS ukrywa nazwę sieci, z którą iMac jest teraz połączony – jeśli to jedna z wymienionych, iMac się od niej rozłączy" \
+  "• macOS ukrywa nazwę sieci, z którą iMac jest teraz połączony – jeśli to jedna z usuwanych"
 [ "$(cat "$WIFI/preferred")" = "Szkoła" ] && pass "forget-others: została tylko sieć pracowni" \
   || fail "forget-others: zapamiętane sieci" "$(cat "$WIFI/preferred")"
 # The lab's network not remembered: nothing.
@@ -149,6 +188,8 @@ expect_code "forget-others: nieudane usunięcie – kod 1" "$code" 1 "$out"
 expect_not "forget-others: bez przełączania sieci" "$(fakelog)" "setairport"
 expect_not "forget-others: bez ipconfig setverbose" "$(fakelog)" "setverbose"
 out="$(wf wifi --help)"
-expect "wifi --help" "$out" "cmcrctl wifi [show] [KOMP]" "cmcrctl wifi forget-others KOMP"
+expect "wifi --help" "$out" "cmcrctl wifi [show] [KOMP]" "cmcrctl wifi forget-others KOMP" \
+  "gdy znana jest jej nazwa (inaczej uwaga na liście)"
+expect_not "wifi --help: bez obietnicy, że bieżąca sieć zawsze zostaje" "$out" "ani tej, z którą iMac jest teraz połączony"
 fi
 rm -rf "$WIFI"

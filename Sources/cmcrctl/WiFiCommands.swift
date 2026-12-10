@@ -7,14 +7,15 @@ import Foundation
 enum WiFiCLI {
     nonisolated static let usage = """
       cmcrctl wifi [show] [KOMP] [--lab SIEĆ]   Wi‑Fi iMaców: bieżąca sieć („nieznana”, gdy macOS ukrywa nazwę;
-                                                z zapisanym hasłem administratora odczytywana też jako root),
-                                                zapamiętane sieci (* – inne niż sieć pracowni) i połączenie
-                                                z aplikacją; kod 1, gdy iMac jest połączony z inną siecią niż sieć
-                                                pracowni (z Ustawień albo --lab)
+                                                z zapisanym hasłem administratora albo z sudo bez hasła
+                                                odczytywana też jako root), zapamiętane sieci (* – inne niż sieć
+                                                pracowni) i połączenie z aplikacją; kod 1, gdy iMac jest połączony
+                                                z inną siecią niż sieć pracowni (z Ustawień albo --lab)
       cmcrctl wifi forget-others KOMP [--lab SIEĆ] [--dry-run]
                                                 zapomnij zapamiętane sieci Wi‑Fi inne niż sieć pracowni (razem
                                                 z ich hasłami): najpierw lista dla każdego iMaca i pytanie; nigdy
-                                                sieci pracowni ani tej, z którą iMac jest teraz połączony;
+                                                sieci pracowni; sieć, z którą iMac jest teraz połączony, zostaje,
+                                                gdy znana jest jej nazwa (inaczej uwaga na liście);
                                                 --dry-run: tylko lista
     """
 

@@ -153,11 +153,14 @@ public enum WiFiVerdict: Equatable, Sendable {
 /// its Wi‑Fi). Refused when the lab's network is not remembered (the iMac would be left without Wi‑Fi) and when
 /// macOS hides the current network's name while the app reaches the iMac over Wi‑Fi (or it is not known how): any
 /// removal could then cut the iMac off. With the name hidden and a wired connection to the app, the other networks
-/// are removed – the iMac stays reachable.
+/// are removed – the iMac stays reachable, but the current network may be one of them: `currentUnknown`, and the
+/// summary says so.
 public struct WiFiForgetPlan: Equatable, Sendable {
     public var remove: [String] = []
     /// The current network when it is not the lab's one: kept and reported.
     public var keptCurrent: String?
+    /// macOS hides the current network's name (the app reaches the iMac by wire): it cannot be kept on purpose.
+    public var currentUnknown = false
     /// Why nothing is removed on this iMac.
     public var refusal: String?
 
@@ -186,6 +189,7 @@ public struct WiFiForgetPlan: Equatable, Sendable {
                 + " – usunięcie mogłoby go odciąć; zrób to przy komputerze"
             return
         }
+        currentUnknown = hidden
         let current = state.connected ? state.ssid : nil
         if let current, current != lab, state.remembered.contains(current) { keptCurrent = current }
         remove = state.remembered.filter { $0 != lab && $0 != current }
@@ -199,8 +203,13 @@ public struct WiFiForgetPlan: Equatable, Sendable {
         if let keptCurrent {
             parts.append("zostaje „\(keptCurrent)” – iMac jest z nią teraz połączony (zapomnij ją przy komputerze)")
         }
+        if currentUnknown, !remove.isEmpty { parts.append(Self.currentUnknownWarning) }
         return parts.joined(separator: "; ")
     }
+
+    /// When `currentUnknown`: the current network is not protected.
+    public static let currentUnknownWarning = "uwaga: macOS ukrywa nazwę sieci, z którą iMac jest teraz połączony – "
+        + "jeśli to jedna z wymienionych, iMac się od niej rozłączy (z aplikacją łączy się przewodowo, więc zostanie dostępny)"
 }
 
 extension HostStatus {
