@@ -142,6 +142,13 @@ final class Job: ObservableObject, Identifiable, @unchecked Sendable {
         onTransferChange?()
     }
 
+    /// Main thread: the archive this job waited for is ready (or could not be made) and its upload has not begun – the
+    /// packing („Pakowanie… 120 MB”) is over, also a report still on its way to the main thread (przegląd LAB-19).
+    func packingEnded() {
+        transferInbox.dropPacking()
+        if transfer?.phase == .packing || transfer?.isStopped == true { setTransfer(nil) }
+    }
+
     /// What the Wynik column shows while the job runs: the upload (bar and „45,2 MB z 120 MB · 38% · 11,3 MB/s ·
     /// ok. 7 s”, or „Pakowanie… 1,2 GB” / „Kończenie przesyłania…”) until the Mac has the archive, then the last
     /// output line („→ Rozpakowywanie na komputerze…”). An upload that failed or was interrupted shows the last line
@@ -312,6 +319,13 @@ final class TransferInbox: @unchecked Sendable {
             hopScheduled = false
             defer { latest = nil }
             return latest
+        }
+    }
+
+    /// Forgets a packing report not yet taken (`Job.packingEnded`); a hop already scheduled then hands over nothing.
+    func dropPacking() {
+        lock.withLock {
+            if let p = latest, p.phase == .packing || p.isStopped { latest = nil }
         }
     }
 }

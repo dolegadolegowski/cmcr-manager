@@ -482,7 +482,7 @@ final class ClassroomModel: ObservableObject {
                 return r
             }
             guard let payload else { return await steps(nil, materialsProblem) }
-            return await payload.useIfAvailable(handle: job.handle, onPacking: job.transferHandler) { materials, failure in
+            return await payload.useIfAvailable(for: job) { materials, failure in
                 await steps(materials, failure.map { "nie udało się spakować materiałów: \($0)" })
             }
         }, completion: { _ in
