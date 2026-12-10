@@ -81,7 +81,11 @@ final class Interruption: @unchecked Sendable {
     /// until `discard`, so a later immediate end (a second Ctrl-C, Ctrl-C between jobs) removes it too.
     func pack(_ items: [URL]) async -> Result<URL, Error> {
         let job = begin(nil)
-        let result = await Payload.make(items, handle: job.handle)
+        // On a terminal: „↑ archiwum  Pakowanie… 1,2 GB” while tar writes (StatusLine).
+        StatusLine.shared.begin(hosts: 1)
+        let result = await Payload.make(items, handle: job.handle,
+                                        onProgress: StatusLine.shared.handler(index: 0, host: "archiwum"))
+        StatusLine.shared.end()
         let interrupted: Bool = lock.withLock {
             active.removeValue(forKey: ObjectIdentifier(job))
             if signalNumber == nil, case .success(let url) = result { archives.insert(url) }

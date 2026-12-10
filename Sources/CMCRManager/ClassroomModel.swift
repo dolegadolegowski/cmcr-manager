@@ -13,6 +13,8 @@ final class LessonRun: ObservableObject, Identifiable, @unchecked Sendable {
     @Published var countdownEnd: Date?
     @Published var finished = false
     @Published var phase = ""
+    /// Upload of the materials per Mac (the lesson table shows it in the „Wyślij materiały” column).
+    @Published var transfers: [UUID: TransferProgress] = [:]
     var batches: [Batch] = []
     private(set) var cancelled = false
     var skipCountdown = false
@@ -66,6 +68,13 @@ final class LessonRun: ObservableObject, Identifiable, @unchecked Sendable {
     }
 
     func state(_ host: UUID, _ index: Int) -> StepState { states[host]?[index] ?? .pending }
+
+    /// The upload of the materials to `host` while step `index` runs and bytes are being sent (nil otherwise: the
+    /// step's own icon is shown).
+    func materialsTransfer(_ host: UUID, _ index: Int) -> TransferProgress? {
+        guard state(host, index) == .running, let t = transfers[host], t.isSending else { return nil }
+        return t
+    }
 
     /// The time left in the end-of-lesson countdown for `Text(timerInterval:)`. The countdown loop clears
     /// `countdownEnd` up to half a second after the end, and a view drawn in between must not build `now...end`
@@ -465,12 +474,15 @@ final class ClassroomModel: ObservableObject {
                                                onProgress: Self.progressReporter(run: run, host: m.id, job: job.id),
                                                onStep: { index, state in
                     DispatchQueue.main.async { run.update(m.id, index, state) }
+                }, onTransfer: { p in
+                    job.receiveTransfer(p)
+                    DispatchQueue.main.async { run.transfers[m.id] = p }
                 })
                 CollectProgressBoard.clear(job.id)
                 return r
             }
             guard let payload else { return await steps(nil, materialsProblem) }
-            return await payload.useIfAvailable(handle: job.handle) { materials, failure in
+            return await payload.useIfAvailable(handle: job.handle, onPacking: job.transferHandler) { materials, failure in
                 await steps(materials, failure.map { "nie udało się spakować materiałów: \($0)" })
             }
         }, completion: { _ in

@@ -88,6 +88,12 @@ final class Job: ObservableObject, Identifiable, @unchecked Sendable {
     private var lines = LastLineTracker()
     private let incoming = OutputCoalescer()
 
+    /// Upload progress of this job (packing, bytes sent, speed, time left; `.done` stays for the batch total).
+    @Published private(set) var transfer: TransferProgress?
+    private let transferInbox = TransferInbox()
+    /// Told (main thread) when `transfer` changed: the batch bumps its tick (header, Aktywność).
+    var onTransferChange: (() -> Void)?
+
     init(machine: Machine) { self.machine = machine }
 
     static let maxOutput = 300_000
@@ -117,6 +123,32 @@ final class Job: ObservableObject, Identifiable, @unchecked Sendable {
 
     /// Moves buffered streamed output into the log now (main thread), e.g. before the summary is computed.
     func flushIncoming() { append(incoming.drain()) }
+
+    /// Where `Operations.push/install` report the upload (any thread): only the newest value reaches the main
+    /// thread, one hop per burst.
+    var transferHandler: TransferHandler { { [weak self] p in self?.receiveTransfer(p) } }
+
+    func receiveTransfer(_ p: TransferProgress) {
+        guard transferInbox.put(p) else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let p = self.transferInbox.take() else { return }
+            self.setTransfer(p)
+        }
+    }
+
+    /// Main thread.
+    func setTransfer(_ p: TransferProgress?) {
+        transfer = p
+        onTransferChange?()
+    }
+
+    /// What the Wynik column shows while the job runs: the upload (bar and „45,2 MB z 120 MB · 38% · 11,3 MB/s ·
+    /// ok. 7 s”, or „Pakowanie… 1,2 GB” / „Kończenie przesyłania…”) until the Mac has the archive, then the last
+    /// output line („→ Rozpakowywanie na komputerze…”).
+    var runningDisplay: (text: String, fraction: Double?) {
+        if let t = transfer, !t.isDone { return (t.shortText, t.isSending ? t.fraction : nil) }
+        return (lastLine, nil)
+    }
 
     func skip(_ reason: SkipReason) {
         skipReason = reason
@@ -165,10 +197,50 @@ final class Batch: ObservableObject, Identifiable, @unchecked Sendable {
     /// Set when the operator had to confirm the action: a retry asks again.
     var confirmation: BatchConfirmation?
 
+    /// Bumped (at most four times a second) when a job's upload progress changed: views that observe the batch, not
+    /// its jobs (the Zadania header, Aktywność), redraw the byte totals.
+    @Published private(set) var transferTick = 0
+    private var transferTickPending = false
+
     init(title: String, jobs: [Job], section: AppSection? = nil) {
         self.title = title
         self.jobs = jobs
         self.section = section
+        for job in jobs { job.onTransferChange = { [weak self] in self?.transferChanged() } }
+    }
+
+    private func transferChanged() {
+        guard !transferTickPending else { return }
+        transferTickPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self else { return }
+            self.transferTickPending = false
+            self.transferTick &+= 1
+        }
+    }
+
+    /// Bytes over the whole batch while it uploads: the archive size × the Macs that take part (queued ones counted
+    /// with the size of the others), nil when no job uploads anything. Skipped Macs, and Macs that failed or were
+    /// interrupted before they had the archive, are left out; so are Macs that finished without an upload (nothing
+    /// to send to them).
+    var transferTotals: TransferTotals? {
+        guard jobs.contains(where: { $0.transfer != nil }) else { return nil }
+        let taking = jobs.filter { job in
+            switch job.state {
+            case .skipped: return false
+            case .failed, .cancelled: return job.transfer?.isDone == true
+            case .succeeded: return job.transfer != nil
+            case .queued, .running: return true
+            }
+        }
+        return TransferTotals(taking.map(\.transfer), hosts: taking.count)
+    }
+
+    /// „Wysłano 1,2 GB z 3,6 GB (33%) · łącznie 38,4 MB/s · ok. 1 min 05 s · w toku: 6 z 12 komputerów”.
+    var transferSummary: String? {
+        guard let t = transferTotals, t.total > 0 else { return nil }
+        let taking = jobs.filter { $0.state != .skipped }.count
+        return t.summary + " · w toku: \(t.active) z \(Polish.ofComputers(taking))"
     }
 
     var succeeded: Int { jobs.filter { $0.state == .succeeded }.count }
@@ -208,6 +280,35 @@ struct UpdateInfo {
     var titles: [String] {
         if case .available(let t) = check { return t }
         return []
+    }
+}
+
+/// The newest upload progress of a job on its way to the main thread: `put` (any thread) returns true when a hop
+/// has to be scheduled, `take` (main thread) hands over the value. A packing report that comes late (the poller
+/// stops just as tar ends) never replaces the upload's.
+final class TransferInbox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var latest: TransferProgress?
+    private var hopScheduled = false
+    private var uploading = false
+
+    func put(_ p: TransferProgress) -> Bool {
+        lock.withLock {
+            if p.phase == .packing && uploading { return false }
+            if p.phase != .packing { uploading = true }
+            latest = p
+            if hopScheduled { return false }
+            hopScheduled = true
+            return true
+        }
+    }
+
+    func take() -> TransferProgress? {
+        lock.withLock {
+            hopScheduled = false
+            defer { latest = nil }
+            return latest
+        }
     }
 }
 
@@ -968,11 +1069,11 @@ final class AppModel: ObservableObject {
         let dest = settings.resolve(destination)
         let payload = SharedPayload(items)
         runBatch("Wysyłanie \(items.count) el. → \(dest)", on: targets, operation: { m, job in
-            await payload.use(handle: job.handle) { url in
+            await payload.use(handle: job.handle, onPacking: job.transferHandler) { url in
                 await Operations.push(payload: url, to: m, destination: dest, owner: owner, mode: mode,
                                       asRoot: asRoot, password: self.password(for: m),
                                       settings: self.sshSettings, handle: job.handle,
-                                      onOutput: OutputSink(job).callback)
+                                      onOutput: OutputSink(job).callback, onProgress: job.transferHandler)
             }
         }, completion: { _ in payload.discard() })
     }
@@ -989,7 +1090,7 @@ final class AppModel: ObservableObject {
                 return CommandResult(exitCode: 0)
             }
             job.note("Elementy: \(items.map(\.lastPathComponent).joined(separator: ", "))")
-            switch await Payload.make(items, handle: job.handle) {
+            switch await Payload.make(items, handle: job.handle, onProgress: job.transferHandler) {
             case .failure(let e):
                 return .failure(e.localizedDescription)
             case .success(let payload):
@@ -997,7 +1098,7 @@ final class AppModel: ObservableObject {
                 return await Operations.push(payload: payload, to: m, destination: dest, owner: owner, mode: "777",
                                              asRoot: true, password: self.password(for: m),
                                              settings: self.sshSettings, handle: job.handle,
-                                             onOutput: OutputSink(job).callback)
+                                             onOutput: OutputSink(job).callback, onProgress: job.transferHandler)
             }
         }
     }
@@ -1128,10 +1229,10 @@ final class AppModel: ObservableObject {
         let payload = SharedPayload(items)
         let allowUnsigned = installAllowUnsigned
         runBatch("Instalacja: \(items.map(\.lastPathComponent).joined(separator: ", "))", on: targets, operation: { m, job in
-            await payload.use(handle: job.handle) { url in
+            await payload.use(handle: job.handle, onPacking: job.transferHandler) { url in
                 await Operations.install(payload: url, on: m, allowUnsigned: allowUnsigned, password: self.password(for: m),
                                          settings: self.sshSettings, handle: job.handle,
-                                         onOutput: OutputSink(job).callback)
+                                         onOutput: OutputSink(job).callback, onProgress: job.transferHandler)
             }
         }, completion: { _ in payload.discard() })
     }

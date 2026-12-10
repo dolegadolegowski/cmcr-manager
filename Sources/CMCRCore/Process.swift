@@ -235,6 +235,80 @@ private final class PipeReader: @unchecked Sendable {
     func cancel() { source.cancel() }
 }
 
+/// A file streamed into a child's standard input after a short prefix (the password line of a remote script), with a
+/// byte counter: how uploads go to the iMacs (`SSH.upload`). `onWritten` gets the file bytes written so far (not
+/// counting the prefix), on the writer thread, after every chunk.
+public struct StdinStream: Sendable {
+    public var prefix: Data
+    public var file: URL
+    public var onWritten: @Sendable (Int64) -> Void
+
+    public init(prefix: Data = Data(), file: URL, onWritten: @escaping @Sendable (Int64) -> Void = { _ in }) {
+        self.prefix = prefix
+        self.file = file
+        self.onWritten = onWritten
+    }
+
+    static let chunk = 256 * 1024
+
+    #if DEBUG
+    /// Test hook of the e2e suite (debug builds only): caps the rate in bytes per second, so a localhost upload lasts
+    /// long enough to show progress and to be interrupted halfway.
+    static var testRateLimit: Int? {
+        ProcessInfo.processInfo.environment["CMCR_TEST_UPLOAD_BPS"].flatMap(Int.init).flatMap { $0 > 0 ? $0 : nil }
+    }
+    #endif
+
+    /// Writes everything into `fd` (the write end of the child's stdin, closed here at the end). Runs on a thread of
+    /// its own: a minutes-long blocking write must not hold a GCD worker (8 parallel uploads would pin 8 of them).
+    /// Stops at the end of the file, on a read error, when the child is gone (EPIPE: the descriptor has
+    /// F_SETNOSIGPIPE) or when the operation was cancelled. The pipe's blocking write is the backpressure: the count
+    /// follows what ssh really takes.
+    func feed(into fd: Int32, handle: ProcessHandle) {
+        defer { close(fd) }
+        guard Self.writeAll(fd, prefix) else { return }
+        let file = open(self.file.path, O_RDONLY | O_CLOEXEC)
+        guard file >= 0 else { return }
+        defer { close(file) }
+        var size = Self.chunk
+        var rate: Int?
+        #if DEBUG
+        rate = Self.testRateLimit
+        if let rate { size = max(4_096, min(size, rate / 8)) }
+        #endif
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 1)
+        defer { buffer.deallocate() }
+        var total: Int64 = 0
+        let started = Date()
+        while !handle.isCancelled {
+            let n = read(file, buffer, size)
+            if n < 0 && errno == EINTR { continue }
+            if n <= 0 { break }
+            guard Self.writeAll(fd, UnsafeRawBufferPointer(start: buffer, count: n)) else { break }
+            total += Int64(n)
+            onWritten(total)
+            if let rate {
+                let due = Double(total) / Double(rate) - Date().timeIntervalSince(started)
+                if due > 0 { Thread.sleep(forTimeInterval: min(due, 1)) }
+            }
+        }
+    }
+
+    static func writeAll(_ fd: Int32, _ data: Data) -> Bool {
+        data.isEmpty || data.withUnsafeBytes { writeAll(fd, $0) }
+    }
+
+    static func writeAll(_ fd: Int32, _ buf: UnsafeRawBufferPointer) -> Bool {
+        guard let base = buf.baseAddress else { return true }
+        var offset = 0
+        while offset < buf.count {
+            let n = write(fd, base + offset, buf.count - offset)
+            if n > 0 { offset += n } else if n < 0 && errno == EINTR { continue } else { return false }
+        }
+        return true
+    }
+}
+
 public enum ProcessRunner {
     /// Default limit of captured bytes per stream (stdout and stderr each); older bytes are dropped.
     public static let defaultMaxCapture = 32 << 20
@@ -256,6 +330,7 @@ public enum ProcessRunner {
     /// Runs a local executable, streaming its output and returning everything it printed.
     /// - Parameters:
     ///   - stdin: data written to the child's standard input (which is then closed).
+    ///   - stdinStream: a file streamed into standard input after its prefix, with a byte counter (instead of `stdin`).
     ///   - stdoutFile: when set, standard output is written there instead of being collected.
     ///   - maxCapture: bytes kept per stream; when exceeded the oldest output is dropped (`truncated`).
     ///   - handle: cancels the process; cancelling the calling Task does the same.
@@ -265,6 +340,7 @@ public enum ProcessRunner {
         _ arguments: [String],
         environment: [String: String] = [:],
         stdin: Data? = nil,
+        stdinStream: StdinStream? = nil,
         stdoutFile: URL? = nil,
         timeout: TimeInterval? = nil,
         maxCapture: Int = defaultMaxCapture,
@@ -276,9 +352,9 @@ public enum ProcessRunner {
         let handle = handle ?? ProcessHandle()
         if handle.isCancelled || Task.isCancelled { return .cancelledResult }
         return await withTaskCancellationHandler {
-            await launch(executable, arguments, environment: environment, stdin: stdin, stdoutFile: stdoutFile,
-                         timeout: timeout, maxCapture: maxCapture, handle: handle, stdinChannel: stdinChannel,
-                         onOutput: onOutput)
+            await launch(executable, arguments, environment: environment, stdin: stdin, stdinStream: stdinStream,
+                         stdoutFile: stdoutFile, timeout: timeout, maxCapture: maxCapture, handle: handle,
+                         stdinChannel: stdinChannel, onOutput: onOutput)
         } onCancel: {
             handle.cancel()
         }
@@ -289,6 +365,7 @@ public enum ProcessRunner {
         _ arguments: [String],
         environment: [String: String],
         stdin: Data?,
+        stdinStream: StdinStream?,
         stdoutFile: URL?,
         timeout: TimeInterval?,
         maxCapture: Int,
@@ -402,18 +479,16 @@ public enum ProcessRunner {
             handle.attach(process)
 
             let writer = inP.write
-            if stdinChannel == nil { DispatchQueue.global().async {
-                if let stdin, !stdin.isEmpty {
-                    stdin.withUnsafeBytes { (buf: UnsafeRawBufferPointer) in
-                        var offset = 0
-                        while offset < buf.count {
-                            let n = write(writer, buf.baseAddress! + offset, buf.count - offset)
-                            if n > 0 { offset += n } else if n < 0 && errno == EINTR { continue } else { break }
-                        }
-                    }
+            if let stdinStream {
+                let feeder = Thread { stdinStream.feed(into: writer, handle: handle) }
+                feeder.name = "cmcr.upload"
+                feeder.start()
+            } else if stdinChannel == nil {
+                DispatchQueue.global().async {
+                    if let stdin { _ = StdinStream.writeAll(writer, stdin) }
+                    close(writer)
                 }
-                close(writer)
-            } }
+            }
 
             if let timeout {
                 let t = DispatchWorkItem { [weak process, weak state] in

@@ -75,6 +75,10 @@ public enum ScriptCatalog {
                                                                       owner: a, mode: "777", asRoot: true)),
             Sample(name: "pushFinalize(empty)", script: Scripts.pushFinalize(remoteTar: "/tmp/x.tar", destination: "~/Public",
                                                                              owner: "", mode: "", asRoot: false)),
+            Sample(name: "pushFinalize(upload)", script: Scripts.pushFinalize(remoteTar: UploadTarget.make().tar,
+                                                                              destination: "~/Public", owner: "", mode: "",
+                                                                              asRoot: false)),
+            Sample(name: "receiveUpload", script: Scripts.receiveUpload(dir: UploadTarget.make().dir, expectedBytes: 123_456)),
             Sample(name: "pullArchive", script: Scripts.pullArchive(source: "/Users/{console}/\(a)", asRoot: false)),
             Sample(name: "pullArchive(unity,plain)", script: Scripts.pullArchive(
                 source: "/Users/{console}/\(a)", asRoot: true, options: CollectOptions(compress: false, skipUnityCaches: true))),

@@ -38,7 +38,8 @@ extension AppModel {
     func installScreenAgent(_ agent: URL, on m: Machine, job: Job) async -> CommandResult {
         let filter = AgentLineFilter(OutputSink(job).callback)
         let r = await Operations.installScreenAgent(on: m, agentApp: agent, password: password(for: m),
-                                                    settings: sshSettings, handle: job.handle, onOutput: filter.callback)
+                                                    settings: sshSettings, handle: job.handle, onOutput: filter.callback,
+                                                    onProgress: job.transferHandler)
         job.flushIncoming()
         if r.succeeded { ScreenAgentInstallReport.parse(r.stdoutText).lines.forEach(job.note) }
         return r

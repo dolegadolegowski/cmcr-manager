@@ -279,7 +279,17 @@ struct BatchDetailView: View {
                     .monospacedDigit()
             }
             if !batch.finished {
-                ProgressView(value: Double(batch.completed), total: Double(max(1, batch.jobs.count)))
+                // While files are sent: bytes over the whole batch instead of finished computers.
+                if let totals = batch.transferTotals, let summary = batch.transferSummary {
+                    ProgressView(value: totals.fraction)
+                    Text(summary)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(2)
+                } else {
+                    ProgressView(value: Double(batch.completed), total: Double(max(1, batch.jobs.count)))
+                }
             }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
@@ -434,10 +444,25 @@ private struct JobCell: View {
             }
         case .summary:
             CollectProgressOr(jobID: job.id, running: job.state == .running) {
-                Text(job.state == .running ? job.lastLine : job.summary)
-                    .lineLimit(1)
-                    .foregroundStyle(job.state == .failed ? Color.red : Color.primary)
-                    .help(job.state == .running ? job.lastLine : job.summary)
+                if job.state == .running {
+                    let shown = job.runningDisplay
+                    HStack(spacing: 6) {
+                        if let fraction = shown.fraction {
+                            ProgressView(value: fraction)
+                                .controlSize(.small)
+                                .frame(width: 90)
+                        }
+                        Text(shown.text)
+                            .lineLimit(1)
+                            .monospacedDigit()
+                    }
+                    .help(shown.text)
+                } else {
+                    Text(job.summary)
+                        .lineLimit(1)
+                        .foregroundStyle(job.state == .failed ? Color.red : Color.primary)
+                        .help(job.summary)
+                }
             }
         }
     }
