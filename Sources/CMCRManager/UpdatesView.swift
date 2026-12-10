@@ -330,7 +330,8 @@ struct UpdatesView: View {
     }
 
     /// The separate destructive question of the owner's rule: it names the Macs and the students as they are now – a
-    /// quick check runs first (the list above comes from an earlier update) – and only those Macs get the app closed.
+    /// quick check runs first (the list above comes from an earlier update) – and only those Macs get the app closed,
+    /// for the students named only (somebody else with it open after the download → that Mac is skipped, LAB-22).
     func confirmCaskQuit(_ app: CaskApp, on open: [Machine]) {
         guard !model.caskUpdates.checkingOpen else { return }
         Task {
@@ -338,7 +339,7 @@ struct UpdatesView: View {
             let plan = CaskQuitPlan(app: app, targets: open, openNow: now)
             confirm = ConfirmRequest(title: plan.title, message: plan.message, button: plan.button,
                                      destructive: plan.destructive, targets: open) {
-                model.updateCaskApp(app, on: open, quitOn: plan.quitOn, adopt: false)
+                model.updateCaskApp(app, on: open, quitOn: plan.quitUsers, adopt: false)
             }
         }
     }

@@ -19,7 +19,7 @@ import Testing
         #expect(s.openOn[id] == ["jan", "ola"])
         // Updated afterwards (closed by the student, or by „Zamknij i aktualizuj…”): no longer listed, check stale.
         s.checks[id] = .init(status: CaskStatus(token: "android-studio", installed: "1", latest: "2", source: .brew))
-        s.record(CommandResult(exitCode: 0, started: true), on: id, policy: .quit)
+        s.record(CommandResult(exitCode: 0, started: true), on: id, policy: .quit(users: ["jan"]))
         #expect(s.openOn[id] == nil && s.checks[id] == nil)
     }
 
@@ -29,7 +29,7 @@ import Testing
         let id = UUID()
         s.openOn[id] = ["jan"]
         s.record(CommandResult(exitCode: ScriptCode.caskAppRunning, stderr: Data("✘ Android Studio nie zamknęło się u: jan".utf8),
-                               started: true), on: id, policy: .quit)
+                               started: true), on: id, policy: .quit(users: ["jan"]))
         #expect(s.openOn[id] == nil)
     }
 

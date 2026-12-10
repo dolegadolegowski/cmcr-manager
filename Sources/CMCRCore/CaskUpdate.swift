@@ -71,9 +71,31 @@ public struct CaskApp: Sendable, Equatable, Hashable {
 public enum CaskRunningPolicy: Sendable, Equatable {
     /// The Mac is skipped (exit code `ScriptCode.caskAppRunning`) and the users are named.
     case skip
-    /// The app gets the „Zakończ” Apple Event in each session, SIGTERM after `quitWaitSeconds`, never SIGKILL. Only
-    /// after a separate destructive confirmation naming the Macs (owner's decision).
-    case quit
+    /// The app gets the „Zakończ” Apple Event in the sessions of `users`, SIGTERM after `quitWaitSeconds`, never
+    /// SIGKILL. Only after a separate destructive confirmation naming the Macs and these accounts (owner's decision).
+    /// The check runs right before the install, after the download: when anybody else has the app open by then, the Mac
+    /// is skipped (`ScriptCode.caskAppRunning`) and nothing is closed there (przegląd LAB-22).
+    case quit(users: [String])
+
+    public var quits: Bool {
+        if case .quit = self { return true }
+        return false
+    }
+
+    /// The confirmed accounts the script can match exactly, without repeats. An account the Mac shows as „?” (a name
+    /// that is not letters, digits and `._-`) is never among them, so it is never closed.
+    public var confirmedUsers: [String] {
+        guard case .quit(let users) = self else { return [] }
+        var seen = Set<String>()
+        return users.filter { Self.isValidAccount($0) && seen.insert($0).inserted }
+    }
+
+    /// Letters, digits and `._-` only – the names `cask_app_users` reports as they are.
+    public static func isValidAccount(_ name: String) -> Bool {
+        !name.isEmpty && name.count <= 255 && name.unicodeScalars.allSatisfy {
+            ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0) || $0 == "." || $0 == "_" || $0 == "-"
+        }
+    }
 }
 
 /// Limits of one cask update on an iMac. The script enforces them itself; `OperationTimeout.caskUpgrade` is only the

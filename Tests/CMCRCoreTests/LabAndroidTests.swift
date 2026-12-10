@@ -131,14 +131,14 @@ import Testing
         let spctl = try #require(body.range(of: "spctl --assess --type execute"))
         let xattr = try #require(body.range(of: "xattr -dr com.apple.quarantine"))
         #expect(spctl.lowerBound < xattr.lowerBound)
-        let quit = Scripts.caskUpgrade(.androidStudio, running: .quit, adoptManual: true).body
+        let quit = Scripts.caskUpgrade(.androidStudio, running: .quit(users: ["jan"]), adoptManual: true).body
         #expect(quit.contains("QUIT=1; ADOPT=1"))
         #expect(!body.contains("asroot rm") && !quit.contains("asroot rm"))
     }
 
     /// Owner's decision: the app in a student's session gets „Zakończ”, then SIGTERM – never SIGKILL.
     @Test func closingTheAppNeverKills() throws {
-        let body = Scripts.caskUpgrade(.androidStudio, running: .quit).body
+        let body = Scripts.caskUpgrade(.androidStudio, running: .quit(users: ["jan"])).body
         let step = try PlutilMacOS15Tests.fragment(body, from: "# 5. The app open", to: "# 6. The update")
         #expect(step.contains("tell application id (item 1 of argv) to quit"))
         #expect(step.contains("asroot kill -TERM $PIDS"))

@@ -165,7 +165,7 @@ public enum ScriptCatalog {
             Sample(name: "caskUpgrade(quit,adopt)", script: Scripts.caskUpgrade(CaskApp(token: "android-studio", appName: "A 'b' $c ąę.app",
                                                                                         bundleID: "com.google.android.studio", title: a,
                                                                                         downloadGB: 1.5),
-                                                                                running: .quit, adoptManual: true)),
+                                                                                running: .quit(users: ["jan", "o'la"]), adoptManual: true)),
             Sample(name: "caskUpgrade(invalid)", script: Scripts.caskUpgrade(CaskApp(token: a, appName: a, bundleID: a, title: a,
                                                                                      downloadGB: 1))),
 

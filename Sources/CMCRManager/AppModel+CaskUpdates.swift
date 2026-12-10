@@ -17,10 +17,13 @@ struct CaskUpdateState {
     var openOn: [UUID: [String]] = [:]
 
     /// The outcome of an update on one Mac.
+    /// With the quit policy a Mac is listed again only when somebody the confirmation did not name had the app open
+    /// (the „↷” line, przegląd LAB-22) – not when the close was tried and the app stayed.
     mutating func record(_ r: CommandResult, on id: UUID, policy: CaskRunningPolicy) {
         guard !r.cancelled else { return }
-        if policy == .skip, r.started, !r.timedOut, r.exitCode == ScriptCode.caskAppRunning {
-            openOn[id] = CaskUpdateText.openUsers(in: r.stdoutText)
+        let users = CaskUpdateText.openUsers(in: r.stdoutText)
+        if r.started, !r.timedOut, r.exitCode == ScriptCode.caskAppRunning, !policy.quits || !users.isEmpty {
+            openOn[id] = users
         } else {
             openOn[id] = nil
         }
@@ -56,9 +59,12 @@ struct CaskUpdateState {
 
 /// What „Zamknij i aktualizuj…” asks and does, from the check made right before the question (owner's rule: the
 /// destructive question names the Macs and the students as they are now, like `cmcrctl cask-update --quit-running`).
-/// Only the Macs where the app is open now get it closed; the others are only updated (skipped if somebody opens it).
+/// Only the Macs where the app is open now get it closed, and there only for the accounts named (`quitUsers`); the
+/// others are only updated (skipped if somebody opens it), and so is a Mac where somebody else opens it (przegląd LAB-22).
 struct CaskQuitPlan {
     var quitOn: Set<UUID>
+    /// The accounts named in the question per Mac in `quitOn`, as the check returned them.
+    var quitUsers: [UUID: [String]]
     var title: String
     var message: String
     var button: String
@@ -71,7 +77,8 @@ struct CaskQuitPlan {
             return (m.name, users.map { TerminalText.escape($0) })
         }
         let others = targets.filter { (openNow[$0.id] ?? []).isEmpty }.map(\.name)
-        quitOn = Set(targets.filter { !(openNow[$0.id] ?? []).isEmpty }.map(\.id))
+        quitUsers = openNow.filter { id, users in !users.isEmpty && targets.contains { $0.id == id } }
+        quitOn = Set(quitUsers.keys)
         let onlyUpdated = "zostanie tylko zaktualizowane (komputer, na którym ktoś je otworzy, zostanie pominięty)."
         if open.isEmpty {
             let closed = targets.filter { openNow[$0.id] != nil }.map(\.name)
@@ -89,6 +96,11 @@ struct CaskQuitPlan {
             button = "Zamknij i aktualizuj"
             destructive = true
         }
+    }
+
+    /// What the update does on the Mac `id`: close the app for the accounts named, or only update.
+    func policy(for id: UUID) -> CaskRunningPolicy {
+        quitUsers[id].map { .quit(users: $0) } ?? .skip
     }
 }
 
@@ -135,12 +147,13 @@ extension AppModel {
 
     /// Updates `app` on `targets`, at most `CaskUpdateParallel.limit` Macs downloading at once. A Mac where a student
     /// has the app open is skipped and listed (`caskUpdates.openOn`), except the Macs in `quitOn`: those were named in
-    /// the destructive confirmation and the app is closed there („Zakończ”, SIGTERM after 30 s, never SIGKILL).
+    /// the destructive confirmation with the accounts, and the app is closed there for those accounts only („Zakończ”,
+    /// SIGTERM after 30 s, never SIGKILL); somebody else with it open → skipped and listed (przegląd LAB-22).
     @discardableResult
-    func updateCaskApp(_ app: CaskApp, on targets: [Machine], quitOn: Set<UUID> = [], adopt: Bool) -> Batch? {
+    func updateCaskApp(_ app: CaskApp, on targets: [Machine], quitOn: [UUID: [String]] = [:], adopt: Bool) -> Batch? {
         let title = quitOn.isEmpty ? "Aktualizacja: \(app.title)" : "Zamknięcie i aktualizacja: \(app.title)"
         return runBatch(title, on: targets, maxParallel: CaskUpdateParallel.limit(maxParallel: settings.maxParallel)) { m, job in
-            let policy: CaskRunningPolicy = quitOn.contains(m.id) ? .quit : .skip
+            let policy: CaskRunningPolicy = quitOn[m.id].map { .quit(users: $0) } ?? .skip
             let r = await self.ssh(Scripts.caskUpgrade(app, running: policy, adoptManual: adopt), on: m, job: job,
                                    timeout: OperationTimeout.caskUpgrade)
             self.caskUpdates.record(r, on: m.id, policy: policy)

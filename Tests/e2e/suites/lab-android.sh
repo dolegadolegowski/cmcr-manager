@@ -138,7 +138,7 @@ expect_not "otwarte: bez brew upgrade" "$(fakelog)" "brew upgrade"
 section "Android Studio – zamknięcie u ucznia: „Zakończ”, potem SIGTERM"
 la_reset 1.0 2.0
 la_open; ide="${LA_PIDS##* }"
-out="$(la_build --quit-running --quit-wait 1 --term-wait 3)"; code=$?
+out="$(la_build --quit-running --quit-users "$ME" --quit-wait 1 --term-wait 3)"; code=$?
 expect_code "zamknięcie: kod 0" "$code" 0 "$out"
 expect "zamknięcie: kolejne kroki" "$out" "→ Zamykanie Android Studio u: $ME" "wysyłam SIGTERM" "✔ Zamknięto Android Studio." \
   "✔ Android Studio 2.0 zainstalowane"
@@ -153,7 +153,7 @@ cp /bin/bash "$LA_APP/Contents/jbr/Contents/Home/bin/java"
 codesign --force --sign - "$LA_APP/Contents/jbr/Contents/Home/bin/java" >/dev/null 2>&1
 stubborn="$( ( env -u BASH_ENV "$LA_APP/Contents/jbr/Contents/Home/bin/java" --noprofile --norc -c "trap '' TERM; while :; do sleep 1; done" </dev/null >/dev/null 2>&1 & echo $! ) )"
 LA_PIDS="$LA_PIDS $stubborn"; sleep 0.3
-out="$(la_build --quit-running --quit-wait 1 --term-wait 2)"; code=$?
+out="$(la_build --quit-running --quit-users "$ME" --quit-wait 1 --term-wait 2)"; code=$?
 expect_code "nie zamknięte: kod 10" "$code" 10 "$out"
 expect "nie zamknięte: komunikat" "$out" "✘ Android Studio nie zamknęło się u: $ME" "pominięto, nic nie zmieniono"
 expect_not "nie zamknięte: bez brew upgrade" "$(fakelog)" "brew upgrade"
@@ -194,7 +194,7 @@ else
 fi
 la_reset 1.0 2.0
 printf '4\n' > "$LA_B/download.steps"; printf '1\n' > "$LA_B/download.delay"
-la_build --quit-running --quit-wait 1 --term-wait 3 > "$LA_OUT/lateq.out" 2>&1 &
+la_build --quit-running --quit-users "$ME" --quit-wait 1 --term-wait 3 > "$LA_OUT/lateq.out" 2>&1 &
 late=$!
 if la_wait 20 la_fetching; then
   la_open; ide="${LA_PIDS##* }"
@@ -213,6 +213,45 @@ else
   kill "$late" 2>/dev/null; wait "$late" 2>/dev/null
   fail "zamknięcie po pobraniu: pobieranie nie ruszyło" "$(cat "$LA_OUT/lateq.out")"
 fi
+
+# Przegląd LAB-22: the close is confirmed for named accounts. Here the confirmation named another account
+# (cmcr-e2e-jan) and the test user opens Android Studio while it downloads – like a student of the next lesson: the Mac
+# is skipped and that student named; nothing is closed, nothing installed.
+la_reset 1.0 2.0
+printf '4\n' > "$LA_B/download.steps"; printf '1\n' > "$LA_B/download.delay"
+la_build --quit-running --quit-users cmcr-e2e-jan --quit-wait 1 --term-wait 3 > "$LA_OUT/late22.out" 2>&1 &
+late=$!
+if la_wait 20 la_fetching; then
+  la_open; ide="${LA_PIDS##* }"
+  wait "$late"; code=$?
+  out="$(cat "$LA_OUT/late22.out")"
+  expect_code "inne konto po potwierdzeniu (LAB-22): kod 10" "$code" 10 "$out"
+  expect "inne konto po potwierdzeniu (LAB-22): pominięto, konto wymienione" "$out" \
+    "↷ Android Studio jest otwarte u: $ME – pominięto: zamknięcia nie potwierdzono dla: $ME" \
+    "nowa wersja jest już pobrana" "potwierdź ponownie „Zamknij i aktualizuj…”"
+  expect_not "inne konto po potwierdzeniu (LAB-22): bez zamykania" "$out" "→ Zamykanie"
+  log="$(fakelog)"
+  expect_not "inne konto po potwierdzeniu (LAB-22): bez „Zakończ”" "$log" "gui-exec: /usr/bin/osascript"
+  expect_not "inne konto po potwierdzeniu (LAB-22): bez SIGTERM" "$log" "kill -TERM"
+  expect_not "inne konto po potwierdzeniu (LAB-22): bez brew upgrade" "$log" "brew upgrade"
+  ps -p "$ide" >/dev/null 2>&1 && pass "inne konto po potwierdzeniu (LAB-22): Android Studio ucznia działa dalej" \
+    || fail "inne konto po potwierdzeniu (LAB-22): proces ucznia zakończony"
+  [ "$(la_version)" = 1.0 ] && pass "inne konto po potwierdzeniu (LAB-22): aplikacja nietknięta" \
+    || fail "inne konto po potwierdzeniu (LAB-22): wersja" "$(la_version)"
+else
+  kill "$late" 2>/dev/null; wait "$late" 2>/dev/null
+  fail "inne konto po potwierdzeniu (LAB-22): pobieranie nie ruszyło" "$(cat "$LA_OUT/late22.out")"
+fi
+# Somebody the confirmation did not name has it open already when the update starts: skipped before the download.
+la_reset 1.0 2.0
+la_open; ide="${LA_PIDS##* }"
+out="$(la_build --quit-running --quit-users cmcr-e2e-jan --quit-wait 1 --term-wait 3)"; code=$?
+expect_code "inne konto przed pobraniem (LAB-22): kod 10" "$code" 10 "$out"
+expect "inne konto przed pobraniem (LAB-22): komunikat" "$out" "zamknięcia nie potwierdzono dla: $ME"
+expect_not "inne konto przed pobraniem (LAB-22): bez pobierania" "$(fakelog)" "brew fetch"
+expect_not "inne konto przed pobraniem (LAB-22): bez „Zakończ”" "$(fakelog)" "gui-exec: /usr/bin/osascript"
+ps -p "$ide" >/dev/null 2>&1 && pass "inne konto przed pobraniem (LAB-22): proces działa dalej" \
+  || fail "inne konto przed pobraniem (LAB-22): proces zakończony"
 
 section "Android Studio – Homebrew już działa"
 la_reset 1.0 2.0
@@ -293,6 +332,12 @@ out="$(ctlpw cask-update install 1 --quit-running </dev/null)"; code=$?
 expect_code "zamknięcie (cmcrctl) bez --yes poza terminalem: kod 2" "$code" 2 "$out"
 expect "zamknięcie (cmcrctl): pytanie wymienia komputer i ucznia" "$out" "imac01 ($ME)" "niezapisane zmiany" "dodaj --yes"
 expect_not "zamknięcie (cmcrctl) bez potwierdzenia: nic nie zrobiono" "$(fakelog)" "brew upgrade"
+# Przegląd LAB-22: with --yes the accounts named in the question reach the Mac – the test user is closed there.
+out="$(ctlpw cask-update install 1 --quit-running --yes)"; code=$?
+expect_code "zamknięcie (cmcrctl) z --yes: kod 0" "$code" 0 "$out"
+expect "zamknięcie (cmcrctl) z --yes: zamknięte u konta, które wymieniło pytanie" "$out" \
+  "→ Zamykanie Android Studio u: $ME" "✔ Zamknięto Android Studio." "✔ Android Studio 2.0 zainstalowane (było 1.0)."
+expect_not "zamknięcie (cmcrctl) z --yes: nie pominięto" "$out" "zamknięcia nie potwierdzono"
 la_reset - 2.0 1.5
 out="$(ctlpw cask-update install 1 --adopt </dev/null)"; code=$?
 expect_code "przejęcie (cmcrctl) bez --yes poza terminalem: kod 2" "$code" 2 "$out"
