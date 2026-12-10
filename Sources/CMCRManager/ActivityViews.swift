@@ -175,6 +175,14 @@ private struct ActivityRow: View {
     @ObservedObject var batch: Batch
     let open: () -> Void
 
+    /// „38% · 38,4 MB/s · ok. 1 min 05 s”.
+    static func transferCaption(_ t: TransferTotals) -> String {
+        var parts = ["\(t.percent)%"]
+        if let r = t.bytesPerSecond { parts.append(TransferText.rate(r)) }
+        if let e = t.eta { parts.append(TransferText.eta(e)) }
+        return parts.joined(separator: " · ")
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             BatchStatusIcon(batch: batch)
@@ -182,6 +190,15 @@ private struct ActivityRow: View {
                 Text(batch.title).lineLimit(1)
                 if batch.finished {
                     BatchCounts(batch: batch).font(.caption)
+                } else if let totals = batch.transferTotals, totals.total > 0 {
+                    // Files on their way: bytes of the whole batch, speed and time left.
+                    ProgressView(value: totals.fraction)
+                        .controlSize(.small)
+                    Text(Self.transferCaption(totals))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
                 } else {
                     ProgressView(value: Double(batch.completed), total: Double(max(1, batch.jobs.count)))
                         .controlSize(.small)
@@ -207,6 +224,33 @@ private struct ActivityRow: View {
         .padding(.vertical, 8)
         .contentShape(Rectangle())
         .onTapGesture(perform: open)
+    }
+}
+
+/// A status bar entry for one running change (Przeglądarka plików): a spinner and its text, or – while it sends
+/// files – a bar that fills and „Wysyłanie „X”… – 45% · 11,3 MB/s · ok. 7 s”.
+struct ActivityTransferStatus: View {
+    @ObservedObject var job: Job
+    let text: String
+
+    var body: some View {
+        if let t = job.transfer, t.isSending {
+            ProgressView(value: t.fraction)
+                .controlSize(.small)
+                .frame(width: 120)
+            Text(Self.line(text, t))
+                .monospacedDigit()
+        } else {
+            ProgressView().controlSize(.small)
+            Text(job.transfer.map { $0.isDone ? text : "\(text) – \($0.shortText)" } ?? text)
+        }
+    }
+
+    static func line(_ text: String, _ t: TransferProgress) -> String {
+        var parts = ["\(t.percent)%"]
+        if let r = t.bytesPerSecond { parts.append(TransferText.rate(r)) }
+        if let e = t.eta { parts.append(TransferText.eta(e)) }
+        return text + " – " + parts.joined(separator: " · ")
     }
 }
 

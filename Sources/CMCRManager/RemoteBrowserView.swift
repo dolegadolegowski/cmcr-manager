@@ -210,8 +210,12 @@ private struct RemoteBrowserPage: View {
     var statusBar: some View {
         HStack(spacing: 8) {
             if let activity = browser.activity {
-                ProgressView().controlSize(.small)
-                Text(activity)
+                if let job = browser.activityJob {
+                    ActivityTransferStatus(job: job, text: activity)
+                } else {
+                    ProgressView().controlSize(.small)
+                    Text(activity)
+                }
             } else if let notice = browser.notice {
                 Image(systemName: notice.isError ? "xmark.octagon.fill" : "checkmark.circle.fill")
                     .foregroundStyle(notice.isError ? .red : .green)

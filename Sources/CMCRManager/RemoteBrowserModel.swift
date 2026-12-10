@@ -42,11 +42,13 @@ final class RemoteBrowserModel: ObservableObject {
     @Published var selection = Set<RemoteEntry.ID>()
     /// A change that is running right now ("Wysyłanie…"); one on another Mac than the shown one names that Mac.
     @Published private(set) var activity: String?
+    /// The job of the change `activity` describes (its upload progress is shown in the status bar).
+    @Published private(set) var activityJob: Job?
     /// Result of the last change; one made on another Mac than the shown one names that Mac.
     @Published var notice: Notice?
     /// Changes still running (several may run at once, also on a Mac shown before), oldest first; `activity` shows
     /// the latest one.
-    private var runningChanges: [(id: UUID, host: Machine, text: String)] = []
+    private var runningChanges: [(id: UUID, host: Machine, text: String, job: Job?)] = []
     /// The user switched „Jako administrator” off in this folder: no automatic sudo until another folder or Mac
     /// is opened (AUDIT PLI-14).
     private var rootTurnedOff = false
@@ -256,12 +258,16 @@ final class RemoteBrowserModel: ObservableObject {
                    operation: @escaping @MainActor (Job) async -> CommandResult,
                    done: (@MainActor (Bool) -> Void)? = nil) {
         let token = UUID()
-        runningChanges.append((token, m, text))
+        runningChanges.append((token, m, text, nil))
         showActivity()
         notice = nil
         // The Mac shown here just answered the listing: a stale „offline” must not skip the change (AUDIT PLI-15).
         app.runBatch(title, on: [m], section: .browser, includeUnreachable: true, operation: { _, job in
-            await operation(job)
+            if let i = self.runningChanges.firstIndex(where: { $0.id == token }) {
+                self.runningChanges[i].job = job
+                self.showActivity()
+            }
+            return await operation(job)
         }, completion: { batch in
             // Another change may still be running (AUDIT PLI-16): keep showing it.
             self.runningChanges.removeAll { $0.id == token }
@@ -281,6 +287,7 @@ final class RemoteBrowserModel: ObservableObject {
     private func showActivity() {
         let change = runningChanges.last { $0.host.id == hostID } ?? runningChanges.last
         activity = change.map { naming($0.host, $0.text) }
+        activityJob = change?.job
     }
 
     /// `text` about a change on `m` as the status bar says it: after switching to another Mac (a click in the host
@@ -353,7 +360,7 @@ final class RemoteBrowserModel: ObservableObject {
         let root = asRoot || !owner.isEmpty || !l.writable
         let what = Self.subject(urls.map { TerminalText.escape($0.lastPathComponent, keepBackslash: true) })
         runChange(Self.uploadTitle(urls, to: destination, on: m.name), on: m, activity: "Wysyłanie \(what.activity)…") { job in
-            switch await Payload.make(urls, handle: job.handle) {
+            switch await Payload.make(urls, handle: job.handle, onProgress: job.transferHandler) {
             case .failure(let e):
                 return .failure(e.localizedDescription)
             case .success(let payload):
@@ -361,7 +368,7 @@ final class RemoteBrowserModel: ObservableObject {
                 return await Operations.push(payload: payload, to: m, destination: destination, owner: owner, mode: "",
                                              asRoot: root, password: self.app.password(for: m),
                                              settings: self.app.sshSettings, handle: job.handle,
-                                             onOutput: OutputSink(job).callback)
+                                             onOutput: OutputSink(job).callback, onProgress: job.transferHandler)
             }
         }
     }

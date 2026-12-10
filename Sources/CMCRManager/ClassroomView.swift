@@ -533,9 +533,19 @@ private struct LessonProgressSection: View {
                     GridRow {
                         Text(m.name).fontWeight(.medium)
                         ForEach(Array(run.plan.steps.enumerated()), id: \.offset) { i, step in
-                            StepStateIcon(state: run.state(m.id, i))
-                                .frame(width: 22)
-                                .help("\(step.title): \(run.state(m.id, i).detail)")
+                            if step == .materials, let t = run.materialsTransfer(m.id, i) {
+                                // The upload of the materials: a ring that fills, bytes, speed and time in the tooltip.
+                                ProgressView(value: t.fraction)
+                                    .progressViewStyle(.circular)
+                                    .controlSize(.small)
+                                    .frame(width: 22)
+                                    .help("Materiały: \(t.shortText)")
+                                    .accessibilityLabel("Materiały: \(t.percent)%")
+                            } else {
+                                StepStateIcon(state: run.state(m.id, i))
+                                    .frame(width: 22)
+                                    .help("\(step.title): \(run.state(m.id, i).detail)")
+                            }
                         }
                     }
                 }
