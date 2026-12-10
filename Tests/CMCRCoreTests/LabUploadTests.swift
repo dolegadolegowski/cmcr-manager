@@ -1,0 +1,166 @@
+import Foundation
+import Testing
+@testable import CMCRCore
+
+// Upload progress (lab request „upload”): byte counter, speed, time left, Polish texts, the stdin feeder of
+// ProcessRunner and the ssh receive script that replaced scp. The transfer itself is covered end to end by
+// Tests/e2e/suites/lab-upload.sh.
+
+/// A clock the test moves by hand.
+private final class FakeClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var now: TimeInterval = 1_000
+    func advance(_ s: TimeInterval) { lock.withLock { now += s } }
+    var read: TransferMeter.Clock { { [self] in lock.withLock { now } } }
+}
+
+private let MB: Int64 = 1_000_000
+
+struct LabUploadTextTests {
+    @Test func sizesAreFormattedInPolishWithBase1000() {
+        #expect(TransferText.bytes(0) == "0 B")
+        #expect(TransferText.bytes(950) == "950 B")
+        #expect(TransferText.bytes(950_000) == "950 KB")
+        #expect(TransferText.bytes(999_700) == "1 MB")
+        #expect(TransferText.bytes(8_388_608) == "8,4 MB")
+        #expect(TransferText.bytes(45_200_000) == "45,2 MB")
+        #expect(TransferText.bytes(12_000_000) == "12 MB")
+        #expect(TransferText.bytes(120_000_000) == "120 MB")
+        #expect(TransferText.bytes(1_200_000_000) == "1,2 GB")
+        #expect(TransferText.rate(11_300_000) == "11,3 MB/s")
+    }
+
+    @Test func timesLeftAreShortAndPolish() {
+        #expect(TransferText.eta(7) == "ok. 7 s")
+        #expect(TransferText.eta(65) == "ok. 1 min 05 s")
+        #expect(TransferText.eta(80) == "ok. 1 min 20 s")
+        #expect(TransferText.duration(3_900) == "1 h 05 min")
+    }
+
+    @Test func sendingLineHasBytesPercentSpeedAndTimeLeft() {
+        let p = TransferProgress(phase: .sending, sent: 45_200_000, total: 120 * MB, bytesPerSecond: 11_300_000, eta: 7)
+        #expect(p.shortText == "45,2 MB z 120 MB · 38% · 11,3 MB/s · ok. 7 s")
+        let early = TransferProgress(phase: .sending, sent: 1 * MB, total: 120 * MB)
+        #expect(early.shortText == "1 MB z 120 MB · 1%")
+        #expect(TransferProgress(phase: .finishing, sent: 120 * MB, total: 120 * MB).shortText == "Kończenie przesyłania…")
+        #expect(TransferProgress.packing(1_200_000_000).shortText == "Pakowanie… 1,2 GB")
+        #expect(TransferProgress.packing(0).shortText == "Pakowanie…")
+    }
+
+    @Test func finishedLineHasTheAverageSpeed() {
+        let p = TransferProgress(phase: .done(elapsed: 11), sent: 120 * MB, total: 120 * MB, bytesPerSecond: 10_900_000)
+        #expect(p.finishedLine == "✔ Wysłano 120 MB w 11 s (10,9 MB/s)")
+    }
+
+    @Test func fractionIsClampedAndNeverFullBeforeTheEnd() {
+        #expect(TransferProgress(phase: .sending, sent: 5, total: 0).fraction == 0)
+        #expect(TransferProgress(phase: .sending, sent: 50, total: 10).fraction == 1)
+        #expect(TransferProgress(phase: .sending, sent: 999, total: 1_000).percent == 99)
+        #expect(TransferProgress(phase: .sending, sent: 1_000, total: 1_000).percent == 100)
+    }
+}
+
+struct LabUploadMeterTests {
+    @Test func speedIsMeasuredOverTheWindow() throws {
+        let clock = FakeClock()
+        let meter = TransferMeter(total: 100 * MB, interval: 0.25, window: 3, clock: clock.read)
+        var last: TransferProgress?
+        for i in 0...5 {
+            if let p = meter.record(sent: Int64(i) * 10 * MB) { last = p }
+            clock.advance(1)
+        }
+        let p = try #require(last)
+        #expect(p.sent == 50 * MB)
+        #expect(abs((p.bytesPerSecond ?? 0) - 10_000_000) < 1)
+        #expect(p.eta == 5)
+        // A slower link: after the window only the new rate counts.
+        for i in 1...5 {
+            if let q = meter.record(sent: 50 * MB + Int64(i) * 2 * MB) { last = q }
+            clock.advance(1)
+        }
+        #expect(abs((last?.bytesPerSecond ?? 0) - 2_000_000) < 1)
+    }
+
+    @Test func noSpeedBeforeHalfASecond() {
+        let clock = FakeClock()
+        let meter = TransferMeter(total: 10 * MB, clock: clock.read)
+        let first = meter.record(sent: MB)
+        #expect(first?.bytesPerSecond == nil)
+        #expect(first?.eta == nil)
+        clock.advance(0.3)
+        #expect(meter.record(sent: 2 * MB)?.bytesPerSecond == nil)
+    }
+
+    @Test func snapshotsAreThrottledButTheLastByteIsAlwaysReported() {
+        let clock = FakeClock()
+        let meter = TransferMeter(total: 1_000, interval: 0.25, clock: clock.read)
+        var emitted = 0
+        for i in 1...100 {
+            if meter.record(sent: Int64(i)) != nil { emitted += 1 }
+            clock.advance(0.002)
+        }
+        #expect(emitted == 1)
+        let end = meter.record(sent: 1_000)
+        #expect(end?.phase == .finishing)
+        #expect(meter.record(sent: 1_000) == nil)
+    }
+
+    @Test func restartStartsFromZero() {
+        let clock = FakeClock()
+        let meter = TransferMeter(total: 10 * MB, clock: clock.read)
+        _ = meter.record(sent: 5 * MB)
+        clock.advance(1)
+        meter.restart()
+        let p = meter.record(sent: MB)
+        #expect(p?.sent == MB)
+        #expect(p?.bytesPerSecond == nil)
+    }
+
+    @Test func finishGivesTheAverageSpeed() {
+        let clock = FakeClock()
+        let meter = TransferMeter(total: 20 * MB, clock: clock.read)
+        _ = meter.record(sent: 0)
+        clock.advance(4)
+        _ = meter.record(sent: 20 * MB)
+        let done = meter.finish()
+        #expect(done.phase == .done(elapsed: 4))
+        #expect(done.bytesPerSecond == 5_000_000)
+        #expect(done.finishedLine == "✔ Wysłano 20 MB w 4 s (5 MB/s)")
+    }
+
+    @Test func totalsCountQueuedHostsWithTheArchiveSize() {
+        let entries: [TransferProgress?] = [
+            TransferProgress(phase: .sending, sent: 30 * MB, total: 100 * MB, bytesPerSecond: 10_000_000),
+            TransferProgress(phase: .sending, sent: 10 * MB, total: 100 * MB, bytesPerSecond: 5_000_000),
+            TransferProgress(phase: .done(elapsed: 9), sent: 100 * MB, total: 100 * MB, bytesPerSecond: 11_000_000),
+            nil,
+        ]
+        let t = TransferTotals(entries, hosts: 4)
+        #expect(t.total == 400 * MB)
+        #expect(t.sent == 140 * MB)
+        #expect(t.bytesPerSecond == 15_000_000)
+        #expect(t.eta == (260.0 * 1_000_000 / 15_000_000).rounded())
+        #expect(t.active == 2)
+        #expect(t.done == 1)
+        #expect(t.summary == "Wysłano 140 MB z 400 MB (35%) · łącznie 15 MB/s · ok. 17 s")
+    }
+
+    @Test func statusLineForOneAndForManyHosts() {
+        let p = TransferProgress(phase: .sending, sent: 45_200_000, total: 120 * MB, bytesPerSecond: 11_300_000, eta: 7)
+        #expect(TransferText.statusLine([("imac03", p)], hostCount: 1, width: 120)
+                == "↑ imac03  45,2 MB z 120 MB (38%) · 11,3 MB/s · ok. 7 s")
+        let many = (1...6).map { ("imac0\($0)", TransferProgress(phase: .sending, sent: 200 * MB, total: 600 * MB,
+                                                                   bytesPerSecond: 6_400_000)) }
+        let line = TransferText.statusLine(many, hostCount: 12, width: 200) ?? ""
+        #expect(line.hasPrefix("↑ 6 z 12 komputerów · 1,2 GB z 7,2 GB (17%) · 38,4 MB/s · ok. "))
+        #expect(TransferText.statusLine([], hostCount: 3, width: 80) == nil)
+    }
+
+    @Test func statusLineNeverWrapsAndEscapesNames() {
+        let p = TransferProgress(phase: .sending, sent: 1, total: 2)
+        let line = TransferText.statusLine([("zła\u{1B}]0;nazwa\u{7}", p)], hostCount: 1, width: 20) ?? ""
+        #expect(line.count <= 19)
+        #expect(!line.contains("\u{1B}"))
+        #expect(line.hasSuffix("…"))
+    }
+}
