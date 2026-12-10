@@ -1,0 +1,190 @@
+import Foundation
+import Testing
+@testable import CMCRCore
+
+// Lab updates, „archive”: the cleanup after „Zbierz prace” works per folder instead of per file (a Unity project of
+// 20 000 files took tens of minutes per iMac), one walk of the local copy.
+
+/// A folder under /private/tmp (the cleanup only deletes inside account folders, /tmp and external volumes).
+private func labDir() throws -> URL {
+    let url = URL(fileURLWithPath: "/private/tmp/cmcr-lab-archive-\(UUID().uuidString.prefix(8))", isDirectory: true)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
+}
+
+private func write(_ text: String, _ url: URL) throws {
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data(text.utf8).write(to: url)
+}
+
+/// Runs a remote script's body here, without root, with the shared library – as the wrapper does on the iMac.
+/// With `countStatIn`, every `stat` the script runs (also in `$(…)`) adds a line to that file.
+private func runLocally(_ script: RemoteScript, in dir: URL, countStatIn counter: URL? = nil) async -> CommandResult {
+    let lib = dir.appendingPathComponent(".lib.sh"), body = dir.appendingPathComponent(".body.sh")
+    var prefix = RemoteScript.library + "\n"
+    if let counter {
+        prefix += "stat() { echo >> \(shQuote(counter.path)); command stat \"$@\"; }\n"
+    }
+    try? Data(prefix.utf8).write(to: lib)
+    try? Data(script.body.utf8).write(to: body)
+    defer { try? FileManager.default.removeItem(at: lib); try? FileManager.default.removeItem(at: body) }
+    return await ProcessRunner.run("/bin/bash", ["--noprofile", "--norc", "-c", "source \"$1\"; source \"$2\"", "cmcr",
+                                                 lib.path, body.path],
+                                   environment: ["CMCR_TMP": dir.path])
+}
+
+private func lineCount(_ url: URL) -> Int {
+    ((try? String(contentsOf: url, encoding: .utf8)) ?? "").split(separator: "\n", omittingEmptySubsequences: false).count - 1
+}
+
+// MARK: - collectManifest
+
+@Test func manifestGroupsFilesByFolderAndCountsOnce() throws {
+    let root = try labDir()
+    defer { try? FileManager.default.removeItem(at: root) }
+    // The walk lists a.txt, then the subfolder's files, then z.txt: a's files must still end up together.
+    try write("1", root.appendingPathComponent("a/a.txt"))
+    try write("22", root.appendingPathComponent("a/b/b.txt"))
+    try write("333", root.appendingPathComponent("a/z.txt"))
+    try write("4444", root.appendingPathComponent("top.txt"))
+    try write("x", root.appendingPathComponent("a/.DS_Store"))
+    let m = Operations.collectManifest(root)
+    var seen: [String] = []
+    for f in m.files {
+        let dir = CleanupTables.split(f.path).dir
+        if seen.last != dir {
+            #expect(!seen.contains(dir), "files of \(dir) are not next to each other: \(m.files.map(\.path))")
+            seen.append(dir)
+        }
+    }
+    #expect(m.files.count == 5)
+    #expect(m.fileCount == 4, ".DS_Store is not counted as work")
+    #expect(m.bytes == 11)
+    #expect(m.folders == ["a/b", "a"])
+}
+
+// MARK: - cleanup parts
+
+@Test func cleanupOfTwentyThousandFilesNeedsAFewSessionsOfSafeSize() async throws {
+    var files: [CollectedFile] = []
+    for d in 0..<400 {
+        for f in 0..<50 {
+            files.append(CollectedFile(path: "Projekt Unity/Library/Artifacts/\(d)/plik-o-dlugiej-nazwie-\(f).asset",
+                                       modified: 1_759_650_000 + f, size: Int64(1000 + f)))
+        }
+    }
+    let folders = (0..<400).map { "Projekt Unity/Library/Artifacts/\($0)" } + ["Projekt Unity/Library/Artifacts",
+                                                                                 "Projekt Unity/Library", "Projekt Unity"]
+    let m = CollectManifest(files: files, folders: folders, fileCount: files.count, bytes: 0)
+    let parts = Operations.cleanupParts(m)
+    #expect(parts.count <= 10, "\(parts.count) parts")
+    #expect(parts.flatMap(\.files) == files, "every file exactly once, in order")
+    #expect(parts.flatMap(\.folders) == folders, "folders deepest first, after their files")
+    for part in parts {
+        let command = Scripts.removeCollected(in: "/Users/{student}/Public/cmcr", files: part.files,
+                                              folders: part.folders, asRoot: true).remoteCommand()
+        // One ssh packet carries at most 256 KiB; the command must stay well below.
+        #expect(command.utf8.count < 215_000, "\(command.utf8.count) bytes")
+    }
+    let r = await ProcessRunner.run("/bin/bash", ["-n", "-c", Scripts.removeCollected(
+        in: "/tmp/x", files: parts[0].files, folders: parts[0].folders, asRoot: true).render()])
+    #expect(r.succeeded, "bash -n: \(r.stderrText)")
+}
+
+// MARK: - the cleanup script
+
+@Test func cleanupChecksEachFolderOnceNotEachFile() async throws {
+    let root = try labDir()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let src = root.appendingPathComponent("cmcr")
+    // 2000 files in 20 folders, three levels deep.
+    for d in 0..<20 {
+        for f in 0..<100 {
+            try write("praca \(f)", src.appendingPathComponent("Projekt \(d % 4)/Assets/Dir \(d)/plik \(f).txt"))
+        }
+    }
+    let m = Operations.collectManifest(src)
+    #expect(m.files.count == 2000)
+    let counter = root.appendingPathComponent("stat.count")
+    let started = Date()
+    let r = await runLocally(Scripts.removeCollected(in: src.path, files: m.files, folders: m.folders, asRoot: false),
+                             in: root, countStatIn: counter)
+    let seconds = Date().timeIntervalSince(started)
+    #expect(r.succeeded, "\(r.stdoutText)\n\(r.stderrText)")
+    #expect(r.stdoutText.contains("Usunięto z \(src.path) plików: 2000"))
+    #expect(FileManager.default.fileExists(atPath: src.path), "the folder itself stays")
+    #expect(((try? FileManager.default.contentsOfDirectory(atPath: src.path)) ?? ["?"]).isEmpty)
+    // Per file this was 2 + 2 × depth stat calls (over 10 000 here); per folder it is a few per folder and level.
+    let stats = lineCount(counter)
+    #expect(stats < 20 * (2 * 4 + 4) + 40, "\(stats) stat calls for 2000 files in 20 folders")
+    #expect(seconds < 30, "\(seconds) s")
+}
+
+@Test func cleanupKeepsChangedFilesAndRemovesLinksOnly() async throws {
+    let root = try labDir()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let src = root.appendingPathComponent("cmcr")
+    let outside = root.appendingPathComponent("poza/sekret.txt")
+    try write("sekret", outside)
+    try write("a", src.appendingPathComponent("gotowe/zażółć gęślą jaźń.txt"))
+    try write("b", src.appendingPathComponent("gotowe/ze spacją i 'cudzysłowem'.txt"))
+    try write("c", src.appendingPathComponent("gotowe/nowa\nlinia.txt"))
+    try write("d", src.appendingPathComponent("gotowe/-minus.txt"))
+    try write("e", src.appendingPathComponent("zmieniony.txt"))
+    try write("f", src.appendingPathComponent("nowa\nlinia zmieniona.txt"))
+    try FileManager.default.createSymbolicLink(atPath: src.appendingPathComponent("link").path,
+                                               withDestinationPath: outside.path)
+    let m = Operations.collectManifest(src)
+    // Saved again after the collection: other content, so another size.
+    try write("zmieniona praca", src.appendingPathComponent("zmieniony.txt"))
+    try write("ff", src.appendingPathComponent("nowa\nlinia zmieniona.txt"))
+    let r = await runLocally(Scripts.removeCollected(in: src.path, files: m.files, folders: m.folders, asRoot: false),
+                             in: root)
+    #expect(r.succeeded, "\(r.stdoutText)\n\(r.stderrText)")
+    let left = Set((try? FileManager.default.contentsOfDirectory(atPath: src.path)) ?? [])
+    #expect(left == ["zmieniony.txt", "nowa\nlinia zmieniona.txt"], "\(left)")
+    #expect(r.stdoutText.contains("Zachowano (zmieniony po zebraniu): zmieniony.txt"))
+    #expect(r.stdoutText.contains("Pozostawiono plików zmienionych w międzyczasie: 2"))
+    #expect(FileManager.default.fileExists(atPath: outside.path), "only the link was removed, not its target")
+}
+
+@Test func cleanupRefusesAFolderSwappedForALink() async throws {
+    let root = try labDir()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let src = root.appendingPathComponent("cmcr")
+    try write("a", src.appendingPathComponent("projekt/glebiej/praca.txt"))
+    try write("b", src.appendingPathComponent("inny/praca.txt"))
+    let m = Operations.collectManifest(src)
+    // After the collection the student swaps a folder two levels down for a link to another account's files with
+    // the same names.
+    let victim = root.appendingPathComponent("ofiara")
+    try write("a", victim.appendingPathComponent("praca.txt"))
+    let attrs = try FileManager.default.attributesOfItem(atPath: src.appendingPathComponent("projekt/glebiej/praca.txt").path)
+    try FileManager.default.setAttributes([.modificationDate: attrs[.modificationDate] as Any],
+                                          ofItemAtPath: victim.appendingPathComponent("praca.txt").path)
+    try FileManager.default.moveItem(at: src.appendingPathComponent("projekt/glebiej"),
+                                     to: root.appendingPathComponent("odlozone"))
+    try FileManager.default.createSymbolicLink(atPath: src.appendingPathComponent("projekt/glebiej").path,
+                                               withDestinationPath: victim.path)
+    let r = await runLocally(Scripts.removeCollected(in: src.path, files: m.files, folders: m.folders, asRoot: false),
+                             in: root)
+    #expect(r.exitCode == 65, "\(r.stdoutText)\n\(r.stderrText)")
+    #expect(r.stderrText.contains("Odmowa"))
+    #expect(FileManager.default.fileExists(atPath: victim.appendingPathComponent("praca.txt").path))
+    #expect(!FileManager.default.fileExists(atPath: src.appendingPathComponent("inny/praca.txt").path),
+            "the other folders are still cleaned")
+}
+
+@Test func cleanupScriptsTablesKeepFoldersTogether() {
+    let t = CleanupTables(files: [CollectedFile(path: "a/1", modified: 1, size: 1),
+                                  CollectedFile(path: "b/2", modified: 2, size: 2),
+                                  CollectedFile(path: "a/3", modified: 3, size: 3, isLink: true),
+                                  CollectedFile(path: "4", modified: 4, size: 4)],
+                          folders: ["a/c", "a", "b"])
+    #expect(t.dirs == ["a", "b", ""])
+    #expect(t.fileDirs == ["0", "0", "1", "2"])
+    #expect(t.fileNames == ["1", "3", "2", "4"])
+    #expect(t.fileTimes == ["1", "L", "2", "4"])
+    #expect(t.folderDirs == ["0", "2", "2"])
+    #expect(t.folderNames == ["c", "a", "b"])
+}

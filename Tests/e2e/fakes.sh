@@ -447,6 +447,9 @@ fdesetup() {
 }
 # Nobody at the login window when $CMCR_E2E_WORK/fake-no-console exists.
 stat() {
+  # Lab „archive”: with $CMCR_E2E_WORK/stat.count every stat call adds a line there (the cleanup after „Zbierz
+  # prace” must not cost a stat per file and folder level).
+  [ -e "${CMCR_E2E_WORK:-/nonexistent}/stat.count" ] && echo >> "$CMCR_E2E_WORK/stat.count"
   if [ "$*" = "-f%Su /dev/console" ] && [ -e "${CMCR_E2E_WORK:-/nonexistent}/fake-no-console" ]; then echo root; return 0; fi
   # Console user override for screen-preview tests: $CMCR_E2E_WORK/console_user replaces the owner of
   # /dev/console (e.g. "daemon" for a student session that needs root, "root" for the login window).

@@ -227,6 +227,8 @@ public enum LessonRunner {
     final class StepContext: @unchecked Sendable {
         /// The local copy made by "Zbierz prace" (nil: nothing was collected).
         var collected: URL?
+        /// What that copy holds, read once when it was made (the cleanup needs no second walk of the copy).
+        var manifest: CollectManifest?
     }
 
     static func perform(_ step: LessonStepKind, plan: LessonPlan, host: Host, ssh: SSHSettings, materials: URL?,
@@ -280,13 +282,14 @@ public enum LessonRunner {
             guard let base = plan.collectFolder else { return .skipped("brak folderu docelowego") }
             // As „Zbierz prace” in Pliki: a new folder per Mac (never merged into an earlier copy), and the list of
             // collected files for the cleanup below.
-            let (r, folder) = await Operations.collect(source: plan.settings.studentFolder, from: m, into: base,
-                                                       name: m.name, asRoot: true, cleanAfter: false, password: pw,
-                                                       settings: ssh, handle: handle, onOutput: onOutput)
-            guard r.succeeded else { return .failed(SSH.diagnose(r).1) }
-            context.collected = folder
-            guard let folder else { return .done("folder ucznia był pusty") }
-            let count = fileCount(folder)
+            let c = await Operations.collectDetailed(source: plan.settings.studentFolder, from: m, into: base,
+                                                     name: m.name, asRoot: true, cleanAfter: false, password: pw,
+                                                     settings: ssh, handle: handle, onOutput: onOutput)
+            guard c.result.succeeded else { return .failed(SSH.diagnose(c.result).1) }
+            context.collected = c.folder
+            context.manifest = c.manifest
+            guard c.folder != nil else { return .done("folder ucznia był pusty") }
+            let count = c.manifest?.fileCount ?? 0
             return .done("zebrano \(count) \(Plural.files(count))")
 
         case .quitApps:
@@ -310,7 +313,8 @@ public enum LessonRunner {
             // "Save", the student still at the Mac) is not deleted without a copy.
             let path = plan.settings.studentFolder
             guard let folder = context.collected else { return .done("nic do usunięcia – folder ucznia był pusty") }
-            let r = await Operations.removeCollected(from: path, collectedIn: folder, on: m, password: pw, settings: ssh,
+            let manifest = context.manifest ?? Operations.collectManifest(folder)
+            let r = await Operations.removeCollected(from: path, manifest: manifest, on: m, password: pw, settings: ssh,
                                                      handle: handle, onOutput: onOutput)
             return r.succeeded ? .done("usunięto zebrane pliki z \(path)") : .failed(SSH.diagnose(r).1)
 
@@ -363,15 +367,6 @@ public enum LessonRunner {
             }
         }
         return .failed("nie obudził się w ciągu \(max(1, minutes)) min (wyłączony? Wake-on-LAN działa tylko z uśpienia)")
-    }
-
-    static func fileCount(_ dir: URL) -> Int {
-        guard let e = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.isRegularFileKey]) else { return 0 }
-        var n = 0
-        for case let url as URL in e where (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
-            if url.lastPathComponent != ".DS_Store" { n += 1 }
-        }
-        return n
     }
 }
 
