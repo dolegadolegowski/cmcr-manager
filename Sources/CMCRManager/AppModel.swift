@@ -220,9 +220,11 @@ final class Batch: ObservableObject, Identifiable, @unchecked Sendable {
     }
 
     /// Bytes over the whole batch while it uploads: the archive size × the Macs that take part (queued ones counted
-    /// with the size of the others), nil when no job uploads anything. Skipped Macs, and Macs that failed or were
-    /// interrupted before they had the archive, are left out; so are Macs that finished without an upload (nothing
-    /// to send to them).
+    /// with the size of the others). nil when nothing is on its way (packing, sending, finishing) – before the first
+    /// upload, and once every archive reached its Mac while the installers, the unpacking or the lesson steps still
+    /// run: the views then show the finished-computers bar again (przegląd LAB-10). Skipped Macs, and Macs that
+    /// failed or were interrupted before they had the archive, are left out; so are Macs that finished without an
+    /// upload (nothing to send to them).
     var transferTotals: TransferTotals? {
         guard jobs.contains(where: { $0.transfer != nil }) else { return nil }
         let taking = jobs.filter { job in
@@ -233,7 +235,8 @@ final class Batch: ObservableObject, Identifiable, @unchecked Sendable {
             case .queued, .running: return true
             }
         }
-        return TransferTotals(taking.map(\.transfer), hosts: taking.count)
+        let totals = TransferTotals(taking.map(\.transfer), hosts: taking.count)
+        return totals.active > 0 ? totals : nil
     }
 
     /// „Wysłano 1,2 GB z 3,6 GB (33%) · łącznie 38,4 MB/s · ok. 1 min 05 s · w toku: 6 z 12 komputerów”.
