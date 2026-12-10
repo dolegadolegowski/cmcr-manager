@@ -17,8 +17,8 @@ fi
 UNIT_HOME="$(mktemp -d /tmp/cmcr-unit.XXXXXX)"
 # Swift Testing starts every test at once. On a 3–4-core CI runner hundreds of tests spawning bash and ssh made the
 # tests with time limits fail at random (a 0.05 s sleep resumed seconds later), so at most twice the CPU count run
-# together; most tests wait on processes, so this barely lengthens a run. A Testing version without the variable
-# ignores it.
+# together; most tests wait on processes, so this barely lengthens a run. Older Testing versions ignore the variable
+# (the one in Xcode 26 on CI did, so the tests themselves must not depend on it).
 if [ -z "${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-}" ]; then
   CPUS="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
   export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=$(( CPUS * 2 ))

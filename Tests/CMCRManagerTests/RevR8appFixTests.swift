@@ -12,6 +12,15 @@ import Testing
     static let notice = AppNotice(title: "Nie udało się zapisać zrzutu ekranu", message: "Wolumin jest tylko do odczytu.")
 
     /// Lets the main queue run what was put on it so far (a choice announced to the windows a moment later).
+    /// Whether the app's window list has `window` in front of `other`.
+    static func isInFront(_ window: NSWindow, of other: NSWindow) -> Bool {
+        let order = NSApp.orderedWindows
+        guard let a = order.firstIndex(where: { $0 === window }), let b = order.firstIndex(where: { $0 === other }) else {
+            return false
+        }
+        return a < b
+    }
+
     static func nextTurn() async {
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in DispatchQueue.main.async { done.resume() } }
     }
@@ -98,6 +107,9 @@ extension RevR8appFixNoticeTests {
         main.orderFront(nil)
         #expect(windows.presenter(for: Self.notice) === main)
         wall.orderFront(nil)
+        // The window list follows orderFront with a delay on a busy machine (the whole suite runs in parallel): wait
+        // until it shows the Screen Wall in front, which is what the choice below is about.
+        #expect(await AppTestEnvironment.wait(10) { Self.isInFront(wall, of: main) })
         await Self.nextTurn()
         let placed = windows.placements
         windows.windowChanged(wall, onScreen: true)

@@ -73,6 +73,10 @@ import Testing
         #expect(own.count == 2 && own[0] == own[1], "\(r.out) \(r.err)")
         #expect(f["kids"] == own.first, "\(r.out)")
         #expect(back.count == 2 && back[0] == back[1], "\(r.out)")
-        #expect(r.err.isEmpty, "\(r.err)")
+        // Nothing printed – except, now and then, bash 3.2's own report of a job-control race in the forked child
+        // („child setpgid (P to P): Operation not permitted”), after which the parent's setpgid still put the job in
+        // its own group (checked above).
+        let printed = r.err.split(separator: "\n").filter { !$0.contains("child setpgid") || !$0.contains("Operation not permitted") }
+        #expect(printed.isEmpty, "\(r.err)")
     }
 }
