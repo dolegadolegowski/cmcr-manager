@@ -38,6 +38,58 @@ struct CaskUpdateState {
         checks[id] = Check(error: r.succeeded ? "Brak odpowiedzi o \(app.title)." : SSH.diagnose(r).1)
         return nil
     }
+
+    /// Macs being checked right before „Zamknij i aktualizuj…” (the button waits for the answer).
+    var checkingOpen = false
+
+    /// The quick check right before „Zamknij i aktualizuj…”: the accounts with the app open now replace the ones the
+    /// skipped update remembered, and a Mac where it is closed now leaves `openOn`. Returns those accounts ([] = closed
+    /// now); nil when the check failed (`openOn` stays as it was, and the app is not closed there).
+    mutating func recordOpenCheck(_ r: CommandResult, on id: UUID, app: CaskApp) -> [String]? {
+        guard !r.cancelled, r.succeeded, let s = CaskStatus.parse(r.stdoutText).first(where: { $0.token == app.token }) else {
+            return nil
+        }
+        openOn[id] = s.runningUsers.isEmpty ? nil : s.runningUsers
+        return s.runningUsers
+    }
+}
+
+/// What „Zamknij i aktualizuj…” asks and does, from the check made right before the question (owner's rule: the
+/// destructive question names the Macs and the students as they are now, like `cmcrctl cask-update --quit-running`).
+/// Only the Macs where the app is open now get it closed; the others are only updated (skipped if somebody opens it).
+struct CaskQuitPlan {
+    var quitOn: Set<UUID>
+    var title: String
+    var message: String
+    var button: String
+    var destructive: Bool
+
+    /// `openNow`: the accounts per checked Mac ([] = closed now); a Mac missing there could not be checked.
+    init(app: CaskApp, targets: [Machine], openNow: [UUID: [String]]) {
+        let open = targets.compactMap { m -> (name: String, users: [String])? in
+            guard let users = openNow[m.id], !users.isEmpty else { return nil }
+            return (m.name, users.map { TerminalText.escape($0) })
+        }
+        let others = targets.filter { (openNow[$0.id] ?? []).isEmpty }.map(\.name)
+        quitOn = Set(targets.filter { !(openNow[$0.id] ?? []).isEmpty }.map(\.id))
+        let onlyUpdated = "zostanie tylko zaktualizowane (komputer, na którym ktoś je otworzy, zostanie pominięty)."
+        if open.isEmpty {
+            let closed = targets.filter { openNow[$0.id] != nil }.map(\.name)
+            let unknown = targets.filter { openNow[$0.id] == nil }.map(\.name)
+            title = "Zaktualizować \(app.title)?"
+            message = (closed.isEmpty ? "" : "\(app.title) nie jest już otwarte na: \(closed.joined(separator: ", ")). ")
+                + (unknown.isEmpty ? "" : "Nie udało się sprawdzić: \(unknown.joined(separator: ", ")). ")
+                + "Na \(others.count == 1 ? "tym komputerze" : "tych komputerach") \(app.title) " + onlyUpdated
+            button = "Aktualizuj"
+            destructive = false
+        } else {
+            title = "Zamknąć \(app.title) u uczniów i zaktualizować?"
+            message = CaskUpdateText.quitConfirmation(app, hosts: open)
+                + (others.isEmpty ? "" : " Na: \(others.joined(separator: ", ")) \(app.title) " + onlyUpdated)
+            button = "Zamknij i aktualizuj"
+            destructive = true
+        }
+    }
 }
 
 extension AppModel {
@@ -54,6 +106,31 @@ extension AppModel {
             job.append(s.summary(title: app.title) + "\n")
             return r
         }
+    }
+
+    /// Who has `app` open on `targets` now (Scripts.caskStatus without `brew update`), for „Zamknij i aktualizuj…”:
+    /// updates `caskUpdates.openOn` and returns the accounts per Mac that answered ([] = closed now).
+    func checkCaskOpenNow(_ app: CaskApp, on targets: [Machine]) async -> [UUID: [String]] {
+        let ss = sshSettings
+        let jobs = targets.map { ($0, password(for: $0)) }
+        caskUpdates.checkingOpen = true
+        defer { caskUpdates.checkingOpen = false }
+        let results = await withTaskGroup(of: (UUID, CommandResult).self) { group in
+            for (m, pw) in jobs {
+                group.addTask {
+                    (m.id, await SSH.run(Scripts.caskStatus([app], updateSeconds: 0), on: m, password: pw, settings: ss,
+                                         timeout: OperationTimeout.caskCheck))
+                }
+            }
+            var all: [(UUID, CommandResult)] = []
+            for await r in group { all.append(r) }
+            return all
+        }
+        var open: [UUID: [String]] = [:]
+        for (id, r) in results {
+            if let users = caskUpdates.recordOpenCheck(r, on: id, app: app) { open[id] = users }
+        }
+        return open
     }
 
     /// Updates `app` on `targets`, at most `CaskUpdateParallel.limit` Macs downloading at once. A Mac where a student

@@ -229,8 +229,8 @@ public enum CaskUpdateText {
     /// The question before an update with the default policy (the app open in a session → that Mac is skipped).
     public static func confirmation(_ app: CaskApp, computers: Int, parallel: Int) -> String {
         "\(app.title) zostanie zaktualizowane \(Polish.onComputers(computers)). Każdy komputer pobierze ok. "
-            + "\(gigabytes(app.downloadGB)) z internetu; naraz pobiera najwyżej "
-            + "\(Polish.computers(parallel)). Komputery, na których ktoś ma otwarte \(app.title), zostaną pominięte."
+            + "\(gigabytes(app.downloadGB)) z internetu; naraz \(Polish.plural(parallel, "pobiera", "pobierają", "pobiera")) "
+            + "najwyżej \(Polish.computers(parallel)). Komputery, na których ktoś ma otwarte \(app.title), zostaną pominięte."
     }
 
     /// „Przejmij (zainstaluj przez Homebrew)”: an app installed without Homebrew is replaced by Homebrew's copy.

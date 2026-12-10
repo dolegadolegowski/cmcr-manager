@@ -118,7 +118,7 @@ expect "limit w trakcie pobierania: komunikat" "$out" "✘ Aktualizacja trwa dł
 [ "$(la_version)" = 1.0 ] && pass "limit w trakcie pobierania: aplikacja nietknięta" || fail "limit: wersja" "$(la_version)"
 # In the install phase brew is never stopped half-way through moving the app: it finishes by itself.
 la_reset 1.0 2.0
-printf '1\n' > "$LA_B/download.steps"; printf '3\n' > "$LA_B/download.delay"; printf '6\n' > "$LA_B/install.delay"
+printf '1\n' > "$LA_B/download.steps"; printf '1\n' > "$LA_B/download.delay"; printf '6\n' > "$LA_B/install.delay"
 out="$(la_build --max 4 --grace 2 --heartbeat 1)"; code=$?
 expect_code "limit w trakcie instalowania: kod 13" "$code" 13 "$out"
 expect "limit w trakcie instalowania: komunikat" "$out" "… Instalowanie: montowanie obrazu i kopiowanie Android Studio.app" \
@@ -159,6 +159,60 @@ expect "nie zamknięte: komunikat" "$out" "✘ Android Studio nie zamknęło si�
 expect_not "nie zamknięte: bez brew upgrade" "$(fakelog)" "brew upgrade"
 expect_not "nie zamknięte: nigdy SIGKILL" "$(fakelog)" "kill -KILL"
 ps -p "$stubborn" >/dev/null 2>&1 && pass "nie zamknięte: proces nie został zabity (bez SIGKILL)" || fail "nie zamknięte: proces zniknął"
+
+# Przegląd LAB-01: the check that counts runs after the download, right before Homebrew replaces the app – a student
+# who opens Android Studio while it downloads is not cut off (skipped, or closed only with --quit-running).
+la_fetched() { ls "$WORK/brew-cache/downloads/"*--android-studio-2.0.dmg >/dev/null 2>&1; }
+la_fetching() { ls "$WORK/brew-cache/downloads/"*.incomplete >/dev/null 2>&1; }
+section "Android Studio – otwarte w trakcie pobierania (przegląd LAB-01)"
+la_reset 1.0 2.0
+printf '4\n' > "$LA_B/download.steps"; printf '1\n' > "$LA_B/download.delay"
+la_build --heartbeat 1 > "$LA_OUT/late.out" 2>&1 &
+late=$!
+if la_wait 20 la_fetching; then
+  la_open
+  wait "$late"; code=$?
+  out="$(cat "$LA_OUT/late.out")"
+  expect_code "otwarte w trakcie pobierania: kod 10" "$code" 10 "$out"
+  expect "otwarte w trakcie pobierania: pominięto z kontem ucznia" "$out" "↷ Android Studio jest otwarte u: $ME – pominięto" \
+    "nowa wersja jest już pobrana"
+  expect_not "otwarte w trakcie pobierania: bez brew upgrade" "$(fakelog)" "brew upgrade"
+  [ "$(la_version)" = 1.0 ] && pass "otwarte w trakcie pobierania: aplikacja nietknięta" \
+    || fail "otwarte w trakcie pobierania: wersja" "$(la_version)"
+  la_fetched && pass "otwarte w trakcie pobierania: pobrana wersja zostaje w pamięci podręcznej" \
+    || fail "otwarte w trakcie pobierania: brak pobranego obrazu" "$(ls -la "$WORK/brew-cache/downloads" 2>&1)"
+  # Closed later: the next run installs from the cache, without downloading again.
+  for p in $LA_PIDS; do kill -KILL "$p" 2>/dev/null; done; LA_PIDS=""; sleep 0.3
+  clear_fakelog
+  out="$(la_build)"; code=$?
+  expect_code "następna próba: kod 0" "$code" 0 "$out"
+  expect "następna próba: z pamięci podręcznej" "$(fakelog)" "brew: android-studio 2.0 z pamięci podręcznej"
+  expect_not "następna próba: bez ponownego pobierania" "$out" "… Pobieranie:"
+else
+  kill "$late" 2>/dev/null; wait "$late" 2>/dev/null
+  fail "otwarte w trakcie pobierania: pobieranie nie ruszyło" "$(cat "$LA_OUT/late.out")"
+fi
+la_reset 1.0 2.0
+printf '4\n' > "$LA_B/download.steps"; printf '1\n' > "$LA_B/download.delay"
+la_build --quit-running --quit-wait 1 --term-wait 3 > "$LA_OUT/lateq.out" 2>&1 &
+late=$!
+if la_wait 20 la_fetching; then
+  la_open; ide="${LA_PIDS##* }"
+  wait "$late"; code=$?
+  out="$(cat "$LA_OUT/lateq.out")"
+  expect_code "zamknięcie po pobraniu: kod 0" "$code" 0 "$out"
+  expect "zamknięcie po pobraniu: zamknięte, potem zainstalowane" "$out" "→ Zamykanie Android Studio u: $ME" \
+    "✔ Zamknięto Android Studio." "✔ Android Studio 2.0 zainstalowane (było 1.0)."
+  case "$(fakelog)" in
+    *"brew fetch --cask android-studio"*"gui-exec: /usr/bin/osascript"*"brew upgrade --cask android-studio"*)
+      pass "zamknięcie po pobraniu: kolejność brew fetch → „Zakończ” → brew upgrade" ;;
+    *) fail "zamknięcie po pobraniu: kolejność" "$(fakelog)" ;;
+  esac
+  ps -p "$ide" >/dev/null 2>&1 && fail "zamknięcie po pobraniu: proces nadal działa" || pass "zamknięcie po pobraniu: proces zakończony"
+else
+  kill "$late" 2>/dev/null; wait "$late" 2>/dev/null
+  fail "zamknięcie po pobraniu: pobieranie nie ruszyło" "$(cat "$LA_OUT/lateq.out")"
+fi
 
 section "Android Studio – Homebrew już działa"
 la_reset 1.0 2.0
@@ -284,6 +338,26 @@ if la_wait 20 la_downloading; then
 else
   kill "$cpid" 2>/dev/null; wait "$cpid" 2>/dev/null
   fail "Ctrl-C: pobieranie nie ruszyło" "$(cat "$LA_OUT/int.out")"
+fi
+# Przegląd LAB-02: Ctrl-C (like Zatrzymaj in Zadania) while Homebrew installs does not stop it half-way – brew runs in
+# its own process group, so the job's group kill reaches only the script, and the script leaves brew alone then.
+la_reset 1.0 2.0
+printf '1\n' > "$LA_B/download.steps"; printf '4\n' > "$LA_B/install.delay"
+CMCR_PASSWORD="$PASSWORD" "$CTL" cask-update install 1 > "$LA_OUT/int2.out" 2>&1 &
+cpid=$!
+la_installing() { grep -q "brew upgrade --cask android-studio" "$WORK/fake.log" 2>/dev/null && la_fetched; }
+if la_wait 20 la_installing; then
+  sleep 0.5
+  kill -INT "$cpid"; wait "$cpid"; code=$?
+  expect_code "Ctrl-C w trakcie instalowania: kod 130" "$code" 130 "$(cat "$LA_OUT/int2.out")"
+  la_both_installed() { [ "$(la_version)" = 2.0 ] && [ "$(cat "$LA_B/installed/android-studio" 2>/dev/null)" = 2.0 ]; }
+  la_wait 15 la_both_installed && pass "Ctrl-C w trakcie instalowania: brew dokończył instalację" \
+    || fail "Ctrl-C w trakcie instalowania: aplikacja" "$(la_version) $(ls -la "$WORK/Applications" 2>&1)"
+  expect "Ctrl-C w trakcie instalowania: komunikat w dzienniku aktualizacji" "$(cat "$WORK/cask-state/android-studio.log" 2>&1)" \
+    "Homebrew instaluje już Android Studio – nie przerywam go w trakcie kopiowania"
+else
+  kill "$cpid" 2>/dev/null; wait "$cpid" 2>/dev/null
+  fail "Ctrl-C w trakcie instalowania: instalowanie nie ruszyło" "$(cat "$LA_OUT/int2.out")"
 fi
 
 # Later suites get the plain fake brew again.
