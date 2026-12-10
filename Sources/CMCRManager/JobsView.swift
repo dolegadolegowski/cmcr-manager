@@ -433,10 +433,12 @@ private struct JobCell: View {
                 durationText
             }
         case .summary:
-            Text(job.state == .running ? job.lastLine : job.summary)
-                .lineLimit(1)
-                .foregroundStyle(job.state == .failed ? Color.red : Color.primary)
-                .help(job.state == .running ? job.lastLine : job.summary)
+            CollectProgressOr(jobID: job.id, running: job.state == .running) {
+                Text(job.state == .running ? job.lastLine : job.summary)
+                    .lineLimit(1)
+                    .foregroundStyle(job.state == .failed ? Color.red : Color.primary)
+                    .help(job.state == .running ? job.lastLine : job.summary)
+            }
         }
     }
 

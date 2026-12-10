@@ -556,7 +556,16 @@ private struct LessonProgressSection: View {
                         ForEach(Array(run.plan.steps.enumerated()), id: \.offset) { i, step in
                             StepStateIcon(state: run.state(m.id, i))
                                 .frame(width: 22)
-                                .help("\(step.title): \(run.state(m.id, i).detail)")
+                                .help("\(step.title): \(run.progressText(m.id, i) ?? run.state(m.id, i).detail)")
+                        }
+                        // Collecting and cleaning say how far they are (bytes and speed, files checked).
+                        if let text = run.plan.steps.indices.lazy.compactMap({ run.progressText(m.id, $0) }).first {
+                            Text(text)
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .help(text)
                         }
                     }
                 }

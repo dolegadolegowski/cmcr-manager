@@ -30,6 +30,9 @@ copied="$(find "$LA/zebrane/imac01" -type f | wc -l | tr -d ' ')"
 n="$(printf '%s\n' "$out" | grep -c 'Usunięto z ')"
 [ "$n" -ge 2 ] && pass "lab-archive: lista w $n częściach (sesjach ssh)" || fail "lab-archive: $n części" "$out"
 expect "lab-archive: czas czyszczenia w wyniku" "$out" "Czyszczenie trwało"
+expect "lab-archive: podsumowanie przesyłu" "$out" "Przesłano "
+expect_not "lab-archive: znaczniki postępu nie trafiają do wyniku" "$out" "CMCR-PROGRESS"
+expect_not "lab-archive: bez terminala bez linii postępu" "$out" "Czyszczenie u ucznia:"
 # Per file it was a stat for every file and two for every folder level of its path (over 30 000 here).
 [ "$stats" -lt 2500 ] && pass "lab-archive: $stats wywołań stat na 3001 plików" \
   || fail "lab-archive: $stats wywołań stat na 3001 plików (sprawdzanie plik po pliku?)"
@@ -147,3 +150,13 @@ expect "lab-archive: lesson end – liczba zebranych plików" "$out" "zebrano 2 
 if [ -n "$la_backup" ]; then printf '%s' "$la_backup" > "$WORK/config/classroom.json"; else rm -f "$WORK/config/classroom.json"; fi
 rm -rf "$LS/Projekt"
 for f in "$LA/odlozone-cmcr"/* "$LA/odlozone-cmcr"/.[!.]*; do [ -e "$f" ] && mv "$f" "$LS/"; done
+
+section "Zbierz prace – postęp w terminalu (cmcrctl)"
+S5="$LA/postep"
+mkdir -p "$S5/a"
+( cd "$S5/a" && seq 1 300 | sed 's/^/plik-/' | xargs touch )
+# script(1) gives cmcrctl a terminal: the progress lines go to it (stderr), every 5 s and at each new phase.
+out="$(CMCR_PASSWORD="$PASSWORD" script -q /dev/null "$CTL" collect 1 --from "$S5" --to "$LA/postep-zebrane" --no-date --clean --yes 2>&1 | tr -d '\r')"
+expect "lab-archive: postęp czyszczenia w terminalu" "$out" "imac01: Czyszczenie u ucznia: 0 z 300 plików"
+expect_not "lab-archive: znaczniki postępu nie trafiają do terminala" "$out" "CMCR-PROGRESS"
+[ -z "$(ls -A "$S5")" ] && pass "lab-archive: folder opróżniony (z terminalem)" || fail "lab-archive: folder z terminalem" "$out"

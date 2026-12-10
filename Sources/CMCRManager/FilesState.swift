@@ -154,7 +154,9 @@ final class FilesState: ObservableObject {
                                                   cleanAfter: clean, options: options,
                                                   password: self.app.password(for: m),
                                                   settings: self.app.sshSettings, handle: job.handle,
-                                                  onOutput: OutputSink(job).callback)
+                                                  onOutput: OutputSink(job).callback,
+                                                  onProgress: CollectProgressBoard.reporter(for: job.id))
+            CollectProgressBoard.clear(job.id)
             return r
         }
     }

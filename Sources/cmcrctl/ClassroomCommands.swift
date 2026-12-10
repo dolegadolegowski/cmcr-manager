@@ -461,7 +461,8 @@ enum ClassroomCLI {
                 // A registered job: Ctrl-C stops the step running on the iMac and skips the rest (AUDIT REV-36).
                 let r = await Interruption.shared.job(on: io.host) { handle in
                     await LessonRunner.run(plan, on: targets[io.index], ssh: ssh, materials: materials, range: range,
-                                           limiter: limiter, handle: handle, onOutput: io.stream)
+                                           limiter: limiter, handle: handle, onOutput: io.stream,
+                                           onProgress: CollectTerminalProgress.lessonReporter(io.host.name))
                 }
                 if r.cancelled { return io.report(r) }
                 guard r.succeeded else {

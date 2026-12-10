@@ -634,11 +634,13 @@ struct JobRow: View {
                         .lineLimit(1)
                         .fixedSize()
                         .frame(minWidth: 70, alignment: .leading)
-                    Text(job.state == .running ? job.lastLine : job.summary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .foregroundStyle(job.state == .failed ? Color.red : Color.secondary)
-                        .help(job.state == .running ? job.lastLine : job.summary)
+                    CollectProgressOr(jobID: job.id, running: job.state == .running) {
+                        Text(job.state == .running ? job.lastLine : job.summary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .foregroundStyle(job.state == .failed ? Color.red : Color.secondary)
+                            .help(job.state == .running ? job.lastLine : job.summary)
+                    }
                     Spacer()
                     if let duration = job.duration {
                         Text(JobDurationText.format(duration))

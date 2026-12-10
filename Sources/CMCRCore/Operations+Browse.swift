@@ -62,29 +62,33 @@ public extension Operations {
     /// Returns the local folder with the collected work.
     static func collect(source: String, from host: Machine, into folder: URL, name: String, asRoot: Bool,
                         cleanAfter: Bool, options: CollectOptions = CollectOptions(), password: String?,
-                        settings: SSHSettings, handle: ProcessHandle? = nil,
-                        onOutput: Output? = nil) async -> (result: CommandResult, folder: URL?) {
+                        settings: SSHSettings, handle: ProcessHandle? = nil, onOutput: Output? = nil,
+                        onProgress: CollectProgressHandler? = nil) async -> (result: CommandResult, folder: URL?) {
         let c = await collectDetailed(source: source, from: host, into: folder, name: name, asRoot: asRoot,
                                       cleanAfter: cleanAfter, options: options, password: password, settings: settings,
-                                      handle: handle, onOutput: onOutput)
+                                      handle: handle, onOutput: onOutput, onProgress: onProgress)
         return (c.result, c.folder)
     }
 
     /// `collect` that also returns what was collected, read from the copy once: the summary, the lesson table and
-    /// the cleanup all use it (they used to walk the copy three times).
+    /// the cleanup all use it (they used to walk the copy three times). `onProgress` hears how much has arrived
+    /// (once a second, with the speed), the unpacking and the cleanup.
     static func collectDetailed(source: String, from host: Machine, into folder: URL, name: String, asRoot: Bool,
                                 cleanAfter: Bool, options: CollectOptions = CollectOptions(), password: String?,
-                                settings: SSHSettings, handle: ProcessHandle? = nil,
-                                onOutput: Output? = nil) async -> CollectOutcome {
+                                settings: SSHSettings, handle: ProcessHandle? = nil, onOutput: Output? = nil,
+                                onProgress: CollectProgressHandler? = nil) async -> CollectOutcome {
         let fm = FileManager.default
         let tmp = fm.temporaryDirectory.appendingPathComponent("cmcr-collect-\(UUID().uuidString).tar")
         defer { try? fm.removeItem(at: tmp) }
         let started = Date()
-        let r = await SSH.run(Scripts.pullArchive(source: source, asRoot: asRoot, options: options), on: host,
-                              password: password, settings: settings, stdoutFile: tmp, handle: handle, onOutput: onOutput)
+        let r = await downloadWatched(tmp, compressed: options.compress, onProgress: onProgress) {
+            await SSH.run(Scripts.pullArchive(source: source, asRoot: asRoot, options: options), on: host,
+                          password: password, settings: settings, stdoutFile: tmp, handle: handle, onOutput: onOutput)
+        }
         guard r.succeeded else { return CollectOutcome(result: r) }
         let received = Payload.size(of: tmp)
         let transfer = Date().timeIntervalSince(started)
+        onProgress?(CollectProgress(phase: .unpacking, bytes: received, compressed: options.compress))
 
         let staging = folder.appendingPathComponent(".cmcr-\(UUID().uuidString.prefix(8))", isDirectory: true)
         do {
@@ -119,7 +123,7 @@ public extension Operations {
 
         guard cleanAfter else { return CollectOutcome(result: CommandResult(exitCode: 0), folder: dest, manifest: manifest) }
         let c = await removeCollected(from: source, manifest: manifest, on: host, password: password,
-                                      settings: settings, handle: handle, onOutput: onOutput)
+                                      settings: settings, handle: handle, onOutput: onOutput, onProgress: onProgress)
         return CollectOutcome(result: c, folder: dest, manifest: manifest)
     }
 
@@ -133,30 +137,66 @@ public extension Operations {
         return s
     }
 
+    /// Runs `body` (an ssh session writing the archive into `file`) while reporting, once a second, how much of
+    /// it has arrived and how fast (average over the last seconds). Without `onProgress` it only runs `body`.
+    static func downloadWatched(_ file: URL, compressed: Bool, onProgress: CollectProgressHandler?,
+                                interval: TimeInterval = 1,
+                                _ body: () async -> CommandResult) async -> CommandResult {
+        guard let onProgress else { return await body() }
+        onProgress(CollectProgress(phase: .packing, compressed: compressed))
+        let watcher = Task.detached(priority: .utility) {
+            var meter = TransferRateMeter()
+            let start = ProcessInfo.processInfo.systemUptime
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+                if Task.isCancelled { break }
+                let size = Payload.size(of: file)
+                meter.add(size, at: ProcessInfo.processInfo.systemUptime - start)
+                guard size > 0 else { continue }
+                onProgress(CollectProgress(phase: .downloading, bytes: size, bytesPerSecond: meter.bytesPerSecond,
+                                           compressed: compressed))
+            }
+        }
+        let r = await body()
+        watcher.cancel()
+        await watcher.value  // no report after the caller moved on (unpacking, a cleared progress line)
+        return r
+    }
+
     /// Deletes on the Mac the files that were collected into `dest` and have not changed there since
     /// (`Scripts.removeCollected`): work saved after the folder was packed stays with the student.
     static func removeCollected(from source: String, collectedIn dest: URL, on host: Machine, password: String?,
-                                settings: SSHSettings, handle: ProcessHandle? = nil,
-                                onOutput: Output? = nil) async -> CommandResult {
+                                settings: SSHSettings, handle: ProcessHandle? = nil, onOutput: Output? = nil,
+                                onProgress: CollectProgressHandler? = nil) async -> CommandResult {
         await removeCollected(from: source, manifest: collectManifest(dest), on: host, password: password,
-                              settings: settings, handle: handle, onOutput: onOutput)
+                              settings: settings, handle: handle, onOutput: onOutput, onProgress: onProgress)
     }
 
-    /// `removeCollected` with the list of the copy already read (`collectManifest`).
+    /// `removeCollected` with the list of the copy already read (`collectManifest`). The script's progress lines
+    /// go to `onProgress`, not into the log.
     static func removeCollected(from source: String, manifest: CollectManifest, on host: Machine, password: String?,
-                                settings: SSHSettings, handle: ProcessHandle? = nil,
-                                onOutput: Output? = nil) async -> CommandResult {
+                                settings: SSHSettings, handle: ProcessHandle? = nil, onOutput: Output? = nil,
+                                onProgress: CollectProgressHandler? = nil) async -> CommandResult {
         onOutput?(.stdout, Data("→ Czyszczenie: usuwanie zebranych plików z \(source)…\n".utf8))
         let started = Date()
+        let total = manifest.files.count
+        onProgress?(CollectProgress(phase: .cleaning, done: 0, total: total))
+        var done = 0
         // The script travels on the ssh command line, so large collections are cleaned in a few parts.
         for part in cleanupParts(manifest) {
-            let c = await SSH.run(Scripts.removeCollected(in: source, files: part.files, folders: part.folders,
-                                                          asRoot: true),
-                                  on: host, password: password, settings: settings, handle: handle, onOutput: onOutput)
+            let filter = ProgressLineFilter(next: onOutput) { d, t in
+                onProgress?(CollectProgress(phase: .cleaning, done: d, total: t))
+            }
+            var c = await SSH.run(Scripts.removeCollected(in: source, files: part.files, folders: part.folders,
+                                                          asRoot: true, progress: (done, total)),
+                                  on: host, password: password, settings: settings, handle: handle,
+                                  onOutput: filter.output)
+            filter.flush()
+            c.stdout = ProgressLineFilter.strip(c.stdout)
             if !c.succeeded { return c }
+            done += part.files.count
         }
-        let seconds = Int(Date().timeIntervalSince(started).rounded())
-        onOutput?(.stdout, Data("Czyszczenie trwało \(seconds < 60 ? "\(seconds) s" : "\(seconds / 60) min \(seconds % 60) s").\n".utf8))
+        onOutput?(.stdout, Data("Czyszczenie trwało \(CollectProgress.duration(Date().timeIntervalSince(started))).\n".utf8))
         return CommandResult(exitCode: 0)
     }
 

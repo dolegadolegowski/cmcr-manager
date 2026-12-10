@@ -138,6 +138,8 @@ public struct LessonPlan: Sendable {
 /// Executes a lesson routine on one Mac, step by step.
 public enum LessonRunner {
     public typealias StepUpdate = @Sendable (Int, StepState) -> Void
+    /// Progress of a long step (collecting, cleaning): the step's index and its progress, nil once it is over.
+    public typealias ProgressUpdate = @Sendable (Int, CollectProgress?) -> Void
 
     public struct Host: Sendable {
         public var machine: Machine
@@ -162,7 +164,8 @@ public enum LessonRunner {
     public static func run(_ plan: LessonPlan, on host: Host, ssh: SSHSettings, materials: URL?,
                            materialsProblem: String? = nil,
                            range: Range<Int>? = nil, limiter: ConcurrencyLimiter? = nil, handle: ProcessHandle? = nil,
-                           onOutput: Operations.Output? = nil, onStep: StepUpdate? = nil) async -> CommandResult {
+                           onOutput: Operations.Output? = nil, onProgress: ProgressUpdate? = nil,
+                           onStep: StepUpdate? = nil) async -> CommandResult {
         let indices = range ?? 0..<plan.steps.count
         let context = StepContext()
         var failures: [String] = []
@@ -202,9 +205,11 @@ public enum LessonRunner {
             }
             onStep?(i, .running)
             say("▸ [\(i + 1)/\(plan.steps.count)] \(step.title)")
+            let progress: CollectProgressHandler? = onProgress.map { report in { @Sendable (p: CollectProgress) in report(i, p) } }
             let state = await perform(step, plan: plan, host: host, ssh: ssh, materials: materials,
                                       materialsProblem: materialsProblem, context: context,
-                                      handle: handle, onOutput: onOutput)
+                                      handle: handle, onOutput: onOutput, onProgress: progress)
+            if step == .collect || step == .cleanShared { onProgress?(i, nil) }
             onStep?(i, state)
             switch state {
             case .failed(let why):
@@ -237,7 +242,8 @@ public enum LessonRunner {
 
     static func perform(_ step: LessonStepKind, plan: LessonPlan, host: Host, ssh: SSHSettings, materials: URL?,
                         materialsProblem: String? = nil, context: StepContext = StepContext(),
-                        handle: ProcessHandle?, onOutput: Operations.Output?) async -> StepState {
+                        handle: ProcessHandle?, onOutput: Operations.Output?,
+                        onProgress: CollectProgressHandler? = nil) async -> StepState {
         let m = host.machine
         let pw = host.password
         func remote(_ script: RemoteScript, timeout: TimeInterval? = nil) async -> CommandResult {
@@ -289,7 +295,8 @@ public enum LessonRunner {
             let c = await Operations.collectDetailed(source: plan.settings.studentFolder, from: m, into: base,
                                                      name: m.name, asRoot: true, cleanAfter: false,
                                                      options: plan.collectOptions, password: pw,
-                                                     settings: ssh, handle: handle, onOutput: onOutput)
+                                                     settings: ssh, handle: handle, onOutput: onOutput,
+                                                     onProgress: onProgress)
             guard c.result.succeeded else { return .failed(SSH.diagnose(c.result).1) }
             context.collected = c.folder
             context.manifest = c.manifest
@@ -320,7 +327,7 @@ public enum LessonRunner {
             guard let folder = context.collected else { return .done("nic do usunięcia – folder ucznia był pusty") }
             let manifest = context.manifest ?? Operations.collectManifest(folder)
             let r = await Operations.removeCollected(from: path, manifest: manifest, on: m, password: pw, settings: ssh,
-                                                     handle: handle, onOutput: onOutput)
+                                                     handle: handle, onOutput: onOutput, onProgress: onProgress)
             return r.succeeded ? .done("usunięto zebrane pliki z \(path)") : .failed(SSH.diagnose(r).1)
 
         case .cleanDownloads:

@@ -301,3 +301,124 @@ private func lineCount(_ url: URL) -> Int {
     #expect(back.collectSkipUnityCaches)
     #expect(LessonPlan.end(back, settings: AppSettings()).collectOptions.skipUnityCaches)
 }
+
+// MARK: - progress
+
+@Test func collectProgressLabelsInPolish() {
+    #expect(CollectProgress.size(800) == "800 B")
+    #expect(CollectProgress.size(3_400_000) == "3,4 MB")
+    #expect(CollectProgress.size(9_960_000) == "10 MB")
+    #expect(CollectProgress.size(340_000_000) == "340 MB")
+    #expect(CollectProgress.size(1_200_000_000) == "1,2 GB")
+    #expect(CollectProgress.speed(11_300_000) == "11 MB/s")
+    #expect(CollectProgress.speed(2_700_000) == "2,7 MB/s")
+    #expect(CollectProgress.duration(4) == "4 s")
+    #expect(CollectProgress.duration(112) == "1 min 52 s")
+    #expect(CollectProgress.duration(3780) == "1 h 3 min")
+    #expect(CollectProgress.number(20_412) == "20 412")
+    #expect(CollectProgress.number(1_200_000) == "1 200 000")
+    let down = CollectProgress(phase: .downloading, bytes: 340_000_000, bytesPerSecond: 11_300_000, compressed: true)
+    #expect(down.label == "Pobieranie: 340 MB (skompresowane) · 11 MB/s")
+    #expect(down.fraction == nil, "the size of a packed folder is not known in advance")
+    #expect(CollectProgress(phase: .downloading, bytes: 5_000).label == "Pobieranie: 5,0 KB")
+    #expect(CollectProgress(phase: .packing).label == "Pakowanie na komputerze ucznia…")
+    #expect(CollectProgress(phase: .unpacking).label == "Rozpakowywanie…")
+    let clean = CollectProgress(phase: .cleaning, done: 1_200, total: 20_412)
+    #expect(clean.label == "Czyszczenie u ucznia: 1 200 z 20 412 plików")
+    #expect(clean.fraction == Double(1_200) / 20_412)
+    #expect(CollectProgress(phase: .cleaning, done: 0, total: 1).label == "Czyszczenie u ucznia: 0 z 1 pliku")
+    #expect(CollectProgress(phase: .cleaning, done: 9, total: 3).fraction == 1)
+}
+
+@Test func transferSpeedIsAMovingAverage() {
+    var m = TransferRateMeter(window: 5)
+    #expect(m.bytesPerSecond == nil)
+    m.add(0, at: 0)
+    m.add(1_000_000, at: 1)
+    #expect(m.bytesPerSecond == 1_000_000)
+    for t in 2...10 { m.add(Int64(t) * 1_000_000 + (t > 7 ? 4_000_000 : 0), at: TimeInterval(t)) }
+    // Only the last five seconds count: 3 MB/s from 5 s to 10 s plus the jump.
+    #expect(m.bytesPerSecond == Double(14_000_000 - 5_000_000) / 5)
+    m.add(10, at: 11)  // ssh started over
+    #expect(m.bytesPerSecond == nil)
+}
+
+@Test func progressThrottleLetsPhaseChangesThrough() {
+    final class Box: @unchecked Sendable { var seen: [CollectProgress.Phase] = [] }
+    let box = Box()
+    let t = ProgressThrottle(interval: 60) { box.seen.append($0.phase) }
+    t(CollectProgress(phase: .packing))
+    t(CollectProgress(phase: .downloading, bytes: 1))
+    t(CollectProgress(phase: .downloading, bytes: 2))
+    t(CollectProgress(phase: .downloading, bytes: 3))
+    t(CollectProgress(phase: .cleaning, done: 1, total: 2))
+    #expect(box.seen == [.packing, .downloading, .cleaning])
+}
+
+@Test func progressLinesStayOutOfTheLog() {
+    final class Box: @unchecked Sendable { var out = Data(); var err = Data(); var progress: [[Int]] = [] }
+    let box = Box()
+    let filter = ProgressLineFilter(next: { channel, data in
+        if channel == .stdout { box.out.append(data) } else { box.err.append(data) }
+    }) { done, total in box.progress.append([done, total]) }
+    let out = filter.output
+    out(.stdout, Data("→ Czyszczenie\nCMCR-PRO".utf8))
+    out(.stdout, Data("GRESS 500 2000\nZachowano: a.txt\nCMCR-PROGRESS 1000 2000\n".utf8))
+    out(.stderr, Data("CMCR-PROGRESS 1 2\n".utf8))
+    out(.stdout, Data("bez końca linii".utf8))
+    out(.stdout, Data("CMCR-PROGRESS 2000 2000".utf8))
+    filter.flush()
+    #expect(String(decoding: box.out, as: UTF8.self) == "→ Czyszczenie\nZachowano: a.txt\nbez końca linii")
+    #expect(box.progress == [[500, 2000], [1000, 2000], [2000, 2000]])
+    #expect(String(decoding: box.err, as: UTF8.self) == "CMCR-PROGRESS 1 2\n", "only stdout carries the markers")
+    #expect(ProgressLineFilter.strip(Data("a\nCMCR-PROGRESS 1 2\nb\n".utf8)) == Data("a\nb\n".utf8))
+}
+
+@Test func cleanupReportsItsProgress() async throws {
+    let root = try labDir()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let src = root.appendingPathComponent("cmcr")
+    for d in 0..<3 {
+        for f in 0..<400 { try write("x", src.appendingPathComponent("d\(d)/f\(f).txt")) }
+    }
+    let m = Operations.collectManifest(src)
+    let r = await runLocally(Scripts.removeCollected(in: src.path, files: m.files, folders: m.folders, asRoot: false,
+                                                     progress: (done: 100, total: 1300)), in: root)
+    #expect(r.succeeded, "\(r.stderrText)")
+    let lines = r.stdoutText.split(separator: "\n").filter { $0.hasPrefix("CMCR-PROGRESS ") }
+    #expect(lines.first == "CMCR-PROGRESS 600 1300", "\(lines)")
+    #expect(lines.last == "CMCR-PROGRESS 1300 1300", "\(lines)")
+    let quiet = await runLocally(Scripts.removeCollected(in: src.path, files: [], folders: [], asRoot: false), in: root)
+    #expect(!quiet.stdoutText.contains("CMCR-PROGRESS"), "no progress without a total")
+}
+
+@Test func downloadReportsBytesWhileTheFileGrows() async throws {
+    let root = try labDir()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("archive.tar")
+    final class Box: @unchecked Sendable {
+        let lock = NSLock()
+        var seen: [CollectProgress] = []
+        func add(_ p: CollectProgress) { lock.lock(); seen.append(p); lock.unlock() }
+    }
+    let box = Box()
+    let r = await Operations.downloadWatched(file, compressed: true, onProgress: { box.add($0) }, interval: 0.05) {
+        FileManager.default.createFile(atPath: file.path, contents: nil)
+        let h = try? FileHandle(forWritingTo: file)
+        for _ in 0..<10 {
+            h?.write(Data(count: 100_000))
+            try? await Task.sleep(nanoseconds: 40_000_000)
+        }
+        try? h?.close()
+        return CommandResult(exitCode: 0)
+    }
+    #expect(r.succeeded)
+    let count = box.seen.count
+    #expect(box.seen.first?.phase == .packing)
+    let downloads = box.seen.filter { $0.phase == .downloading }
+    #expect(!downloads.isEmpty)
+    #expect(downloads.allSatisfy { $0.compressed && $0.bytes > 0 && $0.bytes <= 1_000_000 })
+    #expect(zip(downloads, downloads.dropFirst()).allSatisfy { $0.bytes <= $1.bytes })
+    try await Task.sleep(nanoseconds: 200_000_000)
+    #expect(box.seen.count == count, "nothing is reported after the download ended")
+}

@@ -157,7 +157,8 @@ enum BrowseCLI {
                     await Operations.collect(source: source, from: io.host, into: folder, name: io.host.name,
                                              asRoot: collectAsRoot, cleanAfter: clean, options: options,
                                              password: Keychain.password(for: io.host), settings: ssh,
-                                             handle: handle, onOutput: io.stream)
+                                             handle: handle, onOutput: io.stream,
+                                             onProgress: CollectTerminalProgress.reporter(io.host.name))
                 }
                 return report(r, io)
             }
@@ -200,5 +201,24 @@ enum BrowseCLI {
         if hidden > 0 { footer += ", ukryte: \(hidden) (pokaż: --all)" }
         if l.truncated { footer += ", pokazano \(l.entries.count) z \(l.total)" }
         Console.out(footer)
+    }
+}
+
+/// „imac03: Pobieranie: 340 MB (skompresowane) · 11 MB/s” on stderr every 5 s while a folder is collected or
+/// cleaned – only when stderr is a terminal (a log or a pipe gets just the summary lines).
+enum CollectTerminalProgress {
+    static func reporter(_ host: String) -> CollectProgressHandler? {
+        guard isatty(STDERR_FILENO) != 0 else { return nil }
+        let throttle = ProgressThrottle(interval: 5) { p in
+            guard p.phase == .downloading || p.phase == .cleaning else { return }
+            Console.err("\(host): \(p.label)")
+        }
+        return { throttle($0) }
+    }
+
+    /// The same for the steps of a lesson routine.
+    static func lessonReporter(_ host: String) -> LessonRunner.ProgressUpdate? {
+        guard let report = reporter(host) else { return nil }
+        return { _, p in if let p { report(p) } }
     }
 }

@@ -489,7 +489,7 @@ struct CLI: Sendable {
             let r = await Interruption.shared.job(on: h) { handle in
                 await Operations.pull(source: s.studentFolder, from: h, into: dest, asRoot: asRoot, options: options,
                                       password: Keychain.password(for: h), settings: ssh, handle: handle,
-                                      onOutput: io.stream)
+                                      onOutput: io.stream, onProgress: CollectTerminalProgress.reporter(h.name))
             }
             return io.report(r)
         }
