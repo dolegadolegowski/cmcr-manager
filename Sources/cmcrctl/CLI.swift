@@ -9,7 +9,7 @@ Użycie: cmcrctl POLECENIE [argumenty] [opcje]
 KOMP – wybór komputerów: all | numer z nazwy (4 → imac04) | lista (1,3,7) | zakres (1-5)
        | pozycja na liście (@2) | nazwa, adres lub konto (imac04, imac04.local).
 Bez KOMP polecenia, które tylko odczytują (status, readiness, filevault, app-version, schedule show,
-screen-agent status), działają na wszystkich komputerach; polecenia, które coś zmieniają (exec, open-app,
+screen-agent status, speedtest), działają na wszystkich komputerach; polecenia, które coś zmieniają (exec, open-app,
 quit-app, lock, lesson, install, screen-agent install, trust…) – tylko w terminalu, po pytaniu „Wykonać na
 wszystkich?” (--yes na nie nie odpowiada), a w skryptach wymagają podania KOMP, np. all. rename (nazwy
 komputerów) zawsze wymaga KOMP.
