@@ -650,6 +650,11 @@ struct MachineContextMenu: View {
             } label: {
                 Label("Odśwież stan", systemImage: "arrow.clockwise")
             }
+            Button {
+                model.runSpeedTest(targets)
+            } label: {
+                Label("Test prędkości połączenia", systemImage: "speedometer")
+            }
             if ids.isSubset(of: model.selection) {
                 Button {
                     model.selection.subtract(ids)

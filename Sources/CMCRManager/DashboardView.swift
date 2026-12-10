@@ -20,6 +20,8 @@ struct DashboardRow: Identifiable {
     var uptime: Double { status.liveUptime ?? -1 }
     var freeGB: Double { status.freeDiskGB ?? -1 }
     var seen: Date { lastSeen ?? .distantPast }
+    /// The slower direction of the last speed test; -1 without one.
+    var speedRank: Double { status.speed?.slowestMbps ?? -1 }
     var note: String { status.message.isEmpty ? machine.notes : status.message }
 
     /// Online first, then states that need attention, unknown last.
@@ -127,6 +129,12 @@ struct DashboardView: View {
                 } label: {
                     Label("Zmień nazwy komputerów…", systemImage: "pencil")
                 }
+                Button {
+                    model.runSpeedTest(model.selectedMachines)
+                } label: {
+                    Label("Test prędkości połączenia", systemImage: "speedometer")
+                }
+                .help(SpeedCell.testHelp)
             }
             .disabled(model.selection.isEmpty)
             Section("Raporty") {
@@ -202,6 +210,9 @@ struct DashboardView: View {
             } else if refreshed != nil {
                 Image(systemName: "clock").accessibilityHidden(true)
                 ViewThatFits(in: .horizontal) {
+                    if model.settings.autoSpeedTest {
+                        Text("Stan z godz. \(time) – odświeżany automatycznie co 2 minuty, prędkość połączenia co 30 minut")
+                    }
                     Text("Stan z godz. \(time) – odświeżany automatycznie co 2 minuty")
                     Text("Stan z godz. \(time)")
                 }
@@ -297,6 +308,12 @@ struct DashboardView: View {
         }
         .width(min: 45, ideal: 50)
         .customizationID("os")
+        .defaultVisibility(showInspector ? .hidden : .automatic)
+        TableColumn("Prędkość", value: \.speedRank) { row in
+            SpeedCell(status: row.status, measuring: model.speedInFlight.contains(row.id))
+        }
+        .width(min: 60, ideal: 80)
+        .customizationID("speed")
         .defaultVisibility(showInspector ? .hidden : .automatic)
     }
 
@@ -453,6 +470,52 @@ struct DiskCell: View {
         } else {
             Text("—")
         }
+    }
+}
+
+/// The last speed test of a Mac: „↓412 ↑380 Mb/s” (iMac → this Mac, this Mac → iMac). A slow connection (below
+/// 20 Mb/s either way) is orange with a mark; an old result of a Mac that is off or whose last attempt failed is grey.
+struct SpeedCell: View {
+    let status: HostStatus
+    let measuring: Bool
+
+    static let testHelp = "Zmierz po kolei, z jaką prędkością zaznaczone komputery łączą się z tym Makiem "
+        + "(przez SSH, próbka 32 MB w każdą stronę, po jednym komputerze)"
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if measuring {
+                ProgressView().controlSize(.mini)
+            }
+            if let s = status.speed, let text = s.shortText {
+                let stale = status.reachability != .online || s.error != nil
+                ViewThatFits(in: .horizontal) {
+                    Text(text + " Mb/s")
+                    Text(text)
+                }
+                .monospacedDigit()
+                .lineLimit(1)
+                .foregroundStyle(s.isSlow ? Color.orange : stale ? Color.secondary : Color.primary)
+                // Marked by a shape too, not only the colour (AUDIT UI-19).
+                if s.isSlow {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .accessibilityLabel("Wolne połączenie")
+                }
+            } else if !measuring {
+                Text("—").foregroundStyle(.secondary)
+            }
+        }
+        .help(help)
+    }
+
+    var help: String {
+        var lines = status.speed?.detailLines ?? []
+        if measuring { lines.insert("Trwa pomiar prędkości…", at: 0) }
+        if lines.isEmpty {
+            lines = ["Prędkość połączenia z tym Makiem nie była jeszcze mierzona (Więcej › Test prędkości połączenia)."]
+        }
+        return lines.joined(separator: "\n")
     }
 }
 

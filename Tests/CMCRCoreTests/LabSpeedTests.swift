@@ -240,6 +240,8 @@ struct LabSpeedTests {
         #expect(SpeedFormat.mbps(4.25) == "4,2" || SpeedFormat.mbps(4.25) == "4,3")
         #expect(SpeedFormat.megabytes(412) == "51,5 MB/s")
         #expect(SpeedFormat.latency(2, max: 5) == "2,0 ms (maks. 5,0 ms)")
+        // A maximum that reads the same is not repeated.
+        #expect(SpeedFormat.latency(0.21, max: 0.24) == "0,2 ms")
         #expect(SpeedFormat.size(4 << 20) == "4 MB")
         let s = SpeedSample(downMbps: 412, upMbps: 15, rttMs: 2, bytes: 4 << 20, measuredAt: Date(), manual: false,
                             link: "Wi-Fi 5 GHz, 866 Mb/s")

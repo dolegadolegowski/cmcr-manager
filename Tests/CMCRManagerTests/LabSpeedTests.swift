@@ -130,4 +130,13 @@ struct LabSpeedAppTests {
         #expect(log.contains("↓400 ↑15 Mb/s"))
         #expect(batch?.jobs.allSatisfy { $0.state == .succeeded } == true)
     }
+
+    /// The column is part of the table and gives way to the details panel like Wolne miejsce and macOS (AUDIT UI-13).
+    @Test func theColumnHidesWithTheDetailsPanel() throws {
+        let text = try RevR6appTests.source("DashboardView.swift")
+        let column = try #require(text.range(of: "TableColumn(\"Prędkość\""))
+        let rest = text[column.upperBound...].prefix(400)
+        #expect(rest.contains(".customizationID(\"speed\")"))
+        #expect(rest.contains(".defaultVisibility(showInspector ? .hidden : .automatic)"))
+    }
 }

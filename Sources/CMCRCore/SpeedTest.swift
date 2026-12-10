@@ -115,7 +115,7 @@ public enum SpeedFormat {
     /// „2 ms (maks. 5 ms)”, „0,4 ms”.
     public static func latency(_ ms: Double, max: Double? = nil) -> String {
         func one(_ v: Double) -> String { (v >= 10 ? number(v, decimals: 0) : number(v, decimals: 1)) + " ms" }
-        guard let max, max > ms else { return one(ms) }
+        guard let max, one(max) != one(ms), max > ms else { return one(ms) }
         return "\(one(ms)) (maks. \(one(max)))"
     }
 
