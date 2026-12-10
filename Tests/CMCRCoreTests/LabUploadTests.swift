@@ -218,11 +218,9 @@ struct LabUploadStdinStreamTests {
     @Test func aChildThatDoesNotReadDoesNotHangTheFeeder() async throws {
         let file = try labTemporaryFile(bytes: 8 * 1_024 * 1_024)
         defer { try? FileManager.default.removeItem(at: file) }
-        let start = Date()
         let r = await ProcessRunner.run("/usr/bin/true", [], stdinStream: StdinStream(file: file), timeout: 30)
         #expect(r.exitCode == 0)
-        #expect(!r.timedOut)
-        #expect(Date().timeIntervalSince(start) < 20)
+        #expect(!r.timedOut)   // a hung feeder ends in the timeout; no wall-time bound, which a busy CI run breaks
     }
 
     @Test func cancellingStopsTheFeederAndTheChild() async throws {

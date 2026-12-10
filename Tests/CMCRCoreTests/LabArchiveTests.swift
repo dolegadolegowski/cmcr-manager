@@ -110,18 +110,16 @@ private func lineCount(_ url: URL) -> Int {
         let m = Operations.collectManifest(src)
         #expect(m.files.count == 2000)
         let counter = root.appendingPathComponent("stat.count")
-        let started = Date()
         let r = await runLocally(Scripts.removeCollected(in: src.path, files: m.files, folders: m.folders, asRoot: false),
                                  in: root, countStatIn: counter)
-        let seconds = Date().timeIntervalSince(started)
         #expect(r.succeeded, "\(r.stdoutText)\n\(r.stderrText)")
         #expect(r.stdoutText.contains("Usunięto z \(src.path) plików: 2000"))
         #expect(FileManager.default.fileExists(atPath: src.path), "the folder itself stays")
         #expect(((try? FileManager.default.contentsOfDirectory(atPath: src.path)) ?? ["?"]).isEmpty)
         // Per file this was 2 + 2 × depth stat calls (over 10 000 here); per folder it is a few per folder and level.
         let stats = lineCount(counter)
+        // The count of stat calls is the measure, not the wall time: on a busy CI runner the run took 46 s.
         #expect(stats < 20 * (2 * 4 + 4) + 40, "\(stats) stat calls for 2000 files in 20 folders")
-        #expect(seconds < 30, "\(seconds) s")
     }
 
     @Test func cleanupKeepsChangedFilesAndRemovesLinksOnly() async throws {
