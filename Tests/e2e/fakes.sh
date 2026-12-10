@@ -1075,3 +1075,44 @@ _e2e_unity_hub() {
     *) echo "Error: '$cmd' is not a Hub command."; return 1 ;;
   esac
 }
+
+# --- Speed test (Tests/e2e/suites/lab-speed.sh) -----------------------------------------------------------------------
+# Files in $CMCR_E2E_WORK change what the iMac's side of the speed test (Scripts.speedTest) does; without them the real
+# tools run:
+#   speed.slow-down (seconds) – the random data for „z iMaca” comes in 4 parts spread over about that long;
+#   speed.short – the random data stops after 1000 bytes and head fails, as if the iMac's side broke off;
+#   speed.slow-up (seconds) – `wc -c` counting the data sent „do iMaca” starts reading only that late;
+#   speed-bin/route, speed-bin/system_profiler, speed-bin/networksetup – the suite's own answers of these tools (a Wi-Fi
+#   link); networksetup only for -listallhardwareports, everything else goes to the fake defined before this one.
+# (RemoteScript's library sets PATH itself, so these are functions, not a folder in PATH.)
+route() {
+  if [ -x "${CMCR_E2E_WORK:-/nonexistent}/speed-bin/route" ]; then "$CMCR_E2E_WORK/speed-bin/route" "$@"; else command route "$@"; fi
+}
+system_profiler() {
+  if [ -x "${CMCR_E2E_WORK:-/nonexistent}/speed-bin/system_profiler" ]; then "$CMCR_E2E_WORK/speed-bin/system_profiler" "$@"
+  else command system_profiler "$@"; fi
+}
+if [ -x "${CMCR_E2E_WORK:-/nonexistent}/speed-bin/networksetup" ] && declare -F networksetup >/dev/null; then
+  eval "_e2e_speed_networksetup() $(declare -f networksetup | sed 1d)"
+  networksetup() {
+    if [ "${1:-}" = -listallhardwareports ]; then "$CMCR_E2E_WORK/speed-bin/networksetup" "$@"; else _e2e_speed_networksetup "$@"; fi
+  }
+fi
+head() {
+  local w="${CMCR_E2E_WORK:-/nonexistent}" part i pause
+  if [ "$#" = 3 ] && [ "$1" = -c ] && [ "$3" = /dev/urandom ]; then
+    if [ -e "$w/speed.short" ]; then command head -c 1000 /dev/urandom; return 1; fi
+    if [ -e "$w/speed.slow-down" ]; then
+      part=$(( $2 / 4 ))
+      pause="$(awk -v t="$(cat "$w/speed.slow-down")" 'BEGIN { print t / 4 }')"
+      for i in 1 2 3; do command head -c "$part" /dev/urandom || return 1; sleep "$pause"; done
+      command head -c "$(( $2 - 3 * part ))" /dev/urandom
+      return
+    fi
+  fi
+  command head "$@"
+}
+wc() {
+  [ "$*" = -c ] && [ -e "${CMCR_E2E_WORK:-/nonexistent}/speed.slow-up" ] && sleep "$(cat "$CMCR_E2E_WORK/speed.slow-up")"
+  command wc "$@"
+}

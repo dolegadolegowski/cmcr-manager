@@ -14,7 +14,7 @@ import Foundation
 /// goes on). Their
 /// scripts get a job id and output relays, so a connection lost to a sleeping MacBook no longer kills them either –
 /// as in the app. Commands that only read (status, updates list, readiness, filevault, app-version, schedule show,
-/// exists, `ls nr`, apps, screenshot, screen-watch, screen-agent status, report, wake) are not jobs: Ctrl-C ends them
+/// exists, `ls nr`, apps, screenshot, screen-watch, screen-agent status, report, speedtest, wake) are not jobs: Ctrl-C ends them
 /// at once.
 ///
 /// Nothing exits from inside a job (AUDIT REV-35): the interrupted jobs return their cancelled results, so every
