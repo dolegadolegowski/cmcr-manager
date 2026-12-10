@@ -9,10 +9,13 @@ import Testing
 @Suite struct P2ScriptsTests {
     struct Box {
         let dir: URL
+        /// Extra environment variables of the scripts (e.g. CMCR_APPS_DIR); `exports` is for functions only.
+        let extraEnvironment: [String: String]
         var log: URL { dir.appendingPathComponent("log") }
 
-        init(extraFakes: String = "", exports: [String] = []) throws {
+        init(extraFakes: String = "", exports: [String] = [], environment: [String: String] = [:]) throws {
             dir = FileManager.default.temporaryDirectory.appendingPathComponent("cmcr-p2-\(UUID().uuidString)")
+            extraEnvironment = environment
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let fakes = #"""
             _p2_log() { printf '%s\n' "$*" >> "$P2_DIR/log"; }
@@ -44,7 +47,7 @@ import Testing
         }
 
         var environment: [String: String] {
-            ["BASH_ENV": dir.appendingPathComponent("fakes.sh").path, "P2_DIR": dir.path]
+            extraEnvironment.merging(["BASH_ENV": dir.appendingPathComponent("fakes.sh").path, "P2_DIR": dir.path]) { _, own in own }
         }
 
         func guardFakes() async -> Bool {
@@ -131,16 +134,26 @@ import Testing
     // MARK: - APL-07: the list of installed apps
 
     /// /Applications/Safari.app is a link into the system cryptex since macOS 13: the list shows where the app really
-    /// is, so the app does not offer to uninstall it from /Applications.
+    /// is, so the app does not offer to uninstall it from /Applications. The apps folder is a test folder holding only
+    /// a link to /Applications/Safari.app (the chain still goes through the real relative cryptex link): walking the
+    /// CI runner's real /Applications with its Xcodes took over the 60 s limit.
     @Test func installedAppsShowLinkedAppsWhereTheyAre() async throws {
-        let link = "/Applications/Safari.app"
-        guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: link) else { return }
-        let box = try Box()
+        let system = "/Applications/Safari.app"
+        guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: system) else { return }
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("cmcr-p2-apps-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+        let apps = root.appendingPathComponent("Applications"), users = root.appendingPathComponent("Users")
+        try fm.createDirectory(at: apps, withIntermediateDirectories: true)
+        try fm.createDirectory(at: users, withIntermediateDirectories: true)
+        let link = apps.appendingPathComponent("Safari.app").path
+        try fm.createSymbolicLink(atPath: link, withDestinationPath: system)
+        let box = try Box(environment: ["CMCR_APPS_DIR": apps.path, "CMCR_USERS_DIR": users.path])
         defer { box.remove() }
         try #require(await box.guardFakes())
         let r = await box.run(Scripts.appInventory(studentUser: ""))
         let lines = AppInventory.parse(r.stdoutText).apps.map(\.path)
-        #expect(r.exitCode == 0)
+        #expect(r.exitCode == 0, "\(r.stderrText)")
         #expect(!lines.contains(link), "dowiązanie na liście jako aplikacja z /Applications")
         let real = URL(fileURLWithPath: target, relativeTo: URL(fileURLWithPath: "/Applications")).resolvingSymlinksInPath().path
         #expect(lines.contains { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path == real }, "\(lines.filter { $0.contains("Safari") })")
