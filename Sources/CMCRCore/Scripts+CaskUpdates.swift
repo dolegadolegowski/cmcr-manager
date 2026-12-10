@@ -10,8 +10,10 @@ import Foundation
 /// 2. `brew update` (metadata only), at most `updateSeconds`;
 /// 3. versions from `brew info --json=v2`: up to date → done; installed without Homebrew → only with `adoptManual`
 ///    (`brew install --cask --force`);
-/// 4. free space; 5. the app open in a session (skip, or quit: „Zakończ”, SIGTERM after 30 s, never SIGKILL);
-/// 6. `brew upgrade --cask TOKEN` in the background, with a curlrc that aborts a download slower than 10 kB/s for 2 min;
+/// 4. free space; 5. the app open in a session (skip, or quit: „Zakończ”, SIGTERM after 30 s, never SIGKILL) – checked
+///    after the download, right before the install (with the default policy also before the download);
+/// 6. `brew fetch --cask TOKEN` (the download only), step 5 again, then `brew upgrade --cask TOKEN` from Homebrew's
+///    cache, in the background, with a curlrc that aborts a download slower than 10 kB/s for 2 min;
 /// 7. a progress line every `heartbeatSeconds` (bytes, %, MB/s, time left – from the growing `*.incomplete` file in
 ///    Homebrew's cache), a stall watchdog and an overall limit that never stops brew in the middle of installing;
 /// 8. the installed version, the bundle's signature, then the quarantine flag removed only after `spctl --assess`
@@ -277,11 +279,15 @@ public extension Scripts {
           exit 1
         fi
 
-        # 5. The app open in a student's session (the IDE, its Gradle daemons on the bundled Java).
-        USERS="$(cask_app_users)"
-        if [ -n "$USERS" ]; then
+        # 5. The app open in a student's session (the IDE, its Gradle daemons on the bundled Java). The check that counts
+        # runs right before Homebrew replaces the app, after the download (step 6), which can take many minutes: a student
+        # who opened the app meanwhile is not cut off. With the default policy it runs before the download too, so a Mac
+        # that would be skipped does not download for nothing. cask_open_check [NOTE] – skip (exit) or quit.
+        cask_open_check() {
+          USERS="$(cask_app_users)"
+          [ -n "$USERS" ] || return 0
           if [ $QUIT != 1 ]; then
-            cask_say "↷ $TITLE jest otwarte u: $USERS – pominięto (uczeń mógłby stracić niezapisaną pracę). Zamknij je albo użyj „Zamknij i aktualizuj…” (cmcrctl: --quit-running)."
+            cask_say "↷ $TITLE jest otwarte u: $USERS – pominięto (uczeń mógłby stracić niezapisaną pracę)${1:+; $1}. Zamknij je albo użyj „Zamknij i aktualizuj…” (cmcrctl: --quit-running)."
             exit \#(ScriptCode.caskAppRunning)
           fi
           cask_say "→ Zamykanie $TITLE u: $USERS – polecenie „Zakończ”, po $(cask_dur "$QWAIT") SIGTERM"
@@ -307,10 +313,13 @@ public extension Scripts {
             exit \#(ScriptCode.caskAppRunning)
           fi
           cask_say "✔ Zamknięto $TITLE."
-        fi
+        }
+        [ $QUIT = 1 ] || cask_open_check
 
-        # 6. The update in the background: a download slower than 10 kB/s for 2 minutes is aborted by curl itself (and
-        # retried by Homebrew); brew's output is buffered and comes at the end.
+        # 6. The update, in two runs of brew in the background (step 7). `brew fetch` only downloads – nothing in
+        # /Applications changes, so stopping it is always safe; then step 5 on fresh data; then `brew upgrade` (adopt:
+        # `brew install --cask --force`) installs from Homebrew's cache. A download slower than 10 kB/s for 2 minutes is
+        # aborted by curl itself (and retried by Homebrew); brew's output is buffered and comes at the end.
         ( umask 077; printf 'speed-limit = 10240\nspeed-time = 120\nconnect-timeout = 30\n' > "$CMCR_TMP/curlrc" )
         export HOMEBREW_CURLRC="$CMCR_TMP/curlrc" HOMEBREW_CURL_RETRIES=5
         CACHE="$(brew --cache 2>/dev/null)"; DL="$CACHE/downloads"
@@ -319,69 +328,85 @@ public extension Scripts {
           TOTAL="$(curl -sIL --proto '=https,file' --max-time 15 "$URL" 2>/dev/null | tr -d '\r' \
             | awk 'tolower($1) == "content-length:" && $2 + 0 > 0 {n = $2} END {print n + 0}')"
         fi
-        if [ $MODE = adopt ]; then set -- install --cask --force "$TOKEN"; else set -- upgrade --cask "$TOKEN"; fi
         OFTOTAL=""
         [ "$TOTAL" -gt 0 ] && OFTOTAL=" z $(cask_size "$TOTAL")"
-        cask_say "→ brew $*${OFTOTAL:+ – do pobrania${OFTOTAL# z}}"
-        : > "$CMCR_TMP/brew.start"
-        START=$(date +%s)
-        ( with_askpass brew "$@" </dev/null >"$CMCR_TMP/brew.out" 2>&1; echo $? > "$CMCR_TMP/brew.rc" ) &
-        BREW_PID=$!
+        START=$(date +%s); SIZE=0
 
-        # 7. Progress, stall watchdog and the overall limit.
-        PHASE=prep; SIZE=0; LAST_SIZE=-1; LAST_CHANGE=$START; LAST_HB=$START; HB_SIZE=0
-        while [ ! -s "$CMCR_TMP/brew.rc" ]; do
-          sleep 1
-          NOW=$(date +%s); EL=$((NOW - START))
-          F="$(find "$DL" -maxdepth 1 -name '*.incomplete' -newer "$CMCR_TMP/brew.start" 2>/dev/null | head -n 1)"
-          if [ -n "$F" ]; then
-            [ $PHASE = download ] || { PHASE=download; HB_SIZE="$(stat -f %z "$F" 2>/dev/null || echo 0)"; }
-            SIZE="$(stat -f %z "$F" 2>/dev/null || echo "$SIZE")"
-          elif [ $PHASE = download ]; then
+        # 7. cask_brew KIND ARGS… – one run of brew with progress, the stall watchdog and the overall limit (counted from
+        # START, for both runs). KIND fetch: only downloads; install: replaces the app and is never stopped in the middle
+        # of installing (only while it downloads by itself, when the cache missed).
+        cask_brew() {
+          BREW_KIND=$1; shift
+          rm -f "$CMCR_TMP/brew.rc"; : > "$CMCR_TMP/brew.start"
+          if [ $BREW_KIND = fetch ]; then
+            ( brew "$@" </dev/null >"$CMCR_TMP/brew.out" 2>&1; echo $? > "$CMCR_TMP/brew.rc" ) &
+            PHASE=prep
+          else
+            ( with_askpass brew "$@" </dev/null >"$CMCR_TMP/brew.out" 2>&1; echo $? > "$CMCR_TMP/brew.rc" ) &
             PHASE=install
           fi
-          [ -s "$CMCR_TMP/brew.rc" ] && break
-          if [ $PHASE = download ]; then
-            if [ "$SIZE" != "$LAST_SIZE" ]; then LAST_SIZE=$SIZE; LAST_CHANGE=$NOW
-            elif [ $((NOW - LAST_CHANGE)) -ge "$STALL" ]; then
-              cask_kill_tree "$BREW_PID"; BREW_PID=""
-              cask_err "✘ Pobieranie stoi od $(cask_dur "$STALL") ($(cask_size "$SIZE")$OFTOTAL) – przerwano. Sprawdź internet na komputerze i spróbuj ponownie; pobrana część zostanie wykorzystana."
-              exit \#(ScriptCode.downloadStalled)
+          BREW_PID=$!
+          LAST_SIZE=-1; LAST_CHANGE=$(date +%s); LAST_HB=$LAST_CHANGE; HB_SIZE=0
+          while [ ! -s "$CMCR_TMP/brew.rc" ]; do
+            sleep 1
+            NOW=$(date +%s); EL=$((NOW - START))
+            F="$(find "$DL" -maxdepth 1 -name '*.incomplete' -newer "$CMCR_TMP/brew.start" 2>/dev/null | head -n 1)"
+            if [ -n "$F" ]; then
+              [ $PHASE = download ] || { PHASE=download; HB_SIZE="$(stat -f %z "$F" 2>/dev/null || echo 0)"; }
+              SIZE="$(stat -f %z "$F" 2>/dev/null || echo "$SIZE")"
+            elif [ $PHASE = download ]; then
+              if [ $BREW_KIND = fetch ]; then PHASE=verify; else PHASE=install; fi
             fi
-          fi
-          if [ $EL -ge $MAXSEC ]; then
-            if [ $PHASE != install ]; then
-              cask_kill_tree "$BREW_PID"; BREW_PID=""
-              cask_err "✘ Aktualizacja trwa dłużej niż $(cask_dur "$MAXSEC") (pobrano $(cask_size "$SIZE")) – przerwano. Sprawdź internet na komputerze i spróbuj ponownie."
-              exit \#(ScriptCode.caskTimedOut)
-            elif [ $EL -ge $((MAXSEC + GRACE)) ]; then
-              # Never stopped in the middle of moving the app: it may still finish by itself.
-              BREW_PID=""
-              cask_err "✘ Instalowanie $TITLE trwa już $(cask_dur "$EL") – nie przerywam go w trakcie kopiowania. Sprawdź później wersję (Sprawdź wersję) i „$APP” na komputerze."
-              exit \#(ScriptCode.caskTimedOut)
+            [ -s "$CMCR_TMP/brew.rc" ] && break
+            if [ $PHASE = download ]; then
+              if [ "$SIZE" != "$LAST_SIZE" ]; then LAST_SIZE=$SIZE; LAST_CHANGE=$NOW
+              elif [ $((NOW - LAST_CHANGE)) -ge "$STALL" ]; then
+                cask_kill_tree "$BREW_PID"; BREW_PID=""
+                cask_err "✘ Pobieranie stoi od $(cask_dur "$STALL") ($(cask_size "$SIZE")$OFTOTAL) – przerwano. Sprawdź internet na komputerze i spróbuj ponownie; pobrana część zostanie wykorzystana."
+                exit \#(ScriptCode.downloadStalled)
+              fi
             fi
+            if [ $EL -ge $MAXSEC ]; then
+              if [ $PHASE != install ]; then
+                cask_kill_tree "$BREW_PID"; BREW_PID=""
+                cask_err "✘ Aktualizacja trwa dłużej niż $(cask_dur "$MAXSEC") (pobrano $(cask_size "$SIZE")) – przerwano. Sprawdź internet na komputerze i spróbuj ponownie."
+                exit \#(ScriptCode.caskTimedOut)
+              elif [ $EL -ge $((MAXSEC + GRACE)) ]; then
+                # Never stopped in the middle of moving the app: it may still finish by itself.
+                BREW_PID=""
+                cask_err "✘ Instalowanie $TITLE trwa już $(cask_dur "$EL") – nie przerywam go w trakcie kopiowania. Sprawdź później wersję (Sprawdź wersję) i „$APP” na komputerze."
+                exit \#(ScriptCode.caskTimedOut)
+              fi
+            fi
+            if [ $((NOW - LAST_HB)) -ge "$HB" ]; then
+              case $PHASE in
+                download) cask_say "… Pobieranie: $(cask_progress "$SIZE" "$TOTAL" $(( (SIZE - HB_SIZE) / (NOW - LAST_HB) ))) ($(cask_dur "$EL"))" ;;
+                verify) cask_say "… Sprawdzanie pobranego pliku ($(cask_dur "$EL"))" ;;
+                install) cask_say "… Instalowanie: montowanie obrazu i kopiowanie $APPNAME ($(cask_dur "$EL"))" ;;
+                *) cask_say "… Trwa aktualizacja $TITLE ($(cask_dur "$EL"))" ;;
+              esac
+              LAST_HB=$NOW; HB_SIZE=$SIZE
+            fi
+          done
+          wait "$BREW_PID" 2>/dev/null
+          BREW_PID=""
+          RC="$(cat "$CMCR_TMP/brew.rc")"
+          [ -s "$CMCR_TMP/brew.out" ] && { cat "$CMCR_TMP/brew.out"; cat "$CMCR_TMP/brew.out" >> "$CASK_LOG"; }
+          if [ "$RC" != 0 ]; then
+            if grep -q 'has already locked' "$CMCR_TMP/brew.out"; then
+              cask_err "✘ Na komputerze działa inne polecenie Homebrew – poczekaj, aż się skończy, i spróbuj ponownie."
+              exit \#(ScriptCode.brewBusy)
+            fi
+            cask_err "✘ brew $1 zakończył się błędem (kod $RC) – szczegóły powyżej."
+            exit 1
           fi
-          if [ $((NOW - LAST_HB)) -ge "$HB" ]; then
-            case $PHASE in
-              download) cask_say "… Pobieranie: $(cask_progress "$SIZE" "$TOTAL" $(( (SIZE - HB_SIZE) / (NOW - LAST_HB) ))) ($(cask_dur "$EL"))" ;;
-              install) cask_say "… Instalowanie: montowanie obrazu i kopiowanie $APPNAME ($(cask_dur "$EL"))" ;;
-              *) cask_say "… Trwa aktualizacja $TITLE ($(cask_dur "$EL"))" ;;
-            esac
-            LAST_HB=$NOW; HB_SIZE=$SIZE
-          fi
-        done
-        wait "$BREW_PID" 2>/dev/null
-        BREW_PID=""
-        RC="$(cat "$CMCR_TMP/brew.rc")"
-        [ -s "$CMCR_TMP/brew.out" ] && { cat "$CMCR_TMP/brew.out"; cat "$CMCR_TMP/brew.out" >> "$CASK_LOG"; }
-        if [ "$RC" != 0 ]; then
-          if grep -q 'has already locked' "$CMCR_TMP/brew.out"; then
-            cask_err "✘ Na komputerze działa inne polecenie Homebrew – poczekaj, aż się skończy, i spróbuj ponownie."
-            exit \#(ScriptCode.brewBusy)
-          fi
-          cask_err "✘ brew zakończył się błędem (kod $RC) – szczegóły powyżej."
-          exit 1
-        fi
+        }
+        cask_say "→ brew fetch --cask $TOKEN${OFTOTAL:+ – do pobrania${OFTOTAL# z}}"
+        cask_brew fetch fetch --cask "$TOKEN"
+        cask_open_check "nowa wersja jest już pobrana – następna próba jej nie pobiera"
+        if [ $MODE = adopt ]; then set -- install --cask --force "$TOKEN"; else set -- upgrade --cask "$TOKEN"; fi
+        cask_say "→ brew $*"
+        cask_brew install "$@"
 
         # 8. Check what is installed now.
         NEWV="$(brew list --cask --versions "$TOKEN" 2>/dev/null </dev/null | awk '{print $NF}' | tail -n 1)"
