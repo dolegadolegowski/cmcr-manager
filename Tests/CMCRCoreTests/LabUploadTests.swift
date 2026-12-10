@@ -154,6 +154,8 @@ struct LabUploadMeterTests {
         let line = TransferText.statusLine(many, hostCount: 12, width: 200) ?? ""
         #expect(line.hasPrefix("↑ 6 z 12 komputerów · 1,2 GB z 7,2 GB (17%) · 38,4 MB/s · ok. "))
         #expect(TransferText.statusLine([], hostCount: 3, width: 80) == nil)
+        // „z” takes the genitive: „1 z 3 komputerów”, not „1 z 3 komputery”.
+        #expect(TransferText.statusLine([("imac01", p)], hostCount: 3, width: 200)?.hasPrefix("↑ 1 z 3 komputerów · ") == true)
     }
 
     @Test func statusLineNeverWrapsAndEscapesNames() {

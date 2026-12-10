@@ -145,7 +145,7 @@ public enum TransferText {
         } else {
             let hosts = max(hostCount, entries.count)
             let t = TransferTotals(entries.map(\.progress), hosts: hosts)
-            text = "↑ \(active.count) z \(Polish.computers(hosts))"
+            text = "↑ \(active.count) z \(Polish.ofComputers(hosts))"
             if t.total > 0 { text += " · \(bytes(t.sent)) z \(bytes(t.total)) (\(t.percent)%)" }
             if let r = t.bytesPerSecond { text += " · " + rate(r) }
             if let e = t.eta { text += " · " + eta(e) }
