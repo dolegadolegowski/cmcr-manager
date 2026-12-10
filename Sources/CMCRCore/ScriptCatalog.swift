@@ -147,6 +147,17 @@ public enum ScriptCatalog {
             Sample(name: "appVersion", script: Scripts.appVersion(a)),
             Sample(name: "quitAllApps", script: Scripts.quitAllApps()),
             Sample(name: "ping", script: Scripts.ping()),
+            // App updates through Homebrew casks (Scripts+CaskUpdates.swift)
+            Sample(name: "caskStatus", script: Scripts.caskStatus([.androidStudio, CaskApp(token: "visual-studio-code",
+                                                                  appName: "Visual Studio Code.app", bundleID: "com.microsoft.VSCode",
+                                                                  title: a, downloadGB: 0.2)])),
+            Sample(name: "caskUpgrade", script: Scripts.caskUpgrade(.androidStudio)),
+            Sample(name: "caskUpgrade(quit,adopt)", script: Scripts.caskUpgrade(CaskApp(token: "android-studio", appName: "A 'b' $c ąę.app",
+                                                                                        bundleID: "com.google.android.studio", title: a,
+                                                                                        downloadGB: 1.5),
+                                                                                running: .quit, adoptManual: true)),
+            Sample(name: "caskUpgrade(invalid)", script: Scripts.caskUpgrade(CaskApp(token: a, appName: a, bundleID: a, title: a,
+                                                                                     downloadGB: 1))),
 
         ]
         for restart in [false, true] {
