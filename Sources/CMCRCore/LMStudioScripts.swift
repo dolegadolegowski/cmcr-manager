@@ -183,11 +183,58 @@ extension Scripts {
         fi
         echo "→ lms get $KEY (konto $USER)"
         LOG="$CMCR_LMS_T/get.log"
-        "$LMS" get "$KEY" --yes </dev/null >"$LOG" 2>&1 &
+        # lms get is only a client: LM Studio's service downloads, and a client ended by TERM/KILL leaves it downloading
+        # in the background. It is stopped the way lms itself cancels: SIGINT, then „N” to its question „Continue to
+        # download in the background?”. Its stdin is a FIFO this script holds open and writes to only then, so no
+        # question can wait for an answer meanwhile. lms runs in a process group of its own (set -m: not ignoring
+        # SIGINT, and a cancelled job's TERM/KILL reach this script – whose trap cancels – not lms).
+        mkfifo -m 600 "$CMCR_LMS_T/get.in" && exec 8<>"$CMCR_LMS_T/get.in" \
+          || { echo "✘ Nie udało się przygotować pobierania (mkfifo)." >&2; exit 1; }
+        set -m
+        "$LMS" get "$KEY" --yes <"$CMCR_LMS_T/get.in" 8>&- >"$LOG" 2>&1 &
         P=$!
+        set +m
+        # cmcr_get_cancel – asks lms to cancel the download in LM Studio (SIGINT and „N”).
+        cmcr_get_cancel() {
+          kill -0 "$P" 2>/dev/null || return 0
+          kill -INT "$P" 2>/dev/null
+          printf 'N\n' >&8 2>/dev/null
+        }
+        # cmcr_get_stop – cancels, waits up to 30 s for lms to end, then TERM/KILL; 0 when LM Studio cancelled the download.
+        cmcr_get_stop() {
+          local i=0
+          cmcr_get_cancel
+          while kill -0 "$P" 2>/dev/null && [ $i -lt 30 ]; do
+            sleep 1; i=$((i + 1))
+            case $i in 5|15|25) printf 'N\n' >&8 2>/dev/null ;; esac
+          done
+          if kill -0 "$P" 2>/dev/null; then kill -TERM "$P" 2>/dev/null; sleep 2; kill -KILL "$P" 2>/dev/null; fi
+          wait "$P" 2>/dev/null
+          grep -qiE 'download cancel+ed' "$LOG"
+        }
+        # A cancelled job (Przerwij, Ctrl-C of cmcrctl): TERM now, KILL in 3 s. lms gets SIGINT and „N” at once; a
+        # watcher in a group of its own ends it if it has not ended by itself in 30 s.
+        cmcr_get_trap() {
+          trap '' TERM INT HUP PIPE
+          cmcr_get_cancel
+          set -m
+          ( i=0; while kill -0 "$P" 2>/dev/null && [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done
+            [ "$(ps -o pgid= -p "$P" 2>/dev/null | tr -d ' ')" = "$P" ] && kill -TERM "$P" 2>/dev/null ) </dev/null >/dev/null 2>&1 8>&- &
+          set +m
+          i=0; while kill -0 "$P" 2>/dev/null && [ $i -lt 10 ]; do sleep 0.2; i=$((i + 1)); done
+          if grep -qiE 'download cancel+ed' "$LOG"; then
+            echo "✘ Przerwano – LM Studio anulowało pobieranie $KEY." >&2
+          else
+            echo "✘ Przerwano lms get – LM Studio anuluje pobieranie $KEY, jeśli lms zdąży mu to przekazać; inaczej może pobierać dalej w tle." >&2
+          fi
+          exit 130
+        }
+        trap cmcr_get_trap TERM INT HUP
         LASTMARK=""; SHOWN=""; IDLE=0; T=0; PRINTED=0
         while kill -0 "$P" 2>/dev/null; do
-          sleep 2; T=$((T + 2))
+          # A trap runs at once during `wait`, only after a foreground `sleep`.
+          sleep 2 & wait $! 2>/dev/null
+          T=$((T + 2))
           LINE="$(tail -c 4000 "$LOG" | cmcr_lms_clean | tail -n 1)"
           # Progress: the first percentage (or amount) on the last line; without one, any new output.
           MARK="$(printf '%s\n' "$LINE" | grep -oE '[0-9]+(\.[0-9]+)? ?%' | head -n 1)"
@@ -197,19 +244,23 @@ extension Scripts {
           if [ -n "$LINE" ] && [ "$LINE" != "$SHOWN" ] && [ $((T - PRINTED)) -ge 5 ]; then
             printf '%s\n' "$LINE"; SHOWN="$LINE"; PRINTED=$T
           fi
+          W=""
           if [ $IDLE -ge $STALL ]; then
-            kill -TERM "$P" 2>/dev/null; wait "$P" 2>/dev/null
-            if [ $STALL -ge 120 ]; then W="$((STALL / 60)) min"; else W="$STALL s"; fi
-            echo "✘ Pobieranie stoi od $W – przerwano. Sprawdź internet na tym komputerze i spróbuj ponownie." >&2
-            exit 1
+            if [ $STALL -ge 120 ]; then W="Pobieranie stoi od $((STALL / 60)) min"; else W="Pobieranie stoi od $STALL s"; fi
+          elif [ $T -ge $MAXT ]; then
+            W="Pobieranie trwa ponad $((MAXT / 3600)) h"
           fi
-          if [ $T -ge $MAXT ]; then
-            kill -TERM "$P" 2>/dev/null; wait "$P" 2>/dev/null
-            echo "✘ Pobieranie trwa ponad $((MAXT / 3600)) h – przerwano." >&2
+          if [ -n "$W" ]; then
+            if cmcr_get_stop; then
+              echo "✘ $W – przerwano (LM Studio anulowało pobieranie). Sprawdź internet na tym komputerze i spróbuj ponownie." >&2
+            else
+              echo "✘ $W – zatrzymano lms, ale LM Studio nie potwierdziło anulowania i może dalej pobierać w tle (sprawdź w LM Studio na koncie $USER)." >&2
+            fi
             exit 1
           fi
         done
         wait "$P"; RC=$?
+        trap - TERM INT HUP
         cmcr_lms_clean < "$LOG" | tail -n 4
         if [ $RC != 0 ]; then echo "✘ lms get zakończył się błędem (kod $RC) – model nie został pobrany." >&2; exit 1; fi
         if grep -qi "already downloaded" "$LOG"; then echo "✔ $KEY jest już pobrany na koncie $USER – pominięto."; exit 0; fi

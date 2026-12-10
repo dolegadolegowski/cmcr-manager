@@ -61,4 +61,52 @@ import Testing
                                       context: 4096, gpu: .max, studentUser: "student").body
         #expect(hf.contains("MATCH='\\''org/repo-gguf'\\''") && hf.contains("QUANT='\\''q4_k_m'\\''"))
     }
+
+    /// A `lms get` that hangs like the real one: only a client of LM Studio's service. SIGINT asks whether to go on
+    /// in the background; only „N” on stdin cancels the download in the service (`result`: canceled / background).
+    static let hangingLMS = #"""
+    #!/bin/bash
+    case "$1" in ls) echo '[]'; exit 0 ;; esac
+    trap 'printf "\nContinue to download in the background? (Y/N): "
+          if read -r a && [ "$a" = N ]; then echo "Download canceled."; echo canceled > "$HOME/result"
+          else echo "Download will continue in the background."; echo background > "$HOME/result"; fi
+          exit 1' INT
+    printf '\r⠋ Downloading 1.0%% | 0 B/s'
+    for i in $(seq 1 60); do sleep 1; done
+    """#
+
+    /// LAB-13: the stall watchdog stops `lms get` through lms's own cancel (SIGINT, then „N”), so LM Studio stops
+    /// downloading too – a TERM would end only the client and the service would go on in the background.
+    @Test func aStalledDownloadIsCancelledInLMStudio() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("cmcr-lms-\(UUID().uuidString)")
+        let bin = home.appendingPathComponent(".lmstudio/bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try Self.hangingLMS.write(to: bin.appendingPathComponent("lms"), atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.appendingPathComponent("lms").path)
+
+        // The body the student account runs (as in theStudentBodiesPassBashSyntaxCheck), with a roomy disk.
+        let script = Scripts.lmStudioGet(try LMStudioModelRef("pub/slow"), sizeBytes: nil, studentUser: "student")
+        let call = try #require(script.body.components(separatedBy: "\ncmcr_lms_as ").last)
+        let inner = await ProcessRunner.run("/bin/bash", ["--noprofile", "--norc", "-c",
+                                                          "cmcr_lms_as() { printf '%s' \"$1\"; exit 0; }\ncmcr_lms_as " + call]).stdoutText
+        let df = "df() { echo 'Filesystem 1024-blocks Used Available Capacity Mounted'; echo 'x 1000000000 0 900000000 0% /'; }\n"
+        let r = await ProcessRunner.run("/usr/bin/env", ["-i", "HOME=\(home.path)", "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+                                                         "CMCR_LMS_STALL=2", "/bin/bash", "--noprofile", "--norc", "-c", df + inner],
+                                        timeout: 60)
+        #expect(r.exitCode == 1, "\(r.stderrText)")
+        #expect(r.stderrText.contains("Pobieranie stoi od 2 s – przerwano (LM Studio anulowało pobieranie)"), "\(r.stderrText)")
+        let result = try? String(contentsOf: home.appendingPathComponent("result"), encoding: .utf8)
+        #expect(result == "canceled\n", "LM Studio pobiera dalej w tle: \(result ?? "lms zakończony bez anulowania")")
+    }
+
+    /// LAB-13: a cancelled job (TERM to the script) cancels the download as well; lms runs in a process group of its
+    /// own, so the job's TERM/KILL do not end it before it could.
+    @Test func theDownloadScriptCancelsOnTERMAndKeepsLMSOutOfTheJobsGroup() {
+        let get = Scripts.lmStudioGet(try! LMStudioModelRef("pub/slow"), sizeBytes: nil, studentUser: "student").body
+        #expect(get.contains("trap cmcr_get_trap TERM INT HUP"))
+        #expect(get.contains("set -m"))
+        #expect(get.contains("kill -INT \"$P\""))
+        #expect(!get.contains("--yes </dev/null"))
+    }
 }

@@ -1092,7 +1092,12 @@ _e2e_unity_hub() {
 #   does not start), nobind (server start does not know --bind), memsize / arm64 / wired (what sysctl -n hw.memsize /
 #   hw.optional.arm64 / iogpu.wired_limit_mb answer), stall (seconds without progress before a download is stopped),
 #   mlx (ls/ps give a model's folder as its path, as LM Studio does for MLX/safetensors models), noexact (load does not
-#   know --exact). Without --exact, load matches the key like lms does: a subsequence (qwen/qwen3-1b → qwen/qwen3-14b).
+#   know --exact), nocancel (a hanging get never cancels: as an lms without the question below). Without --exact, load
+#   matches the key like lms does: a subsequence (qwen/qwen3-1b → qwen/qwen3-14b).
+# A hanging get (hang) is, like the real lms, only the client of LM Studio's service, which downloads meanwhile
+# ($CMCR_E2E_WORK/lms/downloading). SIGINT asks „Continue to download in the background? (Y/N)” on stdin: only „N”
+# cancels the download in the service (the marker goes, "lms get: download canceled" in the log); another answer, no
+# answer (stdin closed) or a TERM/KILL ends only the client and the marker stays.
 # Every call is logged as "lms ARGS (user NAME, euid N)".
 _e2e_lms() {
   local w="${CMCR_E2E_WORK:-/nonexistent}" m="$HOME/.lmstudio/models" cmd="${1:-}" st first d k a c key ctx port bind i
@@ -1144,8 +1149,17 @@ _e2e_lms() {
       case "$key" in https://huggingface.co/*) key="${key#https://huggingface.co/}" ;; */*) ;; *) key="lmstudio-community/$key" ;; esac
       if [ -d "$m/$key" ]; then echo "Model already downloaded. To use, run: lms load $key"; return 0; fi
       if [ -e "$w/lms.hang" ]; then
+        : > "$st/downloading"
+        trap 'printf "\nContinue to download in the background? (Y/N): "
+              if read -r a && [ "$a" = N ] && [ ! -e "$w/lms.nocancel" ]; then
+                echo "Download canceled."; rm -f "$st/downloading"; _e2e_log "lms get: download canceled"
+              else
+                echo "Download will continue in the background."
+              fi
+              exit 1' INT
         printf '\r⠋ Downloading 1.0%% | 0 B/s'
         for i in $(seq 1 300); do sleep 1; done
+        rm -f "$st/downloading"
         return 1
       fi
       if [ -e "$w/lms.fail-get" ]; then echo "Error: Failed to download model (atrapa)" >&2; return 1; fi

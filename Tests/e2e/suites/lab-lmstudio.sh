@@ -146,11 +146,51 @@ lms_flags_off
 lms_flag hang
 echo 4 > "$WORK/lms.stall"
 started=$SECONDS
+clear_fakelog
 out="$(lms_cli get pub/slow 1)"; code=$?
-expect "lms get: pobieranie bez postępu przerwane" "$out" "Pobieranie stoi od 4 s – przerwano"
+expect "lms get: pobieranie bez postępu przerwane" "$out" "Pobieranie stoi od 4 s – przerwano" \
+  "LM Studio anulowało pobieranie"
 expect_code "lms get: brak postępu – kod 1" "$code" 1 "$out"
 [ $((SECONDS - started)) -lt 60 ] && pass "lms get: strażnik zadziałał po kilku sekundach" \
   || fail "lms get: strażnik działał $((SECONDS - started)) s"
+# lms get is only the client: stopped with TERM, LM Studio's service would go on downloading. The script takes lms's
+# own way – SIGINT and „N” to „Continue to download in the background?” – so the service cancels the download.
+expect "lms get: strażnik anulował pobieranie w LM Studio (SIGINT i „N”)" "$(fakelog)" "lms get: download canceled"
+[ ! -e "$WORK/lms/downloading" ] && pass "lms get: LM Studio nie pobiera dalej w tle" \
+  || fail "lms get: LM Studio pobiera dalej w tle po przerwaniu"
+# An lms that does not cancel: the message says the download may go on, never just „przerwano”.
+rm -f "$WORK/lms/downloading"
+lms_flag nocancel
+out="$(lms_cli get pub/slow 1)"; code=$?
+expect "lms get: bez potwierdzenia anulowania – uczciwy komunikat" "$out" "może dalej pobierać w tle"
+expect_not "lms get: bez potwierdzenia anulowania – nie „anulowało”" "$out" "anulowało pobieranie"
+expect_code "lms get: bez potwierdzenia anulowania – kod 1" "$code" 1 "$out"
+rm -f "$WORK/lms/downloading" "$WORK/lms.stall" "$WORK/lms.nocancel"
+# Przerwij (Ctrl-C of cmcrctl, „Przerwij” in Zadania): the job's TERM/KILL reach the script, whose trap cancels the
+# download in LM Studio too.
+clear_fakelog
+set -m
+CMCR_PASSWORD="$PASSWORD" "$CTL" lms get pub/slow 1 > "$WORK/lms-int.out" 2>&1 &
+lms_pid=$!
+set +m
+i=0; while [ ! -e "$WORK/lms/downloading" ] && [ $i -lt 100 ]; do sleep 0.2; i=$((i + 1)); done
+if [ -e "$WORK/lms/downloading" ]; then
+  sleep 1
+  kill -INT "$lms_pid"; wait "$lms_pid"; code=$?
+  expect_code "lms get Ctrl-C: kod 130" "$code" 130 "$(cat "$WORK/lms-int.out")"
+  i=0; while [ -e "$WORK/lms/downloading" ] && [ $i -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
+  [ ! -e "$WORK/lms/downloading" ] && pass "lms get Ctrl-C: LM Studio anulowało pobieranie" \
+    || fail "lms get Ctrl-C: LM Studio pobiera dalej w tle" "$(cat "$WORK/lms-int.out")"
+  expect "lms get Ctrl-C: anulowane przez lms (SIGINT i „N”)" "$(fakelog)" "lms get: download canceled"
+  sleep 1
+  pgrep -f "lmhome/.lmstudio/bin/lms get" >/dev/null && fail "lms get Ctrl-C: lms get nadal działa" \
+    || pass "lms get Ctrl-C: lms get zakończony"
+else
+  kill "$lms_pid" 2>/dev/null; wait "$lms_pid" 2>/dev/null
+  fail "lms get Ctrl-C: pobieranie nie ruszyło" "$(cat "$WORK/lms-int.out")"
+fi
+pkill -f "lmhome/.lmstudio/bin/lms get" 2>/dev/null
+rm -f "$WORK/lms/downloading"
 lms_flags_off
 
 section "LM Studio – ładowanie, serwer, usuwanie"

@@ -272,7 +272,7 @@ private func mac(_ ramGB: Int64, arm: Bool? = true, wired: Int? = nil, freeGB: I
         let get = Scripts.lmStudioGet(ref, sizeBytes: 2_500_000_000, studentUser: "student")
         #expect(get.body.contains("KEY='\\''qwen/qwen3-4b@q4_k_m'\\''"))
         #expect(get.body.contains("NEEDKB=2441407"))
-        #expect(get.body.contains("\"$LMS\" get \"$KEY\" --yes </dev/null"))
+        #expect(get.body.contains("\"$LMS\" get \"$KEY\" --yes <\"$CMCR_LMS_T/get.in\""))
         #expect(get.body.contains("STALL=600"))
         #expect(Scripts.lmStudioGet(ref, sizeBytes: nil, studentUser: "student").body.contains("NEEDKB=0"))
         #expect(Scripts.lmStudioStatus(studentUser: "o'neil").body.contains(#"U='o'\''neil'"#))
