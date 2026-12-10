@@ -243,6 +243,11 @@ private struct FilesPage: View {
                 Text("Usuwa tylko zebrane pliki, których nikt potem nie zmienił.")
             }
             .help("Usuwane są tylko pliki skopiowane na ten Mac i niezmienione od tej chwili – praca zapisana w międzyczasie zostaje.")
+            Toggle(isOn: $state.prefs.compressTransfers) {
+                Text("Kompresuj przesyłanie (szybciej przez Wi‑Fi)")
+                Text("Wyłącz w sieci przewodowej 1 Gb/s ze starszymi iMakami, jeśli zbieranie jest wolniejsze.")
+            }
+            .help("iMac pakuje folder z kompresją gzip – zebrane pliki są takie same, ale przez sieć idzie ich kilka razy mniej. To samo ustawienie obowiązuje przy kończeniu zajęć i w cmcrctl.")
             HStack(spacing: 12) {
                 Button {
                     state.revealLastCollection()

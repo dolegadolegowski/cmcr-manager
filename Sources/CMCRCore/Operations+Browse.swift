@@ -61,10 +61,11 @@ public extension Operations {
     /// then deleted there (see `Scripts.removeCollected`), so work saved in the meantime survives.
     /// Returns the local folder with the collected work.
     static func collect(source: String, from host: Machine, into folder: URL, name: String, asRoot: Bool,
-                        cleanAfter: Bool, password: String?, settings: SSHSettings, handle: ProcessHandle? = nil,
+                        cleanAfter: Bool, options: CollectOptions = CollectOptions(), password: String?,
+                        settings: SSHSettings, handle: ProcessHandle? = nil,
                         onOutput: Output? = nil) async -> (result: CommandResult, folder: URL?) {
         let c = await collectDetailed(source: source, from: host, into: folder, name: name, asRoot: asRoot,
-                                      cleanAfter: cleanAfter, password: password, settings: settings,
+                                      cleanAfter: cleanAfter, options: options, password: password, settings: settings,
                                       handle: handle, onOutput: onOutput)
         return (c.result, c.folder)
     }
@@ -72,14 +73,18 @@ public extension Operations {
     /// `collect` that also returns what was collected, read from the copy once: the summary, the lesson table and
     /// the cleanup all use it (they used to walk the copy three times).
     static func collectDetailed(source: String, from host: Machine, into folder: URL, name: String, asRoot: Bool,
-                                cleanAfter: Bool, password: String?, settings: SSHSettings,
-                                handle: ProcessHandle? = nil, onOutput: Output? = nil) async -> CollectOutcome {
+                                cleanAfter: Bool, options: CollectOptions = CollectOptions(), password: String?,
+                                settings: SSHSettings, handle: ProcessHandle? = nil,
+                                onOutput: Output? = nil) async -> CollectOutcome {
         let fm = FileManager.default
         let tmp = fm.temporaryDirectory.appendingPathComponent("cmcr-collect-\(UUID().uuidString).tar")
         defer { try? fm.removeItem(at: tmp) }
-        let r = await SSH.run(Scripts.pullArchive(source: source, asRoot: asRoot), on: host, password: password,
-                              settings: settings, stdoutFile: tmp, handle: handle, onOutput: onOutput)
+        let started = Date()
+        let r = await SSH.run(Scripts.pullArchive(source: source, asRoot: asRoot, options: options), on: host,
+                              password: password, settings: settings, stdoutFile: tmp, handle: handle, onOutput: onOutput)
         guard r.succeeded else { return CollectOutcome(result: r) }
+        let received = Payload.size(of: tmp)
+        let transfer = Date().timeIntervalSince(started)
 
         let staging = folder.appendingPathComponent(".cmcr-\(UUID().uuidString.prefix(8))", isDirectory: true)
         do {
@@ -110,11 +115,22 @@ public extension Operations {
         let manifest = collectManifest(dest)
         let files = manifest.fileCount
         onOutput?(.stdout, Data("✔ Zebrano \(files) \(plural(files, "plik", "pliki", "plików")) (\(manifest.bytes.formatted(.byteCount(style: .file)))) → \(dest.path)\n".utf8))
+        onOutput?(.stdout, Data((transferSummary(received: received, seconds: transfer, compressed: options.compress) + "\n").utf8))
 
         guard cleanAfter else { return CollectOutcome(result: CommandResult(exitCode: 0), folder: dest, manifest: manifest) }
         let c = await removeCollected(from: source, manifest: manifest, on: host, password: password,
                                       settings: settings, handle: handle, onOutput: onOutput)
         return CollectOutcome(result: c, folder: dest, manifest: manifest)
+    }
+
+    /// „Przesłano 3,4 MB (skompresowane) w 12 s (290 KB/s)” – what travelled over the network for one collection.
+    static func transferSummary(received: Int64, seconds: TimeInterval, compressed: Bool) -> String {
+        let size = received.formatted(.byteCount(style: .file))
+        var s = "Przesłano \(size)\(compressed ? " (skompresowane)" : "") w \(Int(seconds.rounded())) s"
+        if seconds >= 1 {
+            s += " (\(Int64(Double(received) / seconds).formatted(.byteCount(style: .file)))/s)"
+        }
+        return s
     }
 
     /// Deletes on the Mac the files that were collected into `dest` and have not changed there since
@@ -331,6 +347,8 @@ public struct FilesPreferences: Codable, Equatable, Sendable {
     public var collectTimestamped = true
     public var downloadFolder = "~/Downloads"
     public var recentRemoteFolders: [String] = []
+    /// „Kompresuj przesyłanie”: collected folders travel gzip -1 (Pliki, end of the lesson, cmcrctl collect/pull).
+    public var compressTransfers = true
 
     public init() {}
 
@@ -341,6 +359,7 @@ public struct FilesPreferences: Codable, Equatable, Sendable {
         collectTimestamped = try c.decodeIfPresent(Bool.self, forKey: .collectTimestamped) ?? d.collectTimestamped
         downloadFolder = try c.decodeIfPresent(String.self, forKey: .downloadFolder) ?? d.downloadFolder
         recentRemoteFolders = try c.decodeIfPresent([String].self, forKey: .recentRemoteFolders) ?? d.recentRemoteFolders
+        compressTransfers = try c.decodeIfPresent(Bool.self, forKey: .compressTransfers) ?? d.compressTransfers
     }
 
     static var url: URL { ConfigStore.directory.appendingPathComponent("files.json") }

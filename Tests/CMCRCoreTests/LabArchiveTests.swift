@@ -19,7 +19,8 @@ private func write(_ text: String, _ url: URL) throws {
 
 /// Runs a remote script's body here, without root, with the shared library – as the wrapper does on the iMac.
 /// With `countStatIn`, every `stat` the script runs (also in `$(…)`) adds a line to that file.
-private func runLocally(_ script: RemoteScript, in dir: URL, countStatIn counter: URL? = nil) async -> CommandResult {
+private func runLocally(_ script: RemoteScript, in dir: URL, countStatIn counter: URL? = nil,
+                        stdoutFile: URL? = nil) async -> CommandResult {
     let lib = dir.appendingPathComponent(".lib.sh"), body = dir.appendingPathComponent(".body.sh")
     var prefix = RemoteScript.library + "\n"
     if let counter {
@@ -30,7 +31,7 @@ private func runLocally(_ script: RemoteScript, in dir: URL, countStatIn counter
     defer { try? FileManager.default.removeItem(at: lib); try? FileManager.default.removeItem(at: body) }
     return await ProcessRunner.run("/bin/bash", ["--noprofile", "--norc", "-c", "source \"$1\"; source \"$2\"", "cmcr",
                                                  lib.path, body.path],
-                                   environment: ["CMCR_TMP": dir.path])
+                                   environment: ["CMCR_TMP": dir.path], stdoutFile: stdoutFile)
 }
 
 private func lineCount(_ url: URL) -> Int {
@@ -187,4 +188,49 @@ private func lineCount(_ url: URL) -> Int {
     #expect(t.fileTimes == ["1", "L", "2", "4"])
     #expect(t.folderDirs == ["0", "2", "2"])
     #expect(t.folderNames == ["c", "a", "b"])
+}
+
+// MARK: - compression of the transfer
+
+@Test func pullArchiveCompressesWithGzipAndKeepsTarsExitCode() async throws {
+    let root = try labDir()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let src = root.appendingPathComponent("cmcr")
+    try write(String(repeating: "praca ucznia ", count: 20_000), src.appendingPathComponent("projekt/notatki.txt"))
+    let packed = root.appendingPathComponent("packed.bin")
+    let r = await runLocally(Scripts.pullArchive(source: src.path, asRoot: false, options: CollectOptions(compress: true)),
+                             in: root, stdoutFile: packed)
+    #expect(r.succeeded, "\(r.stderrText)")
+    let data = try Data(contentsOf: packed)
+    #expect(data.prefix(2) == Data([0x1F, 0x8B]), "gzip stream")
+    #expect(data.count < 20_000, "\(data.count) bytes for 260 KB of text")
+    let list = await ProcessRunner.run("/usr/bin/tar", ["-tf", packed.path])
+    #expect(list.stdoutText.contains("./projekt/notatki.txt"), "the Mac's tar reads it as it is")
+
+    let plain = root.appendingPathComponent("plain.tar")
+    let p = await runLocally(Scripts.pullArchive(source: src.path, asRoot: false, options: CollectOptions(compress: false)),
+                             in: root, stdoutFile: plain)
+    #expect(p.succeeded)
+    #expect(try Data(contentsOf: plain).count > 260_000, "without compression the folder travels as it is")
+
+    // An unreadable file: tar's error code, not gzip's 0.
+    let locked = src.appendingPathComponent("projekt/zablokowany.txt")
+    try write("x", locked)
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: locked.path) }
+    let f = await runLocally(Scripts.pullArchive(source: src.path, asRoot: false, options: CollectOptions(compress: true)),
+                             in: root, stdoutFile: packed)
+    #expect(f.exitCode != 0, "\(f.stderrText)")
+}
+
+@Test func compressionIsOnByDefaultAndKeptInFilesPreferences() throws {
+    #expect(CollectOptions().compress)
+    #expect(FilesPreferences().compressTransfers)
+    let old = try JSONDecoder().decode(FilesPreferences.self, from: Data(#"{"downloadFolder":"/tmp"}"#.utf8))
+    #expect(old.compressTransfers, "older files.json: compression on")
+    var p = FilesPreferences()
+    p.compressTransfers = false
+    let back = try JSONDecoder().decode(FilesPreferences.self, from: JSONEncoder().encode(p))
+    #expect(!back.compressTransfers)
+    #expect(LessonPlan.end(LessonEndConfig(), settings: AppSettings()).collectOptions.compress)
 }

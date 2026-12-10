@@ -10,9 +10,10 @@ enum BrowseCLI {
       cmcrctl rm KOMP ścieżka… [--dry-run] [--root]   usuń pliki/foldery (foldery systemowe są chronione)
       cmcrctl rename nr ścieżka nowa-nazwa [--root]   zmień nazwę pliku lub folderu
       cmcrctl get nr ścieżka… katalog [--root]  pobierz wybrane elementy (z jednego folderu)
-      cmcrctl collect KOMP [--from folder] [--to katalog] [--no-date] [--clean] [--root]
+      cmcrctl collect KOMP [--from folder] [--to katalog] [--no-date] [--clean] [--root] [--no-compress]
                                                 zbierz prace do <katalog>/<data godzina>/<host> (z folderów
-                                                prywatnych konta, np. Biurka, zawsze jako root – jak w aplikacji)
+                                                prywatnych konta, np. Biurka, zawsze jako root – jak w aplikacji);
+                                                --no-compress: bez kompresji gzip mimo ustawienia w aplikacji
     """
 
     static let specs: [String: ModuleSpec] = [
@@ -22,7 +23,8 @@ enum BrowseCLI {
         "rm": ModuleSpec(flags: ["--dry-run", "--root"], parallel: true),
         "rename": ModuleSpec(flags: ["--root"], maxPositional: 3),
         "get": ModuleSpec(flags: ["--root"]),
-        "collect": ModuleSpec(flags: ["--no-date", "--clean", "--root"], values: ["--from", "--to"], maxPositional: 1,
+        "collect": ModuleSpec(flags: ["--no-date", "--clean", "--root", "--no-compress"], values: ["--from", "--to"],
+                              maxPositional: 1,
                               parallel: true),
     ]
 
@@ -129,7 +131,7 @@ enum BrowseCLI {
 
         case "collect":
             guard a.positional.count == 1 else {
-                use("cmcrctl collect KOMP [--from folder] [--to katalog] [--no-date] [--clean] [--root]")
+                use("cmcrctl collect KOMP [--from folder] [--to katalog] [--no-date] [--clean] [--root] [--no-compress]")
             }
             let list = legacyCLI.targets(a[0])
             let prefs = FilesPreferences.load()
@@ -137,6 +139,7 @@ enum BrowseCLI {
             let folder = Operations.collectionFolder(base: a.value("--to") ?? prefs.collectBase(s),
                                                      timestamped: !a.has("--no-date") && prefs.collectTimestamped)
             let clean = a.has("--clean")
+            let options = CollectOptions(compress: prefs.compressTransfers && !a.has("--no-compress"))
             // As in the app: an account's private folders (Desktop, Documents…) are read as root.
             let collectAsRoot = asRoot || RemotePaths.collectNeedsRoot(source, settings: s)
             if clean {
@@ -149,7 +152,7 @@ enum BrowseCLI {
             return await eachHost(list, a) { io in
                 let (r, _) = await Interruption.shared.job(on: io.host) { handle in
                     await Operations.collect(source: source, from: io.host, into: folder, name: io.host.name,
-                                             asRoot: collectAsRoot, cleanAfter: clean,
+                                             asRoot: collectAsRoot, cleanAfter: clean, options: options,
                                              password: Keychain.password(for: io.host), settings: ssh,
                                              handle: handle, onOutput: io.stream)
                 }

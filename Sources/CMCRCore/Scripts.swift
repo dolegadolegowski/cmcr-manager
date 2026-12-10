@@ -998,7 +998,8 @@ public enum Scripts {
 
     /// Streams a remote folder as tar to stdout (cmcr-pull transport). A folder reached through a link a user
     /// planted is refused: as root that would copy another account's files to the teacher (lesson "Zbierz prace").
-    public static func pullArchive(source: String, asRoot: Bool) -> RemoteScript {
+    /// With `options.compress` the stream is gzip -1 (the exit code stays tar's when tar fails).
+    public static func pullArchive(source: String, asRoot: Bool, options: CollectOptions = CollectOptions()) -> RemoteScript {
         RemoteScript(#"""
         SRC=\#(shQuote(source))
         cmcr_require_console "$SRC"
@@ -1012,6 +1013,12 @@ public enum Scripts {
         esac
         echo "remote: ls -l $SRC" >&2
         ls -l . >&2
+        if [ \#(options.compress ? 1 : 0) = 1 ]; then
+          COPYFILE_DISABLE=1 tar -cf - . | gzip -1
+          CMCR_RCS=("${PIPESTATUS[@]}")
+          [ "${CMCR_RCS[0]}" = 0 ] || exit "${CMCR_RCS[0]}"
+          exit "${CMCR_RCS[1]}"
+        fi
         COPYFILE_DISABLE=1 tar -cf - .
         """#, asRoot: asRoot)
     }

@@ -355,7 +355,9 @@ final class ClassroomModel: ObservableObject {
     }
 
     func endLesson(_ model: AppModel, targets: [Machine]) {
-        let plan = LessonPlan.end(config.end, settings: model.settings)
+        var routine = LessonPlan.end(config.end, settings: model.settings)
+        routine.collectOptions.compress = model.files.prefs.compressTransfers
+        let plan = routine
         guard !plan.steps.isEmpty, !targets.isEmpty else { NSSound.beep(); return }
         if let folder = plan.collectFolder {
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

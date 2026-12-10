@@ -78,6 +78,8 @@ public struct LessonPlan: Sendable {
     public var settings: AppSettings
     /// Base folder of this collection run, e.g. `~/Public/cmcr/zebrane/2026-10-05_14-30 3A`.
     public var collectFolder: URL?
+    /// How the students' folders travel (compression; set from the Files preferences by the caller).
+    public var collectOptions = CollectOptions()
 
     public static func start(_ c: LessonStartConfig, settings: AppSettings) -> LessonPlan {
         var steps: [LessonStepKind] = []
@@ -283,7 +285,8 @@ public enum LessonRunner {
             // As „Zbierz prace” in Pliki: a new folder per Mac (never merged into an earlier copy), and the list of
             // collected files for the cleanup below.
             let c = await Operations.collectDetailed(source: plan.settings.studentFolder, from: m, into: base,
-                                                     name: m.name, asRoot: true, cleanAfter: false, password: pw,
+                                                     name: m.name, asRoot: true, cleanAfter: false,
+                                                     options: plan.collectOptions, password: pw,
                                                      settings: ssh, handle: handle, onOutput: onOutput)
             guard c.result.succeeded else { return .failed(SSH.diagnose(c.result).1) }
             context.collected = c.folder

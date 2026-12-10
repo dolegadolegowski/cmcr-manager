@@ -70,3 +70,24 @@ expect "lab-archive: odmowa z nazwą dowiązania" "$out" "Odmowa" "$S2/a/b"
 [ -f "$V/c/praca.txt" ] && pass "lab-archive: plik za podmienionym folderem nietknięty" \
   || fail "lab-archive: usunięto plik przez podmieniony folder" "$out"
 rm -f "$S2/a/b"
+
+section "Zbierz prace – kompresja przesyłania (gzip -1, domyślnie włączona)"
+S3="$LA/kompresja"
+mkdir -p "$S3/projekt/Assets"
+seq 1 40000 | sed 's/^/linia tekstu ucznia numer /' > "$S3/projekt/Assets/skrypt.cs"
+echo "ą" > "$S3/zażółć.txt"
+out="$(ctlpw collect 1 --from "$S3" --to "$LA/gz" --no-date)"; code=$?
+expect_code "lab-archive: collect (kompresja) – kod 0" "$code" 0 "$out"
+expect "lab-archive: przesłano skompresowane" "$out" "(skompresowane)"
+out2="$(ctlpw collect 1 --from "$S3" --to "$LA/bez-gz" --no-date --no-compress)"; code=$?
+expect_code "lab-archive: collect --no-compress – kod 0" "$code" 0 "$out2"
+expect_not "lab-archive: --no-compress bez kompresji" "$out2" "(skompresowane)"
+diff -r "$LA/gz/imac01" "$LA/bez-gz/imac01" >/dev/null 2>&1 && [ -f "$LA/gz/imac01/projekt/Assets/skrypt.cs" ] \
+  && pass "lab-archive: kopia z kompresją i bez niej identyczna" || fail "lab-archive: kopie się różnią" "$(diff -r "$LA/gz/imac01" "$LA/bez-gz/imac01" 2>&1)"
+gz="$(printf '%s\n' "$out" | sed -n 's/^.*Przesłano \([^ ]*\) \([^ ]*\) .*$/\1 \2/p' | head -1)"
+raw="$(printf '%s\n' "$out2" | sed -n 's/^.*Przesłano \([^ ]*\) \([^ ]*\) .*$/\1 \2/p' | head -1)"
+# About 1.3 MB of text: megabytes without compression, kilobytes with it.
+case "$gz|$raw" in *[kK]B\|*MB) pass "lab-archive: przez sieć poszło $gz zamiast $raw" ;;
+  *) fail "lab-archive: kompresja nie zmniejszyła przesyłu ($gz, bez kompresji $raw)" "$out" ;; esac
+xattr -p com.apple.quarantine "$LA/gz/imac01/zażółć.txt" >/dev/null 2>&1 \
+  && pass "lab-archive: pliki ze skompresowanego archiwum mają kwarantannę" || fail "lab-archive: brak kwarantanny po gzip"

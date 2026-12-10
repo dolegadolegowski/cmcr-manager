@@ -145,12 +145,14 @@ final class FilesState: ObservableObject {
         let folder = Operations.collectionFolder(base: collectBase, timestamped: prefs.collectTimestamped)
         let asRoot = collectAsRoot
         let clean = collectClean
+        let options = CollectOptions(compress: prefs.compressTransfers)
         lastCollection = folder
         prefs.remember(collectSource)
         let title = clean ? "Zbierz prace i wyczyść: \(source)" : "Zbierz prace: \(source)"
         app.runBatch(title, on: targets, section: .files) { m, job in
             let (r, _) = await Operations.collect(source: source, from: m, into: folder, name: m.name, asRoot: asRoot,
-                                                  cleanAfter: clean, password: self.app.password(for: m),
+                                                  cleanAfter: clean, options: options,
+                                                  password: self.app.password(for: m),
                                                   settings: self.app.sshSettings, handle: job.handle,
                                                   onOutput: OutputSink(job).callback)
             return r

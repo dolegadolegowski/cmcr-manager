@@ -405,7 +405,10 @@ enum ClassroomCLI {
 
     static func lesson(start: Bool, config: ClassroomConfig, hosts: [Machine], wait: Bool, yes: Bool,
                        settings: AppSettings, ssh: SSHSettings) async -> Int32 {
-        let plan = start ? LessonPlan.start(config.start, settings: settings) : LessonPlan.end(config.end, settings: settings)
+        var routine = start ? LessonPlan.start(config.start, settings: settings) : LessonPlan.end(config.end, settings: settings)
+        // „Kompresuj przesyłanie” of the app (Pliki › Zbierz prace) applies to the lesson's collection too.
+        routine.collectOptions.compress = FilesPreferences.load().compressTransfers
+        let plan = routine
         guard !plan.steps.isEmpty else {
             moduleUsageError("lesson", "Scenariusz nie ma żadnych kroków (ustaw je w aplikacji: Zajęcia).")
         }
