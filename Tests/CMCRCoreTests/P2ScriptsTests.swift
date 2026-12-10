@@ -57,9 +57,9 @@ import Testing
             return r.stdoutText == "function\nfunction\nfunction\nfunction\n"
         }
 
-        func run(_ script: RemoteScript) async -> CommandResult {
+        func run(_ script: RemoteScript, timeout: TimeInterval = 60) async -> CommandResult {
             await ProcessRunner.run("/bin/sh", ["-c", script.remoteCommand()], environment: environment,
-                                    stdin: Data("haslo\n".utf8), timeout: 60)
+                                    stdin: Data("haslo\n".utf8), timeout: timeout)
         }
 
         func logText() -> String { (try? String(contentsOf: log, encoding: .utf8)) ?? "" }
@@ -148,18 +148,20 @@ import Testing
         try fm.createDirectory(at: users, withIntermediateDirectories: true)
         let link = apps.appendingPathComponent("Safari.app").path
         try fm.createSymbolicLink(atPath: link, withDestinationPath: system)
-        // Receipts, MDM and sizes are not what this test checks: on a CI runner `pkgutil` lists hundreds of
-        // packages (Xcode's file lists alone are huge) and the walk went over the 60 s limit.
+        // Receipts, MDM, sizes, bundle ids and versions are not what this test checks: on a busy CI runner the
+        // processes for them (`pkgutil` alone lists hundreds of packages there) went over the 60 s limit.
         let quiet = """
         pkgutil() { return 0; }
         profiles() { return 0; }
         mdls() { echo 1024; }
+        plutil() { return 1; }
         """
-        let box = try Box(extraFakes: quiet, exports: ["pkgutil", "profiles", "mdls"],
+        let box = try Box(extraFakes: quiet, exports: ["pkgutil", "profiles", "mdls", "plutil"],
                           environment: ["CMCR_APPS_DIR": apps.path, "CMCR_USERS_DIR": users.path])
         defer { box.remove() }
         try #require(await box.guardFakes())
-        let r = await box.run(Scripts.appInventory(studentUser: ""))
+        // /System/Applications is still listed (some 50 apps); a wide limit for a busy runner.
+        let r = await box.run(Scripts.appInventory(studentUser: ""), timeout: 300)
         let lines = AppInventory.parse(r.stdoutText).apps.map(\.path)
         #expect(r.exitCode == 0, "\(r.stderrText)")
         #expect(!lines.contains(link), "dowiązanie na liście jako aplikacja z /Applications")
