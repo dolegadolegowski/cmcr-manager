@@ -1392,9 +1392,13 @@ export -f _e2e_wifi _e2e_wifi_dev _e2e_wifi_base_networksetup networksetup ipcon
 #   speed-bin/route, speed-bin/system_profiler, speed-bin/networksetup – the suite's own answers of these tools (a Wi-Fi
 #   link); networksetup only for -listallhardwareports, everything else goes to the fake defined before this one.
 # (RemoteScript's library sets PATH itself, so these are functions, not a folder in PATH.)
+# route chains to the Wi‑Fi fake above (the route back to the app, lab-wifi.sh), as networksetup does below.
+eval "_e2e_speed_route_base() $(declare -f route | sed 1d)"
 route() {
-  if [ -x "${CMCR_E2E_WORK:-/nonexistent}/speed-bin/route" ]; then "$CMCR_E2E_WORK/speed-bin/route" "$@"; else command route "$@"; fi
+  if [ -x "${CMCR_E2E_WORK:-/nonexistent}/speed-bin/route" ]; then "$CMCR_E2E_WORK/speed-bin/route" "$@"
+  else _e2e_speed_route_base "$@"; fi
 }
+export -f _e2e_speed_route_base route 2>/dev/null
 system_profiler() {
   if [ -x "${CMCR_E2E_WORK:-/nonexistent}/speed-bin/system_profiler" ]; then "$CMCR_E2E_WORK/speed-bin/system_profiler" "$@"
   else command system_profiler "$@"; fi

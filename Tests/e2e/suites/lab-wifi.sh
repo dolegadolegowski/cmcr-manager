@@ -32,6 +32,10 @@ if [ "$w_guard" != 6 ] || [ "$w_guard_root" != 6 ]; then
   fail "atrapy Wi‑Fi nieaktywne – pomijam zestaw (wynik: $w_guard / $w_guard_root)"
 else
 pass "atrapy Wi‑Fi aktywne (także w trybie root)"
+# The route back to the app comes from the Wi‑Fi fake even with later fakes of route (speed test) defined after it.
+wifi_reset "Szkoła" wifi
+out="$(ctlpw exec 'route -n get 10.0.0.5' 1 | tail -1)"
+expect "atrapa route: trasa do aplikacji przez Wi‑Fi (en1)" "$out" "interface: en1"
 
 section "Wi‑Fi – stan"
 rm -rf "$WIFI"
