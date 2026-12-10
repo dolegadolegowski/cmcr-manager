@@ -87,7 +87,8 @@ func runEach(_ list: [Machine], _ a: ModuleArguments, ssh: SSHSettings, timeout:
 enum ExtraCommands {
     static var usage: String {
         // The classroom commands have a heading of their own: a blank line before it, like before every section.
-        [ScriptCommands.usage, UnityCLI.usage, SetupCommands.usage, ScreenAgentCLI.usage, BrowseCLI.usage, "\n" + ClassroomCLI.usage,
+        [ScriptCommands.usage, UnityCLI.usage, CaskUpdateCLI.usage, SetupCommands.usage, ScreenAgentCLI.usage, BrowseCLI.usage,
+         "\n" + ClassroomCLI.usage,
          screenWatchUsage, SelfUpdateCommand.usage].joined(separator: "\n")
     }
 
@@ -124,7 +125,7 @@ enum ExtraCommands {
         }
         let ssh = sshSettings
         switch command {
-        case "install", "install-url", "unity": return await ScriptCommands.run(command, args)
+        case "install", "install-url", "unity", "cask-update": return await ScriptCommands.run(command, args)
         case "screen-watch": return await screenWatchCommand(args)
         case "screen-agent": return await ScreenAgentCLI.run(ModuleArguments.parse(command, args, ScreenAgentCLI.spec))
         case "rename": return await rename(args, ssh: ssh)

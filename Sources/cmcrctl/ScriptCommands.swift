@@ -18,6 +18,7 @@ enum ScriptCommands {
         "install": ModuleSpec(flags: ["--root", "--allow-unsigned"], parallel: true),
         "install-url": ModuleSpec(flags: ["--root", "--allow-unsigned"], values: ["--sha256"], maxPositional: 2, parallel: true),
         "unity": UnityCLI.spec,
+        "cask-update": CaskUpdateCLI.spec,
     ]
 
     /// Exit status, or nil when `command` is not one of these (`args` without the command word).
@@ -27,6 +28,7 @@ enum ScriptCommands {
         switch command {
         case "install": return await install(a)
         case "unity": return await UnityCLI.run(a)
+        case "cask-update": return await CaskUpdateCLI.run(a)
         default: return await installURL(a)
         }
     }

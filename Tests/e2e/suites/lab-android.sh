@@ -227,6 +227,65 @@ out="$(ctlpw _builder cask-status 1 --update-timeout 0)"
 expect "stan: bez Homebrew" "$out" "$(printf 'CMCR:CASK\tandroid-studio\t\t2.0\tmanual\t\t\t1.5\t')"
 expect_not "stan: bez odświeżania, gdy limit 0" "$(fakelog)" "brew update"
 
+# ---- cmcrctl cask-update
+section "Android Studio – cmcrctl cask-update: otwarte u ucznia, przejęcie"
+la_reset 1.0 2.0
+la_open
+out="$(ctlpw cask-update install 1)"; code=$?
+expect_code "otwarte (cmcrctl): kod 1" "$code" 1 "$out"
+expect "otwarte (cmcrctl): lista pominiętych z poleceniem zamknięcia" "$out" \
+  "↷ Pominięto – Android Studio otwarte u uczniów: imac01 ($ME)" "cmcrctl cask-update install 1 --quit-running"
+out="$(ctlpw cask-update install 1 --quit-running </dev/null)"; code=$?
+expect_code "zamknięcie (cmcrctl) bez --yes poza terminalem: kod 2" "$code" 2 "$out"
+expect "zamknięcie (cmcrctl): pytanie wymienia komputer i ucznia" "$out" "imac01 ($ME)" "niezapisane zmiany" "dodaj --yes"
+expect_not "zamknięcie (cmcrctl) bez potwierdzenia: nic nie zrobiono" "$(fakelog)" "brew upgrade"
+la_reset - 2.0 1.5
+out="$(ctlpw cask-update install 1 --adopt </dev/null)"; code=$?
+expect_code "przejęcie (cmcrctl) bez --yes poza terminalem: kod 2" "$code" 2 "$out"
+expect "przejęcie (cmcrctl): pytanie" "$out" "zostanie zastąpione wersją z Homebrew na 1 komputerze"
+out="$(ctlpw cask-update install 1 --adopt --yes)"; code=$?
+expect_code "przejęcie (cmcrctl) z --yes: kod 0" "$code" 0 "$out"
+expect "przejęcie (cmcrctl): wynik" "$out" "✔ Android Studio 2.0 zainstalowane (było 1.5)."
+
+section "Android Studio – sprawdzenie wersji (cmcrctl cask-update check)"
+la_reset 1.0 2.0
+la_open
+out="$(ctlpw cask-update check 1)"; code=$?
+expect_code "check: kod 0" "$code" 0 "$out"
+expect "check: wersje i kto ma otwarte" "$out" "imac01: 1.0 → dostępna 2.0; otwarte u: $ME"
+expect_not "check: niczego nie instaluje" "$(fakelog)" "brew upgrade"
+la_reset - 2.0 -
+out="$(ctlpw cask-update check 1)"
+expect "check: brak aplikacji" "$out" "imac01: Android Studio nie jest zainstalowane"
+out="$(ctl cask-update check 1 --cask firefox)"; code=$?
+expect_code "check: nieobsługiwany program – kod 2" "$code" 2 "$out"
+out="$(ctl cask-update install 1 --cask '--force')"; code=$?
+expect_code "install: token zaczynający się od - – kod 2" "$code" 2 "$out"
+
+section "Android Studio – cmcrctl cask-update install i Ctrl-C"
+la_reset 1.0 2.0
+out="$(ctlpw cask-update install 1)"; code=$?
+expect_code "cask-update install: kod 0" "$code" 0 "$out"
+expect "cask-update install: zapowiedź i wynik" "$out" "naraz pobiera najwyżej 1 komputer" "✔ Android Studio 2.0 zainstalowane (było 1.0)."
+la_reset 1.0 2.0
+printf '20\n' > "$LA_B/download.steps"
+CMCR_PASSWORD="$PASSWORD" "$CTL" cask-update install 1 > "$LA_OUT/int.out" 2>&1 &
+cpid=$!
+la_downloading() { ls "$WORK/brew-cache/downloads/"*.incomplete >/dev/null 2>&1; }
+if la_wait 20 la_downloading; then
+  kill -INT "$cpid"; wait "$cpid"; code=$?
+  expect_code "Ctrl-C: kod 130" "$code" 130 "$(cat "$LA_OUT/int.out")"
+  sleep 2
+  s1="$(stat -f %z "$WORK/brew-cache/downloads/"*.incomplete 2>/dev/null)"; sleep 2
+  s2="$(stat -f %z "$WORK/brew-cache/downloads/"*.incomplete 2>/dev/null)"
+  [ "$s1" = "$s2" ] && pass "Ctrl-C: pobieranie zatrzymane na komputerze" || fail "Ctrl-C: pobieranie trwa dalej" "$s1 → $s2"
+  [ "$(la_version)" = 1.0 ] && [ "$(cat "$LA_B/installed/android-studio")" = 1.0 ] && pass "Ctrl-C: nic nie zainstalowano" \
+    || fail "Ctrl-C: wersja" "$(la_version)"
+else
+  kill "$cpid" 2>/dev/null; wait "$cpid" 2>/dev/null
+  fail "Ctrl-C: pobieranie nie ruszyło" "$(cat "$LA_OUT/int.out")"
+fi
+
 # Later suites get the plain fake brew again.
 for p in $LA_PIDS; do kill -KILL "$p" 2>/dev/null; done
 rm -rf "$LA_B" "$WORK/brew-cache" "$WORK/cask-state" "$LA_APP"
