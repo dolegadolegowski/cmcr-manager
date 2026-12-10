@@ -89,6 +89,21 @@ out="$(wfpw status 1 --json)"
 expect "status: okresowy stan nigdy nie używa sudo" "$out" '"wifi_ssid" : "hidden"'
 expect_not "status: bez wdutil" "$(fakelog)" "wdutil"
 
+# An imacNN.local name over IPv6 link-local: the route back to the app is still found (przegląd LAB-07).
+wifi_reset "<redacted>" other
+echo "fe80::1c2b:3a4d:5e6f:7081%en0" > "$WIFI/ssh-client"
+out="$(wf wifi 1)"
+expect "wifi: SSH przez IPv6 – połączenie przewodowe rozpoznane" "$out" "(połączenie z aplikacją: przewodowe (np. Ethernet))"
+echo wifi > "$WIFI/mgmt"
+out="$(wf wifi 1)"
+expect "wifi: SSH przez IPv6 – połączenie przez Wi‑Fi rozpoznane" "$out" "(połączenie z aplikacją: Wi‑Fi)"
+echo other > "$WIFI/mgmt"
+out="$(wfpw wifi forget-others 1 --yes)"; code=$?
+expect_code "forget-others: SSH przez IPv6, nazwa ukryta, połączenie przewodowe – kod 0" "$code" 0 "$out"
+[ "$(cat "$WIFI/preferred")" = "Szkoła" ] && pass "forget-others: SSH przez IPv6 – została tylko sieć pracowni" \
+  || fail "forget-others: SSH przez IPv6 – zapamiętane sieci" "$(cat "$WIFI/preferred")"
+rm -f "$WIFI/ssh-client"
+
 section "Wi‑Fi – zapomnij inne sieci"
 wifi_reset "Szkoła" other
 clear_fakelog

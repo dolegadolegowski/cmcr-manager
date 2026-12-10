@@ -41,11 +41,17 @@ extension Scripts {
       if [ -n "$s" ] && [ "$s" != "<redacted>" ]; then WIFI_SSID="$s"; WIFI_SRC=wdutil; return 0; fi
       return 1
     }
-    # How the app reaches this iMac: the interface of the route back to the SSH client.
+    # How the app reaches this iMac: the interface of the route back to the SSH client. An imacNN.local name often
+    # resolves to IPv6 link-local (SSH_CLIENT fe80::…%en0): route takes an IPv6 address only with -inet6
+    # (scope included); an IPv4-mapped one (::ffff:10.0.0.5) is looked up as IPv4.
     cmcr_wifi_mgmt() {
-      local c="${SSH_CLIENT%% *}" i
+      local c="${SSH_CLIENT%% *}" f="" i
       if [ -z "$c" ] || [ -z "$1" ]; then echo unknown; return; fi
-      i="$(route -n get "$c" 2>/dev/null | awk '/interface:/ {print $2; exit}')"
+      case "$c" in
+        ::ffff:*.*|::FFFF:*.*) c="${c##*:}" ;;
+        *:*) f=-inet6 ;;
+      esac
+      i="$(route -n get ${f:+"$f"} "$c" 2>/dev/null | awk '/interface:/ {print $2; exit}')"
       if [ -z "$i" ]; then echo unknown; elif [ "$i" = "$1" ]; then echo wifi; else echo other; fi
     }
     # wifi_* lines (WiFiState). $1 = 1: try root for a hidden name.

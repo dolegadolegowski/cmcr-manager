@@ -219,7 +219,16 @@ import Testing
               if [ -f "$W/up" ]; then printf '%s: flags=8863\n\tstatus: active\n' "$1"
               else printf '%s: flags=8863\n\tstatus: inactive\n' "$1"; fi
             }
-            route() { echo "   route to: $3"; echo "interface: $(cat "$W/route" 2>/dev/null || echo en0)"; }
+            # As macOS route: an IPv6 address only with -inet6 („bad address” otherwise), IPv4 only without it.
+            route() {
+              local six=0
+              [ "$1" = -n ] && shift; [ "$1" = get ] && shift; [ "$1" = -inet6 ] && { six=1; shift; }
+              case "$1" in
+                *:*) [ $six = 1 ] || { echo "route: bad address: $1" >&2; return 68; } ;;
+                *) [ $six = 0 ] || { echo "$1: nodename nor servname provided, or not known" >&2; return 1; } ;;
+              esac
+              echo "   route to: $1"; echo "interface: $(cat "$W/route" 2>/dev/null || echo en0)"
+            }
             wdutil() { _w_log "wdutil $*"; echo "    SSID                 : $(cat "$W/ssid.root" 2>/dev/null || echo '<redacted>')"; }
             security() {
               local a="" prev="" x
@@ -240,10 +249,10 @@ import Testing
         func read(_ name: String) -> String { (try? String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8)) ?? "" }
         func touch(_ name: String) throws { try write(name, "") }
 
-        func run(_ script: RemoteScript, password: String = "haslo") async -> CommandResult {
+        func run(_ script: RemoteScript, password: String = "haslo", client: String = "10.0.0.5") async -> CommandResult {
             await ProcessRunner.run("/bin/sh", ["-c", script.remoteCommand()],
                                     environment: ["BASH_ENV": dir.appendingPathComponent("fakes.sh").path, "W": dir.path,
-                                                  "SSH_CLIENT": "10.0.0.5 50000 22"],
+                                                  "SSH_CLIENT": "\(client) 50000 22"],
                                     stdin: Data((password + "\n").utf8), timeout: 60)
         }
 
@@ -358,6 +367,39 @@ import Testing
         try box.write("route", "en0")
         r = await box.run(Scripts.wifiForgetOthers(lab: "Szkoła", networks: ["Hotspot"]))
         #expect(r.exitCode == 0 && box.read("pref") == "Szkoła\n", "\(r.stdoutText)\(r.stderrText)")
+    }
+
+    /// An imacNN.local name often resolves to IPv6 link-local, so SSH_CLIENT is then e.g. fe80::…%en0: macOS route
+    /// needs -inet6 for it (przegląd LAB-07).
+    @Test func managementOverIPv6() async throws {
+        let box = try Box()
+        defer { box.remove() }
+        try #require(await box.guardFakes(), "atrapy nieaktywne – test przerwany")
+        try box.touch("up")
+        try box.write("ssid", "<redacted>")
+        try box.write("pref", "Szkoła\nHotspot")
+        try box.write("route", "en0")
+        for client in ["fe80::1c2b:3a4d:5e6f:7081%en0", "2001:db8::5", "::ffff:10.0.0.5", "10.0.0.5"] {
+            let r = await box.run(RemoteScript(Scripts.wifiStatusLines), password: "", client: client)
+            #expect(WiFiState(info: Self.keys(r)).management == .other, "\(client): \(r.stdoutText)")
+        }
+        try box.write("route", "en1")
+        let overWiFi = await box.run(RemoteScript(Scripts.wifiStatusLines), password: "", client: "fe80::1%en1")
+        #expect(WiFiState(info: Self.keys(overWiFi)).management == .wifi, "\(overWiFi.stdoutText)")
+        // Hidden name, wired over IPv6: the others go (as over IPv4).
+        try box.write("route", "en0")
+        let r = await box.run(Scripts.wifiForgetOthers(lab: "Szkoła", networks: ["Hotspot"]), client: "fe80::1%en0")
+        #expect(r.exitCode == 0 && box.read("pref") == "Szkoła\n", "\(r.stdoutText)\(r.stderrText)")
+    }
+
+    /// The same with the real route of this Mac (read-only lookups of loopback addresses).
+    @Test func managementWithTheRealRouteCommand() async {
+        for client in ["127.0.0.1", "::1", "fe80::1%lo0", "::ffff:127.0.0.1"] {
+            let r = await ProcessRunner.run("/bin/bash", ["--noprofile", "--norc", "-c",
+                                                          Scripts.wifiFunctions + "\ncmcr_wifi_mgmt lo0"],
+                                            environment: ["SSH_CLIENT": "\(client) 50000 22", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"])
+            #expect(r.stdoutText == "wifi\n", "\(client): \(r.stdoutText)\(r.stderrText)")
+        }
     }
 
     @Test func forgetReportsAFailedRemoval() async throws {

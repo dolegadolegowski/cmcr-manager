@@ -1283,7 +1283,8 @@ export -f _e2e_brew_base _e2e_cask_app brew 2>/dev/null
 # ipconfig getsummary shows, e.g. <redacted>; no file = not connected), ssid.networksetup (what -getairportnetwork
 # shows; default „not associated”, as on macOS 15), ssid.root (what wdutil shows as root), preferred (remembered
 # networks, one per line), mgmt (wifi|other: the interface of the route back to the SSH client), keychain (networks
-# with a password in the System keychain), remove.fail (-removepreferredwirelessnetwork removes nothing).
+# with a password in the System keychain), remove.fail (-removepreferredwirelessnetwork removes nothing), ssh-client
+# (the address SSH_CLIENT starts with, e.g. IPv6 link-local fe80::1%en0 as for an imacNN.local name).
 _e2e_wifi() { printf '%s/wifi/%s' "${CMCR_E2E_WORK:-/nonexistent}" "$1"; }
 _e2e_wifi_dev() { cat "$(_e2e_wifi device)" 2>/dev/null; }
 eval "_e2e_wifi_base_networksetup() $(declare -f networksetup | tail -n +2)"
@@ -1351,10 +1352,13 @@ ifconfig() {
   esac
   command ifconfig "$@"
 }
+# As macOS route: an IPv6 address only with -inet6, otherwise „bad address”.
 route() {
-  local m; m="$(cat "$(_e2e_wifi mgmt)" 2>/dev/null)"
-  if [ "${1:-}" = -n ] && [ "${2:-}" = get ] && [ "${3:-}" != default ] && [ -n "$m" ]; then
-    printf '   route to: %s\ninterface: %s\n' "${3:-}" "$([ "$m" = wifi ] && _e2e_wifi_dev || echo en0)"
+  local m a="${3:-}" six=0; m="$(cat "$(_e2e_wifi mgmt)" 2>/dev/null)"
+  [ "$a" = -inet6 ] && { six=1; a="${4:-}"; }
+  if [ "${1:-}" = -n ] && [ "${2:-}" = get ] && [ "$a" != default ] && [ -n "$m" ]; then
+    case "$a" in *:*) [ $six = 1 ] || { echo "route: bad address: $a" >&2; return 68; } ;; esac
+    printf '   route to: %s\ninterface: %s\n' "$a" "$([ "$m" = wifi ] && _e2e_wifi_dev || echo en0)"
     return 0
   fi
   case "${1:-} ${2:-}" in
@@ -1383,6 +1387,9 @@ security() {
 }
 export -f _e2e_wifi _e2e_wifi_dev _e2e_wifi_base_networksetup networksetup ipconfig ifconfig route wdutil security \
   2>/dev/null
+if [ -n "${SSH_CLIENT:-}" ] && [ -f "$(_e2e_wifi ssh-client)" ]; then
+  SSH_CLIENT="$(cat "$(_e2e_wifi ssh-client)") ${SSH_CLIENT#* }"
+fi
 # --- Speed test (Tests/e2e/suites/lab-speed.sh) -----------------------------------------------------------------------
 # Files in $CMCR_E2E_WORK change what the iMac's side of the speed test (Scripts.speedTest) does; without them the real
 # tools run:
