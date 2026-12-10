@@ -156,7 +156,7 @@ S5="$LA/postep"
 mkdir -p "$S5/a"
 ( cd "$S5/a" && seq 1 300 | sed 's/^/plik-/' | xargs touch )
 # script(1) gives cmcrctl a terminal: the progress lines go to it (stderr), every 5 s and at each new phase.
-out="$(CMCR_PASSWORD="$PASSWORD" script -q /dev/null "$CTL" collect 1 --from "$S5" --to "$LA/postep-zebrane" --no-date --clean --yes 2>&1 | tr -d '\r')"
+out="$(CMCR_PASSWORD="$PASSWORD" script -q /dev/null "$CTL" collect 1 --from "$S5" --to "$LA/postep-zebrane" --no-date --clean --yes </dev/null 2>&1 | tr -d '\r')"
 expect "lab-archive: postęp czyszczenia w terminalu" "$out" "imac01: Czyszczenie u ucznia: 0 z 300 plików"
 expect_not "lab-archive: znaczniki postępu nie trafiają do terminala" "$out" "CMCR-PROGRESS"
 [ -z "$(ls -A "$S5")" ] && pass "lab-archive: folder opróżniony (z terminalem)" || fail "lab-archive: folder z terminalem" "$out"
@@ -177,3 +177,45 @@ C6="$LA/mojagra-zebrane/imac01"
   || fail "lab-archive: pominięto pracę ucznia poza folderami podręcznymi" "$(find "$C6" 2>&1)"
 [ ! -e "$C6/Library" ] && [ ! -e "$C6/Temp" ] && [ -f "$C6/ProjectSettings/ProjectVersion.txt" ] \
   && pass "lab-archive: Library i Temp samego projektu pominięte" || fail "lab-archive: zebrano foldery podręczne projektu" "$(find "$C6" 2>&1)"
+
+section "cmcrctl: --no-progress wyłącza też postęp zbierania i czyszczenia (przegląd LAB-21)"
+for cmd in lesson collect pull; do
+  out="$(ctl "$cmd" --help 2>&1)"
+  expect "lab-archive: $cmd --help opisuje --no-progress" "$out" "--no-progress"
+done
+S7="$LA/bez-postepu"
+mkdir -p "$S7/a"
+( cd "$S7/a" && seq 1 300 | sed 's/^/plik-/' | xargs touch )
+out="$(CMCR_PASSWORD="$PASSWORD" script -q /dev/null "$CTL" collect 1 --from "$S7" --to "$LA/bez-postepu-zebrane" --no-date \
+  --clean --yes --no-progress </dev/null 2>&1 | tr -d '\r')"
+expect "lab-archive: collect --no-progress przyjęte" "$out" "Czyszczenie trwało"
+expect_not "lab-archive: collect --no-progress – bez linii postępu w terminalu" "$out" "imac01: Czyszczenie u ucznia:"
+# lesson end in a terminal: the progress lines by default, none with --no-progress (as the materials upload line).
+mkdir -p "$LA/odlozone-cmcr2"
+for f in "$LS"/* "$LS"/.[!.]*; do [ -e "$f" ] && mv "$f" "$LA/odlozone-cmcr2/"; done
+la_backup="$(cat "$WORK/config/classroom.json" 2>/dev/null)"
+python3 - "$WORK/config/classroom.json" <<'PY'
+import json, sys, os
+p = sys.argv[1]
+cfg = json.load(open(p)) if os.path.exists(p) else {}
+cfg.setdefault("end", {})
+cfg["end"].update({"warn": False, "collect": True, "collectLabel": "lab-archive-postep", "collectSkipUnityCaches": False,
+                   "quitApps": False, "cleanShared": True, "cleanDownloads": False, "logout": False, "power": "none"})
+json.dump(cfg, open(p, "w"), ensure_ascii=False)
+PY
+for run in z-postepem bez-postepu; do
+  mkdir -p "$LS/praca"
+  ( cd "$LS/praca" && seq 1 300 | sed 's/^/plik-/' | xargs touch )
+  flag=(); [ "$run" = bez-postepu ] && flag=(--no-progress)
+  out="$(CMCR_PASSWORD="$PASSWORD" script -q /dev/null "$CTL" lesson end 1 --no-wait --yes ${flag[@]+"${flag[@]}"} \
+    </dev/null 2>&1 | tr -d '\r')"
+  expect "lab-archive: lesson end ($run) – kroki wykonane" "$out" "usunięto zebrane pliki z"
+  if [ "$run" = z-postepem ]; then
+    expect "lab-archive: lesson end w terminalu – linia postępu czyszczenia" "$out" "imac01: Czyszczenie u ucznia:"
+  else
+    expect_not "lab-archive: lesson end --no-progress – bez linii postępu" "$out" "imac01: Czyszczenie u ucznia:"
+  fi
+  rm -rf "$LS/praca"
+done
+if [ -n "$la_backup" ]; then printf '%s' "$la_backup" > "$WORK/config/classroom.json"; else rm -f "$WORK/config/classroom.json"; fi
+for f in "$LA/odlozone-cmcr2"/* "$LA/odlozone-cmcr2"/.[!.]*; do [ -e "$f" ] && mv "$f" "$LS/"; done
