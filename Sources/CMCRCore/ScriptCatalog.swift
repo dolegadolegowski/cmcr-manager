@@ -23,6 +23,9 @@ public enum ScriptCatalog {
         let a = awkward
         var s: [Sample] = [
             Sample(name: "status", script: Scripts.status()),
+            Sample(name: "wifiCheck", script: Scripts.wifiCheck()),
+            Sample(name: "wifiForgetOthers", script: Scripts.wifiForgetOthers(lab: a, networks: [a, "Dom", "'; rm -rf / $(x)"])),
+            Sample(name: "wifiForgetOthers(none)", script: Scripts.wifiForgetOthers(lab: "Szkoła", networks: [])),
             Sample(name: "sudoTest", script: Scripts.sudoTest()),
             Sample(name: "distributeKey", script: Scripts.distributeKey("ssh-ed25519 AAAAC3Nz \(a)")),
             Sample(name: "screenshot", script: Scripts.screenshot(maxSize: 1280, quality: 60, notify: true,

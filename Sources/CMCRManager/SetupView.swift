@@ -968,6 +968,7 @@ struct ConnectionSettings: View {
             OptionToggle(title: "Szybsze połączenia", icon: "hare", color: .green,
                          detail: "Kolejne operacje na tym samym iMacu korzystają z jednego połączenia, więc podgląd ekranów i polecenia startują szybciej",
                          isOn: $model.settings.reuseConnections)
+            WiFiLabSetting()
             DisclosureGroup {
                 VStack(alignment: .leading, spacing: 6) {
                     CodeEditor(text: $model.settings.extraSSHOptions)

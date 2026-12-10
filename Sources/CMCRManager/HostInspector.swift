@@ -82,6 +82,8 @@ struct HostInspector: View {
                 }
             }
 
+            WiFiInspectorSection(machine: m)
+
             Section("Bezpieczeństwo i zasilanie") {
                 LabeledContent("Szyfrowanie dysku") {
                     switch st.fileVaultOn ?? classroom.fileVault[m.id] {

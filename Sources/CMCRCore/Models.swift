@@ -191,6 +191,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var snippets: [Snippet] = []
     /// Share one SSH connection per Mac between operations (OpenSSH ControlMaster).
     public var reuseConnections = true
+    /// „Sieć Wi‑Fi pracowni”: the network (SSID, exact – case and spaces count) the iMacs should use; empty = no check.
+    public var labWiFi = ""
 
     public init() {}
 
@@ -212,6 +214,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         observeAllowedUsers = try c.decodeIfPresent(String.self, forKey: .observeAllowedUsers) ?? d.observeAllowedUsers
         snippets = try c.decodeIfPresent([Snippet].self, forKey: .snippets) ?? d.snippets
         reuseConnections = (try? c.decodeIfPresent(Bool.self, forKey: .reuseConnections)) ?? d.reuseConnections
+        labWiFi = (try? c.decodeIfPresent(String.self, forKey: .labWiFi)) ?? d.labWiFi
     }
 
     public var extraSSHOptionList: [String] {
