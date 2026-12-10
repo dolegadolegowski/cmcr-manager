@@ -139,10 +139,10 @@ struct LabUploadMeterTests {
         #expect(t.total == 400 * MB)
         #expect(t.sent == 140 * MB)
         #expect(t.bytesPerSecond == 15_000_000)
-        #expect(t.eta == (260.0 * 1_000_000 / 15_000_000).rounded())
+        #expect(t.eta == 18)       // 17,3 s rounded up: never „ok. 0 s” before the end
         #expect(t.active == 2)
         #expect(t.done == 1)
-        #expect(t.summary == "Wysłano 140 MB z 400 MB (35%) · łącznie 15 MB/s · ok. 17 s")
+        #expect(t.summary == "Wysłano 140 MB z 400 MB (35%) · łącznie 15 MB/s · ok. 18 s")
     }
 
     @Test func statusLineForOneAndForManyHosts() {

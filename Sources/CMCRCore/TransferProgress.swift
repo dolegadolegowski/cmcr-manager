@@ -186,7 +186,7 @@ public struct TransferTotals: Sendable, Equatable {
         let speeds = known.filter(\.isSending).compactMap(\.bytesPerSecond)
         bytesPerSecond = speeds.isEmpty ? nil : speeds.reduce(0, +)
         if let r = bytesPerSecond, r > 0, total > sent {
-            eta = (Double(total - sent) / r).rounded()
+            eta = (Double(total - sent) / r).rounded(.up)
         } else {
             eta = nil
         }
@@ -266,7 +266,7 @@ public final class TransferMeter: @unchecked Sendable {
             speed = Double(sent - first.bytes) / (now - first.t)
         }
         var eta: TimeInterval?
-        if let s = speed, s > 0, total > sent { eta = (Double(total - sent) / s).rounded() }
+        if let s = speed, s > 0, total > sent { eta = (Double(total - sent) / s).rounded(.up) }
         let phase: TransferProgress.Phase = total > 0 && sent >= total ? .finishing : .sending
         return TransferProgress(phase: phase, sent: sent, total: total, bytesPerSecond: speed, eta: phase == .sending ? eta : nil)
     }
