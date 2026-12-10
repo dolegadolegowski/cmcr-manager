@@ -141,9 +141,10 @@ public enum TransferText {
     /// hosts the command runs on. One host: „↑ imac03  45,2 MB z 120 MB (38%) · 11,3 MB/s · ok. 7 s”; several:
     /// „↑ 6 z 12 komputerów · 1,2 GB z 3,6 GB (33%) · 38,4 MB/s · ok. 1 min 05 s” (6 sending now). Host names are
     /// escaped, so a name from hosts.json cannot send escape sequences to the terminal. nil when nothing is running.
+    /// A host whose upload stopped (failed, interrupted) is neither running nor counted in the bytes (przegląd LAB-11).
     public static func statusLine(_ entries: [(host: String, progress: TransferProgress)], hostCount: Int,
                                   width: Int) -> String? {
-        let active = entries.filter { !$0.progress.isDone }
+        let active = entries.filter { $0.progress.isActive }
         guard let first = active.first else { return nil }
         var text: String
         if hostCount <= 1 && active.count == 1 {

@@ -883,7 +883,8 @@ public struct UploadTarget: Sendable, Equatable {
 /// Packs local files/folders into one tar archive (preserves app bundles, symlinks and permissions).
 public enum Payload {
     /// `handle` stops the packing (a large folder can take minutes) when the job is interrupted. `onProgress` gets
-    /// `.packing` with the archive's size so far, at once and then every half second while tar writes.
+    /// `.packing` with the archive's size so far, at once and then every half second while tar writes, `.stopped`
+    /// when the packing failed or was interrupted, and nothing more once this returns (przegląd LAB-11, LAB-19).
     public static func make(_ items: [URL], handle: ProcessHandle? = nil,
                             onProgress: TransferHandler? = nil) async -> Result<URL, Error> {
         struct PayloadError: LocalizedError {
@@ -912,9 +913,11 @@ public enum Payload {
         }
         let r = await ProcessRunner.run("/usr/bin/tar", args, handle: handle)
         poller?.cancel()
+        await poller?.value
         // Private on this Mac too (the archive waits in the temporary folder while the upload runs); on the iMac the
         // receiving script writes it 0600 into a 0700 folder (AUDIT PLI-02).
         if r.succeeded, chmod(out.path, 0o600) == 0 { return .success(out) }
+        onProgress?(.stopped(after: .packing(size(of: out))))
         try? FileManager.default.removeItem(at: out)
         if r.cancelled || handle?.isCancelled == true { return .failure(PayloadError(message: "Przerwano pakowanie plików.")) }
         return .failure(PayloadError(message: "Nie udało się spakować plików: \(r.stderrText)"))
