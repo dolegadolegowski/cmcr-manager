@@ -1,0 +1,162 @@
+# Lab updates, „archive”: „Zbierz prace” with cleaning – per folder instead of per file (sourced by Tests/e2e/run.sh).
+# Every deletion targets $WORK, so a broken safety guard cannot touch this Mac.
+
+section "Zbierz prace – czyszczenie dużego folderu (folder po folderze)"
+LA="$WORK/remote/lab-archive"
+S="$LA/prace"
+# 3000 files with long names in 60 folders, four levels deep (like a Unity project): the file list needs more than
+# one ssh session.
+for p in 1 2 3; do
+  for d in $(seq 1 20); do
+    dir="$S/Projekt $p/Assets/Katalog $d/Podkatalog"
+    mkdir -p "$dir"
+    ( cd "$dir" && seq 1 50 | sed 's/^/plik-o-dosc-dlugiej-nazwie-zasobu-numer-/; s/$/.asset/' | xargs touch )
+  done
+done
+echo "praca" > "$S/Projekt 1/notatka ą.txt"
+total="$(find "$S" -type f | wc -l | tr -d ' ')"
+[ "$total" = 3001 ] && pass "lab-archive: przygotowano $total plików" || fail "lab-archive: przygotowano $total plików"
+: > "$WORK/stat.count"
+t0=$(date +%s)
+out="$(ctlpw collect 1 --from "$S" --to "$LA/zebrane" --no-date --clean --yes)"; code=$?
+t1=$(date +%s)
+stats="$(wc -l < "$WORK/stat.count" | tr -d ' ')"
+rm -f "$WORK/stat.count"
+expect_code "lab-archive: collect --clean – kod 0" "$code" 0 "$out"
+copied="$(find "$LA/zebrane/imac01" -type f | wc -l | tr -d ' ')"
+[ "$copied" = 3001 ] && pass "lab-archive: kopia kompletna ($copied plików)" || fail "lab-archive: w kopii $copied plików" "$out"
+[ -d "$S" ] && [ -z "$(ls -A "$S")" ] && pass "lab-archive: folder ucznia opróżniony (sam folder został)" \
+  || fail "lab-archive: w folderze ucznia zostało" "$(find "$S" | head -20)"
+n="$(printf '%s\n' "$out" | grep -c 'Usunięto z ')"
+[ "$n" -ge 2 ] && pass "lab-archive: lista w $n częściach (sesjach ssh)" || fail "lab-archive: $n części" "$out"
+expect "lab-archive: czas czyszczenia w wyniku" "$out" "Czyszczenie trwało"
+expect "lab-archive: podsumowanie przesyłu" "$out" "Przesłano "
+expect_not "lab-archive: znaczniki postępu nie trafiają do wyniku" "$out" "CMCR-PROGRESS"
+expect_not "lab-archive: bez terminala bez linii postępu" "$out" "Czyszczenie u ucznia:"
+# Per file it was a stat for every file and two for every folder level of its path (over 30 000 here).
+[ "$stats" -lt 2500 ] && pass "lab-archive: $stats wywołań stat na 3001 plików" \
+  || fail "lab-archive: $stats wywołań stat na 3001 plików (sprawdzanie plik po pliku?)"
+[ $((t1 - t0)) -le 90 ] && pass "lab-archive: zebranie i czyszczenie w $((t1 - t0)) s" \
+  || fail "lab-archive: zebranie i czyszczenie trwało $((t1 - t0)) s"
+
+section "Zbierz prace – czyszczenie: zmienione pliki zostają, podmienione foldery są pomijane"
+S2="$LA/zmiany"
+mkdir -p "$S2/a/b/c" "$S2/inny"
+echo "praca" > "$S2/a/b/c/praca.txt"
+echo "zmienię" > "$S2/a/b/zmieniony.txt"
+echo "x" > "$S2/inny/x.txt"
+printf 'n' > "$S2/inny/nowa
+linia.txt"
+spec_c="$(stat -f '%m:%z' "$S2/a/b/c/praca.txt"):a/b/c/praca.txt"
+spec_z="$(stat -f '%m:%z' "$S2/a/b/zmieniony.txt"):a/b/zmieniony.txt"
+spec_x="$(stat -f '%m:%z' "$S2/inny/x.txt"):inny/x.txt"
+spec_n="$(stat -f '%m:%z' "$S2/inny/nowa
+linia.txt"):inny/nowa
+linia.txt"
+echo "zmieniona praca ucznia" > "$S2/a/b/zmieniony.txt"
+out="$(ctlpw _builder remove-collected 1 "$S2" "$spec_z" "$spec_x" "$spec_n" --root)"; code=$?
+expect_code "lab-archive: zmieniony plik – kod 0" "$code" 0 "$out"
+[ -f "$S2/a/b/zmieniony.txt" ] && pass "lab-archive: plik zmieniony po zebraniu został" || fail "lab-archive: usunięto zmieniony plik" "$out"
+expect "lab-archive: informacja o zachowanym pliku" "$out" "Zachowano (zmieniony po zebraniu): a/b/zmieniony.txt"
+[ ! -e "$S2/inny/x.txt" ] && [ ! -e "$S2/inny/nowa
+linia.txt" ] && pass "lab-archive: niezmienione pliki usunięte (także z nową linią w nazwie)" \
+  || fail "lab-archive: zostały niezmienione pliki" "$(ls -la "$S2/inny")"
+# A folder two levels down swapped for a link to another account's folder with the same names, size and time.
+V="$LA/ofiara"
+mkdir -p "$V/c"
+cp -p "$S2/a/b/c/praca.txt" "$V/c/praca.txt"
+mv "$S2/a/b" "$LA/odlozone-b"
+ln -s "$V" "$S2/a/b"
+out="$(ctlpw _builder remove-collected 1 "$S2" "$spec_c" --root)"; code=$?
+expect_code "lab-archive: podmieniony folder głębiej – kod 65" "$code" 65 "$out"
+expect "lab-archive: odmowa z nazwą dowiązania" "$out" "Odmowa" "$S2/a/b"
+[ -f "$V/c/praca.txt" ] && pass "lab-archive: plik za podmienionym folderem nietknięty" \
+  || fail "lab-archive: usunięto plik przez podmieniony folder" "$out"
+rm -f "$S2/a/b"
+
+section "Zbierz prace – kompresja przesyłania (gzip -1, domyślnie włączona)"
+S3="$LA/kompresja"
+mkdir -p "$S3/projekt/Assets"
+seq 1 40000 | sed 's/^/linia tekstu ucznia numer /' > "$S3/projekt/Assets/skrypt.cs"
+echo "ą" > "$S3/zażółć.txt"
+out="$(ctlpw collect 1 --from "$S3" --to "$LA/gz" --no-date)"; code=$?
+expect_code "lab-archive: collect (kompresja) – kod 0" "$code" 0 "$out"
+expect "lab-archive: przesłano skompresowane" "$out" "(skompresowane)"
+out2="$(ctlpw collect 1 --from "$S3" --to "$LA/bez-gz" --no-date --no-compress)"; code=$?
+expect_code "lab-archive: collect --no-compress – kod 0" "$code" 0 "$out2"
+expect_not "lab-archive: --no-compress bez kompresji" "$out2" "(skompresowane)"
+diff -r "$LA/gz/imac01" "$LA/bez-gz/imac01" >/dev/null 2>&1 && [ -f "$LA/gz/imac01/projekt/Assets/skrypt.cs" ] \
+  && pass "lab-archive: kopia z kompresją i bez niej identyczna" || fail "lab-archive: kopie się różnią" "$(diff -r "$LA/gz/imac01" "$LA/bez-gz/imac01" 2>&1)"
+gz="$(printf '%s\n' "$out" | sed -n 's/^.*Przesłano \([^ ]*\) \([^ ]*\) .*$/\1 \2/p' | head -1)"
+raw="$(printf '%s\n' "$out2" | sed -n 's/^.*Przesłano \([^ ]*\) \([^ ]*\) .*$/\1 \2/p' | head -1)"
+# About 1.3 MB of text: megabytes without compression, kilobytes with it.
+case "$gz|$raw" in *[kK]B\|*MB) pass "lab-archive: przez sieć poszło $gz zamiast $raw" ;;
+  *) fail "lab-archive: kompresja nie zmniejszyła przesyłu ($gz, bez kompresji $raw)" "$out" ;; esac
+xattr -p com.apple.quarantine "$LA/gz/imac01/zażółć.txt" >/dev/null 2>&1 \
+  && pass "lab-archive: pliki ze skompresowanego archiwum mają kwarantannę" || fail "lab-archive: brak kwarantanny po gzip"
+
+section "Zbierz prace – pomijanie folderów podręcznych Unity (domyślnie wyłączone)"
+S4="$LA/unity"
+mkdir -p "$S4/Gra [1]/Assets/Sceny" "$S4/Gra [1]/ProjectSettings" "$S4/Gra [1]/Library/PackageCache" "$S4/Gra [1]/Temp" \
+  "$S4/Gra [1]/obj" "$S4/Gra [1]/Logs" "$S4/Notatki/Library"
+echo "scena" > "$S4/Gra [1]/Assets/Sceny/Main.unity"
+echo "6000.0" > "$S4/Gra [1]/ProjectSettings/ProjectVersion.txt"
+echo "cache" > "$S4/Gra [1]/Library/PackageCache/pakiet.bin"
+echo "t" > "$S4/Gra [1]/Temp/t.tmp"; echo "o" > "$S4/Gra [1]/obj/o.dll"; echo "l" > "$S4/Gra [1]/Logs/l.log"
+echo "moje" > "$S4/Notatki/Library/notatka.txt"
+out="$(ctlpw collect 1 --from "$S4" --to "$LA/unity-domyslnie" --no-date)"
+[ -f "$LA/unity-domyslnie/imac01/Gra [1]/Library/PackageCache/pakiet.bin" ] \
+  && pass "lab-archive: domyślnie foldery Unity są zbierane" || fail "lab-archive: domyślnie pominięto Library" "$out"
+out="$(ctlpw collect 1 --from "$S4" --to "$LA/unity-bez" --no-date --skip-unity-cache --clean --yes)"; code=$?
+expect_code "lab-archive: --skip-unity-cache --clean – kod 0" "$code" 0 "$out"
+C4="$LA/unity-bez/imac01"
+[ -f "$C4/Gra [1]/Assets/Sceny/Main.unity" ] && [ -f "$C4/Gra [1]/ProjectSettings/ProjectVersion.txt" ] \
+  && [ -f "$C4/Notatki/Library/notatka.txt" ] && pass "lab-archive: projekt i inne foldery zebrane" \
+  || fail "lab-archive: brak części pracy" "$(find "$C4" 2>&1)"
+[ ! -e "$C4/Gra [1]/Library" ] && [ ! -e "$C4/Gra [1]/Temp" ] && [ ! -e "$C4/Gra [1]/obj" ] && [ ! -e "$C4/Gra [1]/Logs" ] \
+  && pass "lab-archive: Library, Temp, obj, Logs pominięte" || fail "lab-archive: zebrano foldery podręczne" "$(find "$C4" 2>&1)"
+expect "lab-archive: informacja o pominięciu" "$out" "Pominięto foldery podręczne Unity (Library, Temp, Logs, obj) w: Gra [1]"
+[ -f "$S4/Gra [1]/Library/PackageCache/pakiet.bin" ] && [ -f "$S4/Gra [1]/Temp/t.tmp" ] \
+  && pass "lab-archive: foldery podręczne zostały u ucznia (nie zebrane = nie usunięte)" || fail "lab-archive: usunięto niezebrane" "$out"
+[ ! -e "$S4/Gra [1]/Assets/Sceny/Main.unity" ] && [ ! -e "$S4/Notatki" ] \
+  && pass "lab-archive: zebrane pliki usunięte" || fail "lab-archive: zebrane pliki zostały" "$(find "$S4" 2>&1)"
+
+section "Zakończ zajęcia – pomijanie folderów Unity i czyszczenie folderu ucznia"
+LS="$WORK/remote/Public/cmcr"
+mkdir -p "$LS" "$LA/odlozone-cmcr"
+# Whatever other suites keep in the student's folder waits aside meanwhile.
+for f in "$LS"/* "$LS"/.[!.]*; do [ -e "$f" ] && mv "$f" "$LA/odlozone-cmcr/"; done
+mkdir -p "$LS/Projekt/Assets" "$LS/Projekt/ProjectSettings" "$LS/Projekt/Library"
+echo "kod" > "$LS/Projekt/Assets/Gracz.cs"; echo "v" > "$LS/Projekt/ProjectSettings/ProjectVersion.txt"
+echo "cache" > "$LS/Projekt/Library/ArtifactDB"
+la_backup="$(cat "$WORK/config/classroom.json" 2>/dev/null)"
+python3 - "$WORK/config/classroom.json" <<'PY'
+import json, sys, os
+p = sys.argv[1]
+cfg = json.load(open(p)) if os.path.exists(p) else {}
+cfg.setdefault("end", {})
+cfg["end"].update({"warn": False, "collect": True, "collectLabel": "lab-archive", "collectSkipUnityCaches": True,
+                   "quitApps": False, "cleanShared": True, "cleanDownloads": False, "logout": False, "power": "none"})
+json.dump(cfg, open(p, "w"), ensure_ascii=False)
+PY
+out="$(ctlpw lesson end 1 --no-wait --yes)"; code=$?
+expect_code "lab-archive: lesson end – kod 0" "$code" 0 "$out"
+copy="$(find "$WORK/local/zebrane" -type d -path '*lab-archive/imac01' 2>/dev/null | head -1)"
+[ -n "$copy" ] && [ -f "$copy/Projekt/Assets/Gracz.cs" ] && [ ! -e "$copy/Projekt/Library" ] \
+  && pass "lab-archive: lesson end – praca zebrana bez Library" || fail "lab-archive: lesson end – kopia" "$out"
+[ -f "$LS/Projekt/Library/ArtifactDB" ] && [ ! -e "$LS/Projekt/Assets/Gracz.cs" ] \
+  && pass "lab-archive: lesson end – zebrane usunięte, Library u ucznia" || fail "lab-archive: lesson end – folder ucznia" "$(find "$LS" 2>&1)"
+expect "lab-archive: lesson end – liczba zebranych plików" "$out" "zebrano 2 pliki"
+if [ -n "$la_backup" ]; then printf '%s' "$la_backup" > "$WORK/config/classroom.json"; else rm -f "$WORK/config/classroom.json"; fi
+rm -rf "$LS/Projekt"
+for f in "$LA/odlozone-cmcr"/* "$LA/odlozone-cmcr"/.[!.]*; do [ -e "$f" ] && mv "$f" "$LS/"; done
+
+section "Zbierz prace – postęp w terminalu (cmcrctl)"
+S5="$LA/postep"
+mkdir -p "$S5/a"
+( cd "$S5/a" && seq 1 300 | sed 's/^/plik-/' | xargs touch )
+# script(1) gives cmcrctl a terminal: the progress lines go to it (stderr), every 5 s and at each new phase.
+out="$(CMCR_PASSWORD="$PASSWORD" script -q /dev/null "$CTL" collect 1 --from "$S5" --to "$LA/postep-zebrane" --no-date --clean --yes 2>&1 | tr -d '\r')"
+expect "lab-archive: postęp czyszczenia w terminalu" "$out" "imac01: Czyszczenie u ucznia: 0 z 300 plików"
+expect_not "lab-archive: znaczniki postępu nie trafiają do terminala" "$out" "CMCR-PROGRESS"
+[ -z "$(ls -A "$S5")" ] && pass "lab-archive: folder opróżniony (z terminalem)" || fail "lab-archive: folder z terminalem" "$out"

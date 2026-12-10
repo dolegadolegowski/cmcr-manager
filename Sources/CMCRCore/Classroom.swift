@@ -303,6 +303,8 @@ public struct LessonEndConfig: Codable, Equatable, Sendable {
     public var warnText = "Za chwilę koniec zajęć – zapisz pracę w folderze cmcr."
     public var collect = true
     public var collectLabel = ""
+    /// „Pomijaj foldery podręczne Unity” (Library, Temp, Logs, obj of a Unity project): off unless chosen.
+    public var collectSkipUnityCaches = false
     public var quitApps = false
     public var quitAllApps = true
     public var apps = ""
@@ -321,6 +323,8 @@ public struct LessonEndConfig: Codable, Equatable, Sendable {
         warnText = try c.decodeIfPresent(String.self, forKey: .warnText) ?? d.warnText
         collect = try c.decodeIfPresent(Bool.self, forKey: .collect) ?? d.collect
         collectLabel = try c.decodeIfPresent(String.self, forKey: .collectLabel) ?? d.collectLabel
+        collectSkipUnityCaches = try c.decodeIfPresent(Bool.self, forKey: .collectSkipUnityCaches)
+            ?? d.collectSkipUnityCaches
         quitApps = try c.decodeIfPresent(Bool.self, forKey: .quitApps) ?? d.quitApps
         quitAllApps = try c.decodeIfPresent(Bool.self, forKey: .quitAllApps) ?? d.quitAllApps
         apps = try c.decodeIfPresent(String.self, forKey: .apps) ?? d.apps

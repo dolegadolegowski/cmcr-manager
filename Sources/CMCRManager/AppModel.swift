@@ -1006,10 +1006,15 @@ final class AppModel: ObservableObject {
     func pullFiles(source: String, localBase: String, asRoot: Bool, on targets: [Machine]) {
         let src = settings.resolve(source)
         let base = URL(fileURLWithPath: expandTilde(localBase), isDirectory: true)
+        let options = CollectOptions(compress: files.prefs.compressTransfers)
         runBatch("Pobieranie \(src) → \(localBase)", on: targets) { m, job in
-            await Operations.pull(source: src, from: m, into: base.appendingPathComponent(m.folderKey),
-                                  asRoot: asRoot, password: self.password(for: m), settings: self.sshSettings,
-                                  handle: job.handle, onOutput: OutputSink(job).callback)
+            let r = await Operations.pull(source: src, from: m, into: base.appendingPathComponent(m.folderKey),
+                                          asRoot: asRoot, options: options, password: self.password(for: m),
+                                          settings: self.sshSettings, handle: job.handle,
+                                          onOutput: OutputSink(job).callback,
+                                          onProgress: CollectProgressBoard.reporter(for: job.id))
+            CollectProgressBoard.clear(job.id)
+            return r
         }
     }
 

@@ -999,7 +999,8 @@ public enum Scripts {
 
     /// Streams a remote folder as tar to stdout (cmcr-pull transport). A folder reached through a link a user
     /// planted is refused: as root that would copy another account's files to the teacher (lesson "Zbierz prace").
-    public static func pullArchive(source: String, asRoot: Bool) -> RemoteScript {
+    /// With `options.compress` the stream is gzip -1 (the exit code stays tar's when tar fails).
+    public static func pullArchive(source: String, asRoot: Bool, options: CollectOptions = CollectOptions()) -> RemoteScript {
         RemoteScript(#"""
         SRC=\#(shQuote(source))
         cmcr_require_console "$SRC"
@@ -1013,7 +1014,39 @@ public enum Scripts {
         esac
         echo "remote: ls -l $SRC" >&2
         ls -l . >&2
-        COPYFILE_DISABLE=1 tar -cf - .
+        # Unity projects (Assets + ProjectSettings side by side): their rebuildable folders are left out. Patterns
+        # for tar --exclude, anchored at "./" and with the wildcard characters of the names escaped.
+        CMCR_EXCL=()
+        if [ \#(options.skipUnityCaches ? 1 : 0) = 1 ]; then
+          cmcr_glob_escape() {
+            local s="$1" o="" c i=0
+            while [ "$i" -lt ${#s} ]; do
+              c="${s:$i:1}"; i=$((i + 1))
+              case "$c" in '*'|'?'|'['|']'|'\') o="$o\\$c" ;; *) o="$o$c" ;; esac
+            done
+            printf '%s' "$o"
+          }
+          while IFS= read -r -d '' ps; do
+            p="${ps%/ProjectSettings}"
+            [ -d "$p/Assets" ] && [ ! -L "$p/Assets" ] || continue
+            skipped=""
+            for c in \#(CollectOptions.unityCacheFolders.joined(separator: " ")); do
+              if [ -e "$p/$c" ] || [ -L "$p/$c" ]; then
+                CMCR_EXCL[${#CMCR_EXCL[@]}]="--exclude"
+                CMCR_EXCL[${#CMCR_EXCL[@]}]="$(cmcr_glob_escape "$p/$c")"
+                skipped="$skipped${skipped:+, }$c"
+              fi
+            done
+            [ -z "$skipped" ] || echo "Pominięto foldery podręczne Unity ($skipped) w: ${p#./}" >&2
+          done < <(find . -type d -name ProjectSettings -print0 2>/dev/null)
+        fi
+        if [ \#(options.compress ? 1 : 0) = 1 ]; then
+          COPYFILE_DISABLE=1 tar -cf - ${CMCR_EXCL[@]+"${CMCR_EXCL[@]}"} . | gzip -1
+          CMCR_RCS=("${PIPESTATUS[@]}")
+          [ "${CMCR_RCS[0]}" = 0 ] || exit "${CMCR_RCS[0]}"
+          exit "${CMCR_RCS[1]}"
+        fi
+        COPYFILE_DISABLE=1 tar -cf - ${CMCR_EXCL[@]+"${CMCR_EXCL[@]}"} .
         """#, asRoot: asRoot)
     }
 

@@ -28,6 +28,84 @@ public struct CollectedFile: Equatable, Sendable {
     }
 }
 
+/// What a collection copied, read from the local copy in one walk: the files (with the size and time they were
+/// collected with) for the cleanup, the folders (deepest first) and the totals for the summary.
+public struct CollectManifest: Equatable, Sendable {
+    /// Grouped by folder (the files of one folder next to each other), so the cleanup visits each folder once.
+    public var files: [CollectedFile]
+    public var folders: [String]
+    /// Regular files without `.DS_Store` (what the teacher counts as work).
+    public var fileCount: Int
+    public var bytes: Int64
+
+    public init(files: [CollectedFile] = [], folders: [String] = [], fileCount: Int = 0, bytes: Int64 = 0) {
+        self.files = files
+        self.folders = folders
+        self.fileCount = fileCount
+        self.bytes = bytes
+    }
+}
+
+/// What `Operations.collectDetailed` did: the result, the local copy and what it holds (nil when nothing was
+/// collected).
+public struct CollectOutcome: Sendable {
+    public var result: CommandResult
+    public var folder: URL?
+    public var manifest: CollectManifest?
+
+    public init(result: CommandResult, folder: URL? = nil, manifest: CollectManifest? = nil) {
+        self.result = result
+        self.folder = folder
+        self.manifest = manifest
+    }
+}
+
+/// The lists `Scripts.removeCollected` hands to the iMac: the folders it enters (`dirs`, "" = the collected folder
+/// itself), each file as the index of its folder, its name, its time ("L" for a link) and size – a folder's files
+/// next to each other, so each folder is entered once – and the folders to remove as parent index and name (in
+/// the given order, deepest first).
+struct CleanupTables: Equatable {
+    var dirs: [String] = []
+    var fileDirs: [String] = [], fileNames: [String] = [], fileTimes: [String] = [], fileSizes: [String] = []
+    var folderDirs: [String] = [], folderNames: [String] = []
+
+    init(files: [CollectedFile], folders: [String]) {
+        var dirIndex: [String: Int] = [:]
+        func index(_ dir: String) -> String {
+            if let i = dirIndex[dir] { return String(i) }
+            dirIndex[dir] = dirs.count
+            dirs.append(dir)
+            return String(dirs.count - 1)
+        }
+        var order: [String] = []
+        var byDir: [String: [CollectedFile]] = [:]
+        for f in files {
+            let d = Self.split(f.path).dir
+            if byDir[d] == nil { order.append(d) }
+            byDir[d, default: []].append(f)
+        }
+        for d in order {
+            let i = index(d)
+            for f in byDir[d] ?? [] {
+                fileDirs.append(i)
+                fileNames.append(Self.split(f.path).base)
+                fileTimes.append(f.isLink ? "L" : String(f.modified))
+                fileSizes.append(String(f.size))
+            }
+        }
+        for folder in folders {
+            let (d, b) = Self.split(folder)
+            folderDirs.append(index(d))
+            folderNames.append(b)
+        }
+    }
+
+    static func split(_ path: String) -> (dir: String, base: String) {
+        guard let slash = path.lastIndex(of: "/") else { return ("", path) }
+        return (String(path[..<slash]), String(path[path.index(after: slash)...]))
+    }
+}
+
 /// Remote side of the file browser: listing, new folder, rename, delete and download.
 public extension Scripts {
 
@@ -78,7 +156,7 @@ public extension Scripts {
       exit 64
     }
     cmcr_guard_item() {
-      local p="$1" base parent real sub
+      local p="$1" base parent real
       base="${p##*/}"; parent="${p%/*}"
       [ "$parent" = "$p" ] && parent="."
       [ -n "$parent" ] || parent="/"
@@ -111,15 +189,21 @@ public extension Scripts {
       [ "$real" = "/" ] && real=""
       CMCR_REAL="$real/$base"
       CMCR_BASE="$base"
+      cmcr_item_verdict "$CMCR_REAL"
+    }
+    # cmcr_item_verdict REAL – whether the item at canonical path REAL may be deleted or renamed: only inside account
+    # folders, /tmp and external volumes, never Library, a dot-file directly in a home folder or a standard folder
+    # itself. Builtins only (no process), so removeCollected can check every file of a folder cheaply.
+    cmcr_item_verdict() {
+      local verdict="" sub
       # The disk ignores letter case (/Users/x/LIBRARY is ~/Library), and so must the checks.
-      local verdict=""
       shopt -s nocasematch
-      case "$CMCR_REAL" in
+      case "$1" in
         /Users/*/?*|/private/tmp/?*|/Volumes/*/?*) ;;
         *) verdict=outside ;;
       esac
-      case "$verdict$CMCR_REAL" in /Users/*)
-        sub="${CMCR_REAL#/*/*/}"
+      case "$verdict$1" in /Users/*)
+        sub="${1#/*/*/}"
         case "$sub" in
           Library|Library/*|.*) verdict=library ;;
           Desktop|Documents|Downloads|Movies|Music|Pictures|Public|Applications|Sites) verdict=standard ;;
@@ -127,9 +211,9 @@ public extension Scripts {
       esac
       shopt -u nocasematch
       case "$verdict" in
-        outside) cmcr_refuse "usuwać i zmieniać nazwy można tylko w folderach kont (/Users/…), w /tmp i na dyskach zewnętrznych – $CMCR_REAL"; return ;;
-        library) cmcr_refuse "folder chroniony (Library lub plik ukryty w katalogu domowym) – $CMCR_REAL"; return ;;
-        standard) cmcr_refuse "nie można usunąć ani przemianować standardowego folderu konta – $CMCR_REAL"; return ;;
+        outside) cmcr_refuse "usuwać i zmieniać nazwy można tylko w folderach kont (/Users/…), w /tmp i na dyskach zewnętrznych – $1"; return ;;
+        library) cmcr_refuse "folder chroniony (Library lub plik ukryty w katalogu domowym) – $1"; return ;;
+        standard) cmcr_refuse "nie można usunąć ani przemianować standardowego folderu konta – $1"; return ;;
       esac
       return 0
     }
@@ -141,6 +225,14 @@ public extension Scripts {
 
     private static func shArray(_ values: [String]) -> String {
         "(" + values.map(shQuote).joined(separator: " ") + ")"
+    }
+
+    /// `shArray` for numbers (and the "L" of a link): they need no quotes, which keeps large file lists short.
+    /// Anything else is quoted after all.
+    static func plainArray(_ values: [String]) -> String {
+        "(" + values.map { v in
+            !v.isEmpty && v.utf8.allSatisfy { (0x30...0x39).contains($0) || $0 == 0x4C } ? v : shQuote(v)
+        }.joined(separator: " ") + ")"
     }
 
     /// Lists one remote folder as a NUL-separated record stream (see `Parsers.remoteListing`).
@@ -327,10 +419,18 @@ public extension Scripts {
     /// size and modification time as the copy), then removes the listed folders if they became empty. Work saved
     /// or changed after the collection stays on the Mac. Paths are relative to `source`. Nothing is deleted
     /// through a link a user planted, or outside `source`.
-    static func removeCollected(in source: String, files: [CollectedFile], folders: [String],
-                                asRoot: Bool) -> RemoteScript {
-        let rel = files.map(\.path), mt = files.map { $0.isLink ? "L" : String($0.modified) },
-            sz = files.map { String($0.size) }
+    ///
+    /// The work is done one folder at a time, not one file at a time: each folder is entered once from the pinned
+    /// `source` (by device:inode, then `cmcr_walk`, then `/bin/pwd -P` must lie inside it), its files are checked
+    /// with builtins and one `stat` per batch of at most 200, and the unchanged ones go in one `rm`. Every name is
+    /// used as `./name` inside the folder the shell is in, so a folder swapped for a link meanwhile cannot redirect
+    /// anything. A name with a newline (which the batched `stat` output cannot carry) is checked on its own.
+    /// With `progress` (files already done in earlier parts, all files), `CMCR-PROGRESS <done> <total>` lines
+    /// on stdout report the progress (`ProgressLineFilter` takes them out of the log).
+    static func removeCollected(in source: String, files: [CollectedFile], folders: [String], asRoot: Bool,
+                                progress: (done: Int, total: Int)? = nil) -> RemoteScript {
+        let t = CleanupTables(files: files, folders: folders)
+        let p0 = progress?.done ?? 0, pt = progress?.total ?? 0
         return browseScript(#"""
         cmcr_resolve \#(shQuote(source)) || exit $?
         SRC="$CMCR_PATH"
@@ -343,35 +443,128 @@ public extension Scripts {
           2) echo "CMCR:REFUSED" >&2; exit 65 ;;
           *) echo "CMCR:DENIED" >&2; echo "Brak dostępu do folderu: $SRC" >&2; exit 63 ;;
         esac
-        # From here on the paths are relative to the pinned folder (cmcr_guard_item re-enters it by device:inode).
+        # From here on the paths are relative to the pinned folder, which is re-entered by device:inode each time.
         CMCR_JAIL="$CMCR_PINNED"; CMCR_JAIL_ID="$CMCR_PINNED_ID"
-        F=\#(shArray(rel))
-        M=\#(shArray(mt))
-        Z=\#(shArray(sz))
-        D=\#(shArray(folders))
-        DEL=0; KEPT=0; RC=0; i=0
-        while [ "$i" -lt "${#F[@]}" ]; do
-          rel="${F[$i]}"; mt="${M[$i]}"; sz="${Z[$i]}"; i=$((i + 1))
-          case "/$rel/" in */../*|*/./*|*//*) echo "Pominięto niepoprawną ścieżkę: $rel" >&2; continue ;; esac
-          cmcr_guard_item "$rel" || { RC=$?; continue; }
-          f="./$CMCR_BASE"
-          if [ "$mt" = L ]; then
-            [ -L "$f" ] || continue
-          else
-            { [ -f "$f" ] && [ ! -L "$f" ]; } || continue
-            set -- $(stat -f '%m %z' "$f" 2>/dev/null)
-            if [ "${1:-}" != "$mt" ] || [ "${2:-}" != "$sz" ]; then
-              echo "Zachowano (zmieniony po zebraniu): $rel"; KEPT=$((KEPT + 1)); continue
+        # cmcr_enter_collected REL – into folder REL of the collected folder ("" = the folder itself), as
+        # cmcr_guard_item enters an item's parent: never through a user's link or a swapped folder, never outside.
+        cmcr_enter_collected() {
+          local real
+          if ! cd -P -- "$CMCR_JAIL" 2>/dev/null || [ "$(stat -f %d:%i .)" != "$CMCR_JAIL_ID" ]; then
+            cd /; cmcr_refuse "folder $CMCR_JAIL został podmieniony w trakcie usuwania (dowiązanie symboliczne)"; return
+          fi
+          if [ -n "$1" ]; then
+            case "/$1/" in */../*|*/./*|*//*) cd /; cmcr_refuse "niepoprawna ścieżka: $1"; return ;; esac
+            cmcr_walk "$1"
+            case $? in
+              0) ;;
+              2) echo "CMCR:REFUSED" >&2; cmcr_walk_refusal "$1"; return 65 ;;
+              *) echo "CMCR:NOT_FOUND" >&2; echo "Folder nie istnieje: $1" >&2; return 61 ;;
+            esac
+          fi
+          real="$(/bin/pwd -P)"
+          case "$real/" in
+            "$CMCR_JAIL"/*) ;;
+            *) cd /; cmcr_refuse "$1 prowadzi poza folder $CMCR_JAIL (podmienione dowiązanie?)"; return ;;
+          esac
+          [ "$real" = "/" ] && real=""
+          CMCR_DIR_REAL="$real"
+        }
+        D=\#(shArray(t.dirs))
+        FD=\#(plainArray(t.fileDirs))
+        FN=\#(shArray(t.fileNames))
+        M=\#(plainArray(t.fileTimes))
+        Z=\#(plainArray(t.fileSizes))
+        RD=\#(plainArray(t.folderDirs))
+        RN=\#(shArray(t.folderNames))
+        P0=\#(p0); PT=\#(pt)
+        NL=$'\n'
+        DEL=0; KEPT=0; RC=0; DONE=0; NEXT=500
+        C=(); CM=(); CZ=(); RMS=()
+        # Checks the batched candidates (C, expected times CM and sizes CZ) with one stat, then deletes the unchanged
+        # ones and the collected links (RMS) with one rm. stat prints one line per file that still exists, in order;
+        # a file that is no longer a regular file (first letter of the mode not "-") is left alone.
+        cmcr_flush() {
+          local out line st t z name j=0
+          if [ ${#C[@]} -gt 0 ]; then
+            out="$(stat -f '%Sp %m %z %N' -- "${C[@]}" 2>/dev/null)"
+            while [ -n "$out" ]; do
+              line="${out%%"$NL"*}"
+              if [ "$line" = "$out" ]; then out=""; else out="${out#*"$NL"}"; fi
+              st="${line%% *}"; line="${line#* }"; t="${line%% *}"; line="${line#* }"; z="${line%% *}"; name="${line#* }"
+              while [ "$j" -lt ${#C[@]} ] && [ "${C[$j]}" != "$name" ]; do j=$((j + 1)); done
+              [ "$j" -lt ${#C[@]} ] || break
+              case "$st" in
+                -*) if [ "$t" = "${CM[$j]}" ] && [ "$z" = "${CZ[$j]}" ]; then RMS[${#RMS[@]}]="$name"
+                    else echo "Zachowano (zmieniony po zebraniu): ${REL:+$REL/}${name#./}"; KEPT=$((KEPT + 1)); fi ;;
+              esac
+              j=$((j + 1))
+            done
+          fi
+          if [ ${#RMS[@]} -gt 0 ]; then
+            if rm -f -- "${RMS[@]}" 2>/dev/null; then
+              DEL=$((DEL + ${#RMS[@]}))
+            else
+              for name in "${RMS[@]}"; do
+                if [ -e "$name" ] || [ -L "$name" ]; then echo "✘ Nie udało się usunąć $CMCR_DIR_REAL/${name#./}" >&2; RC=1
+                else DEL=$((DEL + 1)); fi
+              done
             fi
           fi
-          if rm -f "$f"; then DEL=$((DEL + 1)); else echo "✘ Nie udało się usunąć $CMCR_REAL" >&2; RC=1; fi
+          C=(); CM=(); CZ=(); RMS=()
+        }
+        i=0; N=${#FD[@]}; d=0
+        while [ "$i" -lt "$N" ]; do
+          d="${FD[$i]}"; REL="${D[$d]}"; first=$i
+          while [ "$i" -lt "$N" ] && [ "${FD[$i]}" = "$d" ]; do i=$((i + 1)); done
+          cmcr_enter_collected "$REL" || { RC=$?; DONE=$((DONE + i - first)); continue; }
+          k=$first
+          while [ "$k" -lt "$i" ]; do
+            b="${FN[$k]}"; t="${M[$k]}"; z="${Z[$k]}"; k=$((k + 1)); DONE=$((DONE + 1))
+            case "$b" in ""|.|..|*/*) echo "Pominięto niepoprawną ścieżkę: ${REL:+$REL/}$b" >&2; continue ;; esac
+            cmcr_item_verdict "$CMCR_DIR_REAL/$b" || { RC=$?; continue; }
+            f="./$b"
+            if [ "$t" = L ]; then
+              [ -L "$f" ] && RMS[${#RMS[@]}]="$f"
+            elif [ -f "$f" ] && [ ! -L "$f" ]; then
+              case "$b" in
+                *"$NL"*)
+                  # A newline would split the batched stat output: this file is checked on its own.
+                  set -- $(stat -f '%Sp %m %z' -- "$f" 2>/dev/null)
+                  case "${1:-}" in
+                    -*) if [ "${2:-}" = "$t" ] && [ "${3:-}" = "$z" ]; then RMS[${#RMS[@]}]="$f"
+                        else echo "Zachowano (zmieniony po zebraniu): ${REL:+$REL/}$b"; KEPT=$((KEPT + 1)); fi ;;
+                  esac ;;
+                *) C[${#C[@]}]="$f"; CM[${#CM[@]}]="$t"; CZ[${#CZ[@]}]="$z" ;;
+              esac
+            fi
+            [ ${#C[@]} -lt 200 ] || cmcr_flush
+            if [ "$DONE" -ge "$NEXT" ]; then
+              cmcr_flush
+              [ "$PT" -eq 0 ] || echo "CMCR-PROGRESS $((P0 + DONE)) $PT"
+              NEXT=$((DONE + 500))
+            fi
+          done
+          cmcr_flush
         done
-        for rel in "${D[@]}"; do
-          case "/$rel/" in */../*|*/./*|*//*) continue ;; esac
-          cmcr_guard_item "$rel" 2>/dev/null || continue
-          [ -d "./$CMCR_BASE" ] && [ ! -L "./$CMCR_BASE" ] && rmdir "./$CMCR_BASE" 2>/dev/null
+        # Emptied folders, deepest first, from inside their parent (a folder that still holds anything stays).
+        j=0
+        while [ "$j" -lt ${#RN[@]} ]; do
+          pd="${RD[$j]}"; first=$j
+          while [ "$j" -lt ${#RN[@]} ] && [ "${RD[$j]}" = "$pd" ]; do j=$((j + 1)); done
+          cmcr_enter_collected "${D[$pd]}" 2>/dev/null || continue
+          RMS=()
+          k=$first
+          while [ "$k" -lt "$j" ]; do
+            b="${RN[$k]}"; k=$((k + 1))
+            case "$b" in ""|.|..|*/*) continue ;; esac
+            cmcr_item_verdict "$CMCR_DIR_REAL/$b" 2>/dev/null || continue
+            [ -d "./$b" ] && [ ! -L "./$b" ] && RMS[${#RMS[@]}]="./$b"
+          done
+          [ ${#RMS[@]} -eq 0 ] || rmdir -- "${RMS[@]}" 2>/dev/null
+          RMS=()
         done
         cd /
+        [ "$PT" -eq 0 ] || echo "CMCR-PROGRESS $((P0 + DONE)) $PT"
         echo "✔ Usunięto z $SRC plików: $DEL"
         [ "$KEPT" -eq 0 ] || echo "Pozostawiono plików zmienionych w międzyczasie: $KEPT"
         exit $RC

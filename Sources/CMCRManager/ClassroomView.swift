@@ -288,6 +288,19 @@ private struct StartLessonSection: View {
 
 // MARK: - End of lesson
 
+/// „Kompresuj przesyłanie” at the end of the lesson: the same setting as in Pliki › Zbierz prace (files.json).
+private struct CompressTransfersToggle: View {
+    @ObservedObject var files: FilesState
+
+    var body: some View {
+        Toggle(isOn: $files.prefs.compressTransfers) {
+            Text("Kompresuj przesyłanie (szybciej przez Wi‑Fi)")
+            Text("To samo ustawienie co w Pliki › Zbierz prace.")
+        }
+        .help("iMac pakuje folder z kompresją gzip – zebrane pliki są takie same, ale przez sieć idzie ich kilka razy mniej. Wyłącz w sieci przewodowej 1 Gb/s ze starszymi iMakami, jeśli zbieranie jest wolniejsze.")
+    }
+}
+
 private struct EndLessonSection: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject private var classroom = ClassroomModel.shared
@@ -339,6 +352,14 @@ private struct EndLessonSection: View {
             }
             if c.wrappedValue.collect {
                 TextField("Klasa lub temat", text: c.collectLabel, prompt: Text("opcjonalnie, np. 3A Unity"))
+                    .padding(.leading, 28)
+                Toggle(isOn: c.collectSkipUnityCaches) {
+                    Text("Pomijaj foldery podręczne Unity")
+                    Text("Library, Temp, Logs i obj w projektach Unity – Unity odtworzy je sam. Zostają na komputerze ucznia.")
+                }
+                .help("W folderze, który ma Assets i ProjectSettings, nie są zbierane foldery Library, Temp, Logs i obj – zwykle to większość plików projektu. Nie są też usuwane przy czyszczeniu folderu ucznia.")
+                .padding(.leading, 28)
+                CompressTransfersToggle(files: model.files)
                     .padding(.leading, 28)
                 LabeledContent("Zapisz w") {
                     HStack {
@@ -535,7 +556,16 @@ private struct LessonProgressSection: View {
                         ForEach(Array(run.plan.steps.enumerated()), id: \.offset) { i, step in
                             StepStateIcon(state: run.state(m.id, i))
                                 .frame(width: 22)
-                                .help("\(step.title): \(run.state(m.id, i).detail)")
+                                .help("\(step.title): \(run.progressText(m.id, i) ?? run.state(m.id, i).detail)")
+                        }
+                        // Collecting and cleaning say how far they are (bytes and speed, files checked).
+                        if let text = run.plan.steps.indices.lazy.compactMap({ run.progressText(m.id, $0) }).first {
+                            Text(text)
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .help(text)
                         }
                     }
                 }

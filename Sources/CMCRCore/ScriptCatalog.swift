@@ -76,6 +76,8 @@ public enum ScriptCatalog {
             Sample(name: "pushFinalize(empty)", script: Scripts.pushFinalize(remoteTar: "/tmp/x.tar", destination: "~/Public",
                                                                              owner: "", mode: "", asRoot: false)),
             Sample(name: "pullArchive", script: Scripts.pullArchive(source: "/Users/{console}/\(a)", asRoot: false)),
+            Sample(name: "pullArchive(unity,plain)", script: Scripts.pullArchive(
+                source: "/Users/{console}/\(a)", asRoot: true, options: CollectOptions(compress: false, skipUnityCaches: true))),
             Sample(name: "cleanFolder", script: Scripts.cleanFolder("/Users/student/\(a)/")),
             Sample(name: "listFolder", script: Scripts.listFolder("/Users/{console}/\(a)", asRoot: false)),
             Sample(name: "prepareSharedFolder", script: Scripts.prepareSharedFolder("/Users/student/\(a)", owner: a)),

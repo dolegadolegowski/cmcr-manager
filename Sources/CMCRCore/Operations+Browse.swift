@@ -61,31 +61,51 @@ public extension Operations {
     /// then deleted there (see `Scripts.removeCollected`), so work saved in the meantime survives.
     /// Returns the local folder with the collected work.
     static func collect(source: String, from host: Machine, into folder: URL, name: String, asRoot: Bool,
-                        cleanAfter: Bool, password: String?, settings: SSHSettings, handle: ProcessHandle? = nil,
-                        onOutput: Output? = nil) async -> (result: CommandResult, folder: URL?) {
+                        cleanAfter: Bool, options: CollectOptions = CollectOptions(), password: String?,
+                        settings: SSHSettings, handle: ProcessHandle? = nil, onOutput: Output? = nil,
+                        onProgress: CollectProgressHandler? = nil) async -> (result: CommandResult, folder: URL?) {
+        let c = await collectDetailed(source: source, from: host, into: folder, name: name, asRoot: asRoot,
+                                      cleanAfter: cleanAfter, options: options, password: password, settings: settings,
+                                      handle: handle, onOutput: onOutput, onProgress: onProgress)
+        return (c.result, c.folder)
+    }
+
+    /// `collect` that also returns what was collected, read from the copy once: the summary, the lesson table and
+    /// the cleanup all use it (they used to walk the copy three times). `onProgress` hears how much has arrived
+    /// (once a second, with the speed), the unpacking and the cleanup.
+    static func collectDetailed(source: String, from host: Machine, into folder: URL, name: String, asRoot: Bool,
+                                cleanAfter: Bool, options: CollectOptions = CollectOptions(), password: String?,
+                                settings: SSHSettings, handle: ProcessHandle? = nil, onOutput: Output? = nil,
+                                onProgress: CollectProgressHandler? = nil) async -> CollectOutcome {
         let fm = FileManager.default
         let tmp = fm.temporaryDirectory.appendingPathComponent("cmcr-collect-\(UUID().uuidString).tar")
         defer { try? fm.removeItem(at: tmp) }
-        let r = await SSH.run(Scripts.pullArchive(source: source, asRoot: asRoot), on: host, password: password,
-                              settings: settings, stdoutFile: tmp, handle: handle, onOutput: onOutput)
-        guard r.succeeded else { return (r, nil) }
+        let started = Date()
+        let r = await downloadWatched(tmp, compressed: options.compress, onProgress: onProgress) {
+            await SSH.run(Scripts.pullArchive(source: source, asRoot: asRoot, options: options), on: host,
+                          password: password, settings: settings, stdoutFile: tmp, handle: handle, onOutput: onOutput)
+        }
+        guard r.succeeded else { return CollectOutcome(result: r) }
+        let received = Payload.size(of: tmp)
+        let transfer = Date().timeIntervalSince(started)
+        onProgress?(CollectProgress(phase: .unpacking, bytes: received, compressed: options.compress))
 
         let staging = folder.appendingPathComponent(".cmcr-\(UUID().uuidString.prefix(8))", isDirectory: true)
         do {
             try fm.createDirectory(at: staging, withIntermediateDirectories: true)
         } catch {
-            return (.failure("Nie można utworzyć \(folder.path): \(error.localizedDescription)"), nil)
+            return CollectOutcome(result: .failure("Nie można utworzyć \(folder.path): \(error.localizedDescription)"))
         }
         if let x = await unpackUntrusted(tmp, into: staging) {
             try? fm.removeItem(at: staging)
-            return (x, nil)
+            return CollectOutcome(result: x)
         }
         let items = ((try? fm.contentsOfDirectory(atPath: staging.path)) ?? []).sorted()
         if items.isEmpty {
             try? fm.removeItem(at: staging)
             rmdir(folder.path)  // only when no other Mac has written into it
             onOutput?(.stdout, Data("Folder \(source) jest pusty – nic do zebrania.\n".utf8))
-            return (CommandResult(exitCode: 0), nil)
+            return CollectOutcome(result: CommandResult(exitCode: 0))
         }
         let dest = uniqueURL(folder.appendingPathComponent(collectFolderName(name), isDirectory: true))
         do {
@@ -94,42 +114,139 @@ public extension Operations {
             try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dest.path)
         } catch {
             try? fm.removeItem(at: staging)
-            return (.failure("Nie można zapisać w \(dest.path): \(error.localizedDescription)"), nil)
+            return CollectOutcome(result: .failure("Nie można zapisać w \(dest.path): \(error.localizedDescription)"))
         }
-        let (files, bytes) = contentSummary(dest)
-        onOutput?(.stdout, Data("✔ Zebrano \(files) \(plural(files, "plik", "pliki", "plików")) (\(bytes.formatted(.byteCount(style: .file)))) → \(dest.path)\n".utf8))
+        let manifest = collectManifest(dest)
+        let files = manifest.fileCount
+        onOutput?(.stdout, Data("✔ Zebrano \(files) \(plural(files, "plik", "pliki", "plików")) (\(manifest.bytes.formatted(.byteCount(style: .file)))) → \(dest.path)\n".utf8))
+        onOutput?(.stdout, Data((transferSummary(received: received, seconds: transfer, compressed: options.compress) + "\n").utf8))
 
-        guard cleanAfter else { return (CommandResult(exitCode: 0), dest) }
-        return (await removeCollected(from: source, collectedIn: dest, on: host, password: password, settings: settings,
-                                      handle: handle, onOutput: onOutput), dest)
+        guard cleanAfter else { return CollectOutcome(result: CommandResult(exitCode: 0), folder: dest, manifest: manifest) }
+        let c = await removeCollected(from: source, manifest: manifest, on: host, password: password,
+                                      settings: settings, handle: handle, onOutput: onOutput, onProgress: onProgress)
+        return CollectOutcome(result: c, folder: dest, manifest: manifest)
+    }
+
+    /// „Przesłano 3,4 MB (skompresowane) w 12 s (290 KB/s)” – what travelled over the network for one collection.
+    static func transferSummary(received: Int64, seconds: TimeInterval, compressed: Bool) -> String {
+        let size = received.formatted(.byteCount(style: .file))
+        var s = "Przesłano \(size)\(compressed ? " (skompresowane)" : "") w \(Int(seconds.rounded())) s"
+        if seconds >= 1 {
+            s += " (\(Int64(Double(received) / seconds).formatted(.byteCount(style: .file)))/s)"
+        }
+        return s
+    }
+
+    /// Runs `body` (an ssh session writing the archive into `file`) while reporting, once a second, how much of
+    /// it has arrived and how fast (average over the last seconds). Without `onProgress` it only runs `body`.
+    static func downloadWatched(_ file: URL, compressed: Bool, onProgress: CollectProgressHandler?,
+                                interval: TimeInterval = 1,
+                                _ body: () async -> CommandResult) async -> CommandResult {
+        guard let onProgress else { return await body() }
+        onProgress(CollectProgress(phase: .packing, compressed: compressed))
+        let watcher = Task.detached(priority: .utility) {
+            var meter = TransferRateMeter()
+            let start = ProcessInfo.processInfo.systemUptime
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+                if Task.isCancelled { break }
+                let size = Payload.size(of: file)
+                meter.add(size, at: ProcessInfo.processInfo.systemUptime - start)
+                guard size > 0 else { continue }
+                onProgress(CollectProgress(phase: .downloading, bytes: size, bytesPerSecond: meter.bytesPerSecond,
+                                           compressed: compressed))
+            }
+        }
+        let r = await body()
+        watcher.cancel()
+        await watcher.value  // no report after the caller moved on (unpacking, a cleared progress line)
+        return r
     }
 
     /// Deletes on the Mac the files that were collected into `dest` and have not changed there since
     /// (`Scripts.removeCollected`): work saved after the folder was packed stays with the student.
     static func removeCollected(from source: String, collectedIn dest: URL, on host: Machine, password: String?,
-                                settings: SSHSettings, handle: ProcessHandle? = nil,
-                                onOutput: Output? = nil) async -> CommandResult {
+                                settings: SSHSettings, handle: ProcessHandle? = nil, onOutput: Output? = nil,
+                                onProgress: CollectProgressHandler? = nil) async -> CommandResult {
+        await removeCollected(from: source, manifest: collectManifest(dest), on: host, password: password,
+                              settings: settings, handle: handle, onOutput: onOutput, onProgress: onProgress)
+    }
+
+    /// `removeCollected` with the list of the copy already read (`collectManifest`). The script's progress lines
+    /// go to `onProgress`, not into the log.
+    static func removeCollected(from source: String, manifest: CollectManifest, on host: Machine, password: String?,
+                                settings: SSHSettings, handle: ProcessHandle? = nil, onOutput: Output? = nil,
+                                onProgress: CollectProgressHandler? = nil) async -> CommandResult {
         onOutput?(.stdout, Data("→ Czyszczenie: usuwanie zebranych plików z \(source)…\n".utf8))
-        let (collected, folders) = collectedContents(dest)
-        // The script travels on the ssh command line, so very large collections are cleaned in parts.
-        let chunks = stride(from: 0, to: max(collected.count, 1), by: 800).map {
-            Array(collected[$0..<min($0 + 800, collected.count)])
-        }
-        for (index, chunk) in chunks.enumerated() {
-            let last = index == chunks.count - 1
-            let c = await SSH.run(Scripts.removeCollected(in: source, files: chunk, folders: last ? folders : [],
-                                                          asRoot: true),
-                                  on: host, password: password, settings: settings, handle: handle, onOutput: onOutput)
+        let started = Date()
+        let total = manifest.files.count
+        onProgress?(CollectProgress(phase: .cleaning, done: 0, total: total))
+        var done = 0
+        // The script travels on the ssh command line, so large collections are cleaned in a few parts.
+        for part in cleanupParts(manifest) {
+            let filter = ProgressLineFilter(next: onOutput) { d, t in
+                onProgress?(CollectProgress(phase: .cleaning, done: d, total: t))
+            }
+            var c = await SSH.run(Scripts.removeCollected(in: source, files: part.files, folders: part.folders,
+                                                          asRoot: true, progress: (done, total)),
+                                  on: host, password: password, settings: settings, handle: handle,
+                                  onOutput: filter.output)
+            filter.flush()
+            c.stdout = ProgressLineFilter.strip(c.stdout)
             if !c.succeeded { return c }
+            done += part.files.count
         }
+        onOutput?(.stdout, Data("Czyszczenie trwało \(CollectProgress.duration(Date().timeIntervalSince(started))).\n".utf8))
         return CommandResult(exitCode: 0)
+    }
+
+    /// The cleanup of one collection split into scripts whose lists stay well below what one ssh command line
+    /// carries (`budget` bytes of names and numbers each): files in their folder order, then the folders to remove
+    /// (deepest first), so a later part never removes a folder whose files an earlier part still has to check.
+    static func cleanupParts(_ m: CollectManifest, budget: Int = 140_000) -> [(files: [CollectedFile], folders: [String])] {
+        var parts: [(files: [CollectedFile], folders: [String])] = []
+        var files: [CollectedFile] = [], folders: [String] = []
+        var used = 0
+        var dirs = Set<String>()
+        func reserve(_ path: String, entry: Int) {
+            let dir = CleanupTables.split(path).dir
+            var cost = entry + (dirs.contains(dir) ? 0 : shQuote(dir).utf8.count + 1)
+            if used + cost > budget && !(files.isEmpty && folders.isEmpty) {
+                parts.append((files, folders))
+                files = []; folders = []; used = 0; dirs = []
+                cost = entry + shQuote(dir).utf8.count + 1
+            }
+            used += cost
+            dirs.insert(dir)
+        }
+        for f in m.files {
+            // Quoted name, time, size and folder index with their separators.
+            reserve(f.path, entry: shQuote(CleanupTables.split(f.path).base).utf8.count + 26)
+            files.append(f)
+        }
+        for d in m.folders {
+            reserve(d, entry: shQuote(CleanupTables.split(d).base).utf8.count + 8)
+            folders.append(d)
+        }
+        if !files.isEmpty || !folders.isEmpty || parts.isEmpty { parts.append((files, folders)) }
+        return parts
     }
 
     /// Files (with the size and time they were collected with) and folders below `root`, folders deepest first.
     static func collectedContents(_ root: URL) -> (files: [CollectedFile], folders: [String]) {
-        var files: [CollectedFile] = []
+        let m = collectManifest(root)
+        return (m.files, m.folders)
+    }
+
+    /// Everything the cleanup and the summary need from a collected copy, in one walk: the files grouped by folder
+    /// (the walk lists a folder's files around its subfolders), the folders deepest first, the count and size.
+    static func collectManifest(_ root: URL) -> CollectManifest {
+        var groups: [String: [CollectedFile]] = [:]
+        var order: [String] = []
         var folders: [String] = []
-        guard let e = FileManager.default.enumerator(atPath: root.path) else { return ([], []) }
+        var count = 0
+        var bytes: Int64 = 0
+        guard let e = FileManager.default.enumerator(atPath: root.path) else { return CollectManifest() }
         while let rel = e.nextObject() as? String {
             guard let attrs = e.fileAttributes, let type = attrs[.type] as? FileAttributeType else { continue }
             switch type {
@@ -137,9 +254,16 @@ public extension Operations {
                 folders.append(rel)
             case .typeRegular, .typeSymbolicLink:
                 let date = attrs[.modificationDate] as? Date ?? .distantPast
-                files.append(CollectedFile(path: rel, modified: Int(date.timeIntervalSince1970.rounded(.down)),
-                                           size: (attrs[.size] as? NSNumber)?.int64Value ?? 0,
-                                           isLink: type == .typeSymbolicLink))
+                let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+                let file = CollectedFile(path: rel, modified: Int(date.timeIntervalSince1970.rounded(.down)),
+                                         size: size, isLink: type == .typeSymbolicLink)
+                let dir = CleanupTables.split(rel).dir
+                if groups[dir] == nil { order.append(dir) }
+                groups[dir, default: []].append(file)
+                if type == .typeRegular {
+                    bytes += size
+                    if (rel as NSString).lastPathComponent != ".DS_Store" { count += 1 }
+                }
             default:
                 continue
             }
@@ -148,7 +272,7 @@ public extension Operations {
             let da = a.split(separator: "/").count, db = b.split(separator: "/").count
             return da != db ? da > db : a < b
         }
-        return (files, folders)
+        return CollectManifest(files: order.flatMap { groups[$0] ?? [] }, folders: folders, fileCount: count, bytes: bytes)
     }
 
     /// `<base>/<yyyy-MM-dd HH.mm>` – the folder one "Zbierz prace" run writes into (one subfolder per Mac).
@@ -226,21 +350,6 @@ public extension Operations {
         }
     }
 
-    /// Number of files and their total size below `url`.
-    static func contentSummary(_ url: URL) -> (files: Int, bytes: Int64) {
-        var files = 0
-        var bytes: Int64 = 0
-        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey]
-        if let e = FileManager.default.enumerator(at: url, includingPropertiesForKeys: keys) {
-            for case let item as URL in e {
-                guard let v = try? item.resourceValues(forKeys: Set(keys)), v.isRegularFile == true else { continue }
-                files += 1
-                bytes += Int64(v.fileSize ?? 0)
-            }
-        }
-        return (files, bytes)
-    }
-
     /// Polish plural: 1 plik, 2 pliki, 5 plików, 22 pliki, 12 plików.
     static func plural(_ n: Int, _ one: String, _ few: String, _ many: String) -> String {
         if n == 1 { return one }
@@ -278,6 +387,10 @@ public struct FilesPreferences: Codable, Equatable, Sendable {
     public var collectTimestamped = true
     public var downloadFolder = "~/Downloads"
     public var recentRemoteFolders: [String] = []
+    /// „Kompresuj przesyłanie”: collected folders travel gzip -1 (Pliki, end of the lesson, cmcrctl collect/pull).
+    public var compressTransfers = true
+    /// „Pomijaj foldery podręczne Unity” in Pliki › Zbierz prace (off unless chosen).
+    public var collectSkipUnityCaches = false
 
     public init() {}
 
@@ -288,6 +401,8 @@ public struct FilesPreferences: Codable, Equatable, Sendable {
         collectTimestamped = try c.decodeIfPresent(Bool.self, forKey: .collectTimestamped) ?? d.collectTimestamped
         downloadFolder = try c.decodeIfPresent(String.self, forKey: .downloadFolder) ?? d.downloadFolder
         recentRemoteFolders = try c.decodeIfPresent([String].self, forKey: .recentRemoteFolders) ?? d.recentRemoteFolders
+        compressTransfers = try c.decodeIfPresent(Bool.self, forKey: .compressTransfers) ?? d.compressTransfers
+        collectSkipUnityCaches = try c.decodeIfPresent(Bool.self, forKey: .collectSkipUnityCaches) ?? d.collectSkipUnityCaches
     }
 
     static var url: URL { ConfigStore.directory.appendingPathComponent("files.json") }

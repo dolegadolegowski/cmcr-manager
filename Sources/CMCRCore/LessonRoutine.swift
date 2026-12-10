@@ -78,6 +78,9 @@ public struct LessonPlan: Sendable {
     public var settings: AppSettings
     /// Base folder of this collection run, e.g. `~/Public/cmcr/zebrane/2026-10-05_14-30 3A`.
     public var collectFolder: URL?
+    /// How the students' folders travel: compression (set from the Files preferences by the caller) and the
+    /// lesson's „Pomijaj foldery podręczne Unity”.
+    public var collectOptions = CollectOptions()
 
     public static func start(_ c: LessonStartConfig, settings: AppSettings) -> LessonPlan {
         var steps: [LessonStepKind] = []
@@ -104,7 +107,8 @@ public struct LessonPlan: Sendable {
         case .none: break
         }
         let folder = c.collect ? collectFolder(base: settings.localFolder, label: c.collectLabel, date: date) : nil
-        return LessonPlan(kind: .end, steps: steps, start: LessonStartConfig(), end: c, settings: settings, collectFolder: folder)
+        return LessonPlan(kind: .end, steps: steps, start: LessonStartConfig(), end: c, settings: settings, collectFolder: folder,
+                          collectOptions: CollectOptions(skipUnityCaches: c.collectSkipUnityCaches))
     }
 
     /// `<local>/zebrane/<yyyy-MM-dd_HH-mm>[ <label>]` – a new folder per lesson, so earlier work is never
@@ -134,6 +138,8 @@ public struct LessonPlan: Sendable {
 /// Executes a lesson routine on one Mac, step by step.
 public enum LessonRunner {
     public typealias StepUpdate = @Sendable (Int, StepState) -> Void
+    /// Progress of a long step (collecting, cleaning): the step's index and its progress, nil once it is over.
+    public typealias ProgressUpdate = @Sendable (Int, CollectProgress?) -> Void
 
     public struct Host: Sendable {
         public var machine: Machine
@@ -158,7 +164,8 @@ public enum LessonRunner {
     public static func run(_ plan: LessonPlan, on host: Host, ssh: SSHSettings, materials: URL?,
                            materialsProblem: String? = nil,
                            range: Range<Int>? = nil, limiter: ConcurrencyLimiter? = nil, handle: ProcessHandle? = nil,
-                           onOutput: Operations.Output? = nil, onStep: StepUpdate? = nil) async -> CommandResult {
+                           onOutput: Operations.Output? = nil, onProgress: ProgressUpdate? = nil,
+                           onStep: StepUpdate? = nil) async -> CommandResult {
         let indices = range ?? 0..<plan.steps.count
         let context = StepContext()
         var failures: [String] = []
@@ -198,9 +205,11 @@ public enum LessonRunner {
             }
             onStep?(i, .running)
             say("▸ [\(i + 1)/\(plan.steps.count)] \(step.title)")
+            let progress: CollectProgressHandler? = onProgress.map { report in { @Sendable (p: CollectProgress) in report(i, p) } }
             let state = await perform(step, plan: plan, host: host, ssh: ssh, materials: materials,
                                       materialsProblem: materialsProblem, context: context,
-                                      handle: handle, onOutput: onOutput)
+                                      handle: handle, onOutput: onOutput, onProgress: progress)
+            if step == .collect || step == .cleanShared { onProgress?(i, nil) }
             onStep?(i, state)
             switch state {
             case .failed(let why):
@@ -227,11 +236,14 @@ public enum LessonRunner {
     final class StepContext: @unchecked Sendable {
         /// The local copy made by "Zbierz prace" (nil: nothing was collected).
         var collected: URL?
+        /// What that copy holds, read once when it was made (the cleanup needs no second walk of the copy).
+        var manifest: CollectManifest?
     }
 
     static func perform(_ step: LessonStepKind, plan: LessonPlan, host: Host, ssh: SSHSettings, materials: URL?,
                         materialsProblem: String? = nil, context: StepContext = StepContext(),
-                        handle: ProcessHandle?, onOutput: Operations.Output?) async -> StepState {
+                        handle: ProcessHandle?, onOutput: Operations.Output?,
+                        onProgress: CollectProgressHandler? = nil) async -> StepState {
         let m = host.machine
         let pw = host.password
         func remote(_ script: RemoteScript, timeout: TimeInterval? = nil) async -> CommandResult {
@@ -280,13 +292,16 @@ public enum LessonRunner {
             guard let base = plan.collectFolder else { return .skipped("brak folderu docelowego") }
             // As „Zbierz prace” in Pliki: a new folder per Mac (never merged into an earlier copy), and the list of
             // collected files for the cleanup below.
-            let (r, folder) = await Operations.collect(source: plan.settings.studentFolder, from: m, into: base,
-                                                       name: m.name, asRoot: true, cleanAfter: false, password: pw,
-                                                       settings: ssh, handle: handle, onOutput: onOutput)
-            guard r.succeeded else { return .failed(SSH.diagnose(r).1) }
-            context.collected = folder
-            guard let folder else { return .done("folder ucznia był pusty") }
-            let count = fileCount(folder)
+            let c = await Operations.collectDetailed(source: plan.settings.studentFolder, from: m, into: base,
+                                                     name: m.name, asRoot: true, cleanAfter: false,
+                                                     options: plan.collectOptions, password: pw,
+                                                     settings: ssh, handle: handle, onOutput: onOutput,
+                                                     onProgress: onProgress)
+            guard c.result.succeeded else { return .failed(SSH.diagnose(c.result).1) }
+            context.collected = c.folder
+            context.manifest = c.manifest
+            guard c.folder != nil else { return .done("folder ucznia był pusty") }
+            let count = c.manifest?.fileCount ?? 0
             return .done("zebrano \(count) \(Plural.files(count))")
 
         case .quitApps:
@@ -310,8 +325,9 @@ public enum LessonRunner {
             // "Save", the student still at the Mac) is not deleted without a copy.
             let path = plan.settings.studentFolder
             guard let folder = context.collected else { return .done("nic do usunięcia – folder ucznia był pusty") }
-            let r = await Operations.removeCollected(from: path, collectedIn: folder, on: m, password: pw, settings: ssh,
-                                                     handle: handle, onOutput: onOutput)
+            let manifest = context.manifest ?? Operations.collectManifest(folder)
+            let r = await Operations.removeCollected(from: path, manifest: manifest, on: m, password: pw, settings: ssh,
+                                                     handle: handle, onOutput: onOutput, onProgress: onProgress)
             return r.succeeded ? .done("usunięto zebrane pliki z \(path)") : .failed(SSH.diagnose(r).1)
 
         case .cleanDownloads:
@@ -363,15 +379,6 @@ public enum LessonRunner {
             }
         }
         return .failed("nie obudził się w ciągu \(max(1, minutes)) min (wyłączony? Wake-on-LAN działa tylko z uśpienia)")
-    }
-
-    static func fileCount(_ dir: URL) -> Int {
-        guard let e = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.isRegularFileKey]) else { return 0 }
-        var n = 0
-        for case let url as URL in e where (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
-            if url.lastPathComponent != ".DS_Store" { n += 1 }
-        }
-        return n
     }
 }
 

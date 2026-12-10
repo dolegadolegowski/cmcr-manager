@@ -405,7 +405,10 @@ enum ClassroomCLI {
 
     static func lesson(start: Bool, config: ClassroomConfig, hosts: [Machine], wait: Bool, yes: Bool,
                        settings: AppSettings, ssh: SSHSettings) async -> Int32 {
-        let plan = start ? LessonPlan.start(config.start, settings: settings) : LessonPlan.end(config.end, settings: settings)
+        var routine = start ? LessonPlan.start(config.start, settings: settings) : LessonPlan.end(config.end, settings: settings)
+        // „Kompresuj przesyłanie” of the app (Pliki › Zbierz prace) applies to the lesson's collection too.
+        routine.collectOptions.compress = FilesPreferences.load().compressTransfers
+        let plan = routine
         guard !plan.steps.isEmpty else {
             moduleUsageError("lesson", "Scenariusz nie ma żadnych kroków (ustaw je w aplikacji: Zajęcia).")
         }
@@ -458,7 +461,8 @@ enum ClassroomCLI {
                 // A registered job: Ctrl-C stops the step running on the iMac and skips the rest (AUDIT REV-36).
                 let r = await Interruption.shared.job(on: io.host) { handle in
                     await LessonRunner.run(plan, on: targets[io.index], ssh: ssh, materials: materials, range: range,
-                                           limiter: limiter, handle: handle, onOutput: io.stream)
+                                           limiter: limiter, handle: handle, onOutput: io.stream,
+                                           onProgress: CollectTerminalProgress.lessonReporter(io.host.name))
                 }
                 if r.cancelled { return io.report(r) }
                 guard r.succeeded else {

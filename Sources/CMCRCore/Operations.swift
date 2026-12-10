@@ -67,12 +67,15 @@ public enum Operations {
 
     /// cmcr-pull: fetch the contents of a remote folder into `localDirectory`.
     public static func pull(source: String, from host: Machine, into localDirectory: URL, asRoot: Bool,
-                            password: String?, settings: SSHSettings,
-                            handle: ProcessHandle? = nil, onOutput: Output? = nil) async -> CommandResult {
+                            options: CollectOptions = CollectOptions(), password: String?, settings: SSHSettings,
+                            handle: ProcessHandle? = nil, onOutput: Output? = nil,
+                            onProgress: CollectProgressHandler? = nil) async -> CommandResult {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cmcr-pull-\(UUID().uuidString).tar")
         defer { try? FileManager.default.removeItem(at: tmp) }
-        let r = await SSH.run(Scripts.pullArchive(source: source, asRoot: asRoot), on: host, password: password,
-                              settings: settings, stdoutFile: tmp, handle: handle, onOutput: onOutput)
+        let r = await downloadWatched(tmp, compressed: options.compress, onProgress: onProgress) {
+            await SSH.run(Scripts.pullArchive(source: source, asRoot: asRoot, options: options), on: host,
+                          password: password, settings: settings, stdoutFile: tmp, handle: handle, onOutput: onOutput)
+        }
         guard r.succeeded else { return r }
         if let x = await unpackUntrusted(tmp, into: localDirectory) { return x }
         let ls = await ProcessRunner.run("/bin/ls", ["-l", localDirectory.path])

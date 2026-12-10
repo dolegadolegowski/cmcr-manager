@@ -27,7 +27,8 @@ Pliki
   push KOMP [--root]                       cmcr-push: ~/Public/cmcr/{all,<host>}/* → folder ucznia; bez --root
                                            właścicielem plików jest konto administratora, z --root – uczeń
                                            (jak „Wyślij” w aplikacji)
-  pull KOMP [--root]                       cmcr-pull: folder ucznia → ~/Public/cmcr/<host>
+  pull KOMP [--root] [--no-compress]       cmcr-pull: folder ucznia → ~/Public/cmcr/<host> (gzip, jeśli
+                                           włączono „Kompresuj przesyłanie”)
   ls ŚCIEŻKA KOMP [--root]                 zawartość folderu ({student} = konto ucznia, {console} = zalogowany
                                            użytkownik)
   clean ŚCIEŻKA KOMP                       usuń zawartość folderu (/Users/<konto>/…, /tmp, /Volumes)
@@ -474,20 +475,21 @@ struct CLI: Sendable {
     }
 
     func pull() async -> Int32 {
-        args.expect("pull", options: Self.parallel.union(["--root"]), positional: 2)
+        args.expect("pull", options: Self.parallel.union(["--root", "--no-compress"]), positional: 2)
         guard args[1] != nil else { usageError("Podaj all lub numer komputera.") }
         let list = targets(args[1])
         let ssh = sshSettings()
         let s = settings, asRoot = root
+        let options = CollectOptions(compress: FilesPreferences.load().compressTransfers && !args.has("--no-compress"))
         logAction(list)
         let codes = await runHosts(list, jobs: args.jobs ?? 1, prefixLines: prefixLines) { io in
             let h = io.host
             io.out("Pulling from \(h.destination) ...")
             let dest = URL(fileURLWithPath: expandTilde(s.localFolder)).appendingPathComponent(h.folderKey)
             let r = await Interruption.shared.job(on: h) { handle in
-                await Operations.pull(source: s.studentFolder, from: h, into: dest, asRoot: asRoot,
+                await Operations.pull(source: s.studentFolder, from: h, into: dest, asRoot: asRoot, options: options,
                                       password: Keychain.password(for: h), settings: ssh, handle: handle,
-                                      onOutput: io.stream)
+                                      onOutput: io.stream, onProgress: CollectTerminalProgress.reporter(h.name))
             }
             return io.report(r)
         }
