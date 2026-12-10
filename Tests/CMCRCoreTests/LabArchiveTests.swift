@@ -234,3 +234,70 @@ private func lineCount(_ url: URL) -> Int {
     #expect(!back.compressTransfers)
     #expect(LessonPlan.end(LessonEndConfig(), settings: AppSettings()).collectOptions.compress)
 }
+
+// MARK: - Unity caches
+
+@Test func pullArchiveSkipsUnityCachesOnlyInsideUnityProjects() async throws {
+    let root = try labDir()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let src = root.appendingPathComponent("cmcr")
+    // A project whose name has wildcard characters, a folder that only looks like one, and a Library of its own.
+    for project in ["Gra [1] *test*", "Druga gra"] {
+        try write("a", src.appendingPathComponent("\(project)/Assets/Scena.unity"))
+        try write("p", src.appendingPathComponent("\(project)/ProjectSettings/ProjectVersion.txt"))
+        for cache in CollectOptions.unityCacheFolders {
+            try write("x", src.appendingPathComponent("\(project)/\(cache)/cache.bin"))
+        }
+        try write("l", src.appendingPathComponent("\(project)/Assets/Library/moj-skrypt.cs"))
+    }
+    try write("1", src.appendingPathComponent("Gra [1] *test*2/Library/zostaje.txt"))
+    try write("2", src.appendingPathComponent("Notatki/Library/zostaje.txt"))
+    try write("3", src.appendingPathComponent("Notatki/Assets/zostaje.txt"))
+    let packed = root.appendingPathComponent("packed.bin")
+    let r = await runLocally(Scripts.pullArchive(source: src.path, asRoot: false,
+                                                 options: CollectOptions(compress: true, skipUnityCaches: true)),
+                             in: root, stdoutFile: packed)
+    #expect(r.succeeded, "\(r.stderrText)")
+    let list = await ProcessRunner.run("/usr/bin/tar", ["-tf", packed.path])
+    let names = Set(list.stdoutText.split(separator: "\n").map(String.init))
+    for project in ["Gra [1] *test*", "Druga gra"] {
+        for cache in CollectOptions.unityCacheFolders {
+            #expect(!names.contains { $0.hasPrefix("./\(project)/\(cache)/") }, "\(project)/\(cache) was collected")
+        }
+        #expect(names.contains("./\(project)/Assets/Scena.unity"))
+        #expect(names.contains("./\(project)/Assets/Library/moj-skrypt.cs"), "a Library inside Assets is work")
+        #expect(names.contains("./\(project)/ProjectSettings/ProjectVersion.txt"))
+    }
+    #expect(names.contains("./Gra [1] *test*2/Library/zostaje.txt"), "only exactly that project's folders")
+    #expect(names.contains("./Notatki/Library/zostaje.txt"), "no ProjectSettings: not a Unity project")
+    #expect(r.stderrText.contains("Pominięto foldery podręczne Unity (Library, Temp, Logs, obj) w: Druga gra"))
+
+    // The collected folder itself is a Unity project; and without the option nothing is skipped.
+    let solo = root.appendingPathComponent("projekt")
+    try write("a", solo.appendingPathComponent("Assets/a.cs"))
+    try write("p", solo.appendingPathComponent("ProjectSettings/p.asset"))
+    try write("x", solo.appendingPathComponent("Library/x.bin"))
+    _ = await runLocally(Scripts.pullArchive(source: solo.path, asRoot: false,
+                                             options: CollectOptions(compress: false, skipUnityCaches: true)),
+                         in: root, stdoutFile: packed)
+    let soloList = await ProcessRunner.run("/usr/bin/tar", ["-tf", packed.path])
+    #expect(!soloList.stdoutText.contains("./Library/") && soloList.stdoutText.contains("./Assets/a.cs"))
+    _ = await runLocally(Scripts.pullArchive(source: solo.path, asRoot: false, options: CollectOptions(compress: false)),
+                         in: root, stdoutFile: packed)
+    let all = await ProcessRunner.run("/usr/bin/tar", ["-tf", packed.path])
+    #expect(all.stdoutText.contains("./Library/x.bin"))
+}
+
+@Test func skippingUnityCachesIsOffUnlessChosen() throws {
+    #expect(!CollectOptions().skipUnityCaches)
+    #expect(!LessonEndConfig().collectSkipUnityCaches)
+    #expect(!FilesPreferences().collectSkipUnityCaches)
+    let old = try JSONDecoder().decode(LessonEndConfig.self, from: Data(#"{"collect":true}"#.utf8))
+    #expect(!old.collectSkipUnityCaches)
+    var c = LessonEndConfig()
+    #expect(!LessonPlan.end(c, settings: AppSettings()).collectOptions.skipUnityCaches)
+    c.collectSkipUnityCaches = true
+    let back = try JSONDecoder().decode(LessonEndConfig.self, from: JSONEncoder().encode(c))
+    #expect(back.collectSkipUnityCaches)
+    #expect(LessonPlan.end(back, settings: AppSettings()).collectOptions.skipUnityCaches)
+}

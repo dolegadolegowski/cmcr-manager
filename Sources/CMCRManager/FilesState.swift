@@ -145,7 +145,7 @@ final class FilesState: ObservableObject {
         let folder = Operations.collectionFolder(base: collectBase, timestamped: prefs.collectTimestamped)
         let asRoot = collectAsRoot
         let clean = collectClean
-        let options = CollectOptions(compress: prefs.compressTransfers)
+        let options = CollectOptions(compress: prefs.compressTransfers, skipUnityCaches: prefs.collectSkipUnityCaches)
         lastCollection = folder
         prefs.remember(collectSource)
         let title = clean ? "Zbierz prace i wyczyść: \(source)" : "Zbierz prace: \(source)"

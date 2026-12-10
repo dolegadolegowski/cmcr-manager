@@ -243,6 +243,11 @@ private struct FilesPage: View {
                 Text("Usuwa tylko zebrane pliki, których nikt potem nie zmienił.")
             }
             .help("Usuwane są tylko pliki skopiowane na ten Mac i niezmienione od tej chwili – praca zapisana w międzyczasie zostaje.")
+            Toggle(isOn: $state.prefs.collectSkipUnityCaches) {
+                Text("Pomijaj foldery podręczne Unity")
+                Text("Library, Temp, Logs i obj w projektach Unity – Unity odtworzy je sam. Zostają na komputerze ucznia.")
+            }
+            .help("W folderze, który ma Assets i ProjectSettings, nie są zbierane foldery Library, Temp, Logs i obj – zwykle to większość plików projektu. Nie są też usuwane przy czyszczeniu.")
             Toggle(isOn: $state.prefs.compressTransfers) {
                 Text("Kompresuj przesyłanie (szybciej przez Wi‑Fi)")
                 Text("Wyłącz w sieci przewodowej 1 Gb/s ze starszymi iMakami, jeśli zbieranie jest wolniejsze.")

@@ -349,6 +349,8 @@ public struct FilesPreferences: Codable, Equatable, Sendable {
     public var recentRemoteFolders: [String] = []
     /// „Kompresuj przesyłanie”: collected folders travel gzip -1 (Pliki, end of the lesson, cmcrctl collect/pull).
     public var compressTransfers = true
+    /// „Pomijaj foldery podręczne Unity” in Pliki › Zbierz prace (off unless chosen).
+    public var collectSkipUnityCaches = false
 
     public init() {}
 
@@ -360,6 +362,7 @@ public struct FilesPreferences: Codable, Equatable, Sendable {
         downloadFolder = try c.decodeIfPresent(String.self, forKey: .downloadFolder) ?? d.downloadFolder
         recentRemoteFolders = try c.decodeIfPresent([String].self, forKey: .recentRemoteFolders) ?? d.recentRemoteFolders
         compressTransfers = try c.decodeIfPresent(Bool.self, forKey: .compressTransfers) ?? d.compressTransfers
+        collectSkipUnityCaches = try c.decodeIfPresent(Bool.self, forKey: .collectSkipUnityCaches) ?? d.collectSkipUnityCaches
     }
 
     static var url: URL { ConfigStore.directory.appendingPathComponent("files.json") }

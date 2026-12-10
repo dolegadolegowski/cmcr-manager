@@ -78,7 +78,8 @@ public struct LessonPlan: Sendable {
     public var settings: AppSettings
     /// Base folder of this collection run, e.g. `~/Public/cmcr/zebrane/2026-10-05_14-30 3A`.
     public var collectFolder: URL?
-    /// How the students' folders travel (compression; set from the Files preferences by the caller).
+    /// How the students' folders travel: compression (set from the Files preferences by the caller) and the
+    /// lesson's „Pomijaj foldery podręczne Unity”.
     public var collectOptions = CollectOptions()
 
     public static func start(_ c: LessonStartConfig, settings: AppSettings) -> LessonPlan {
@@ -106,7 +107,8 @@ public struct LessonPlan: Sendable {
         case .none: break
         }
         let folder = c.collect ? collectFolder(base: settings.localFolder, label: c.collectLabel, date: date) : nil
-        return LessonPlan(kind: .end, steps: steps, start: LessonStartConfig(), end: c, settings: settings, collectFolder: folder)
+        return LessonPlan(kind: .end, steps: steps, start: LessonStartConfig(), end: c, settings: settings, collectFolder: folder,
+                          collectOptions: CollectOptions(skipUnityCaches: c.collectSkipUnityCaches))
     }
 
     /// `<local>/zebrane/<yyyy-MM-dd_HH-mm>[ <label>]` – a new folder per lesson, so earlier work is never
