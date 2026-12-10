@@ -191,6 +191,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var snippets: [Snippet] = []
     /// Share one SSH connection per Mac between operations (OpenSSH ControlMaster).
     public var reuseConnections = true
+    /// Measure every iMac's connection speed by itself: a small sample after it comes online, then every 30 min.
+    public var autoSpeedTest = true
 
     public init() {}
 
@@ -212,6 +214,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         observeAllowedUsers = try c.decodeIfPresent(String.self, forKey: .observeAllowedUsers) ?? d.observeAllowedUsers
         snippets = try c.decodeIfPresent([Snippet].self, forKey: .snippets) ?? d.snippets
         reuseConnections = (try? c.decodeIfPresent(Bool.self, forKey: .reuseConnections)) ?? d.reuseConnections
+        autoSpeedTest = (try? c.decodeIfPresent(Bool.self, forKey: .autoSpeedTest)) ?? d.autoSpeedTest
     }
 
     public var extraSSHOptionList: [String] {
@@ -268,6 +271,8 @@ public struct HostStatus: Sendable {
     public var message = ""
     public var info: [String: String] = [:]
     public var updatedAt: Date?
+    /// Last speed test of the connection with this Mac (SpeedTest.swift); kept across status refreshes.
+    public var speed: SpeedSample?
 
     public init() {}
 

@@ -289,4 +289,54 @@ struct LabSpeedTests {
         #expect(lease != nil)
         lease?.release()
     }
+    // MARK: - Saved state, settings, report
+
+    @Test func snapshotsKeepTheSampleAndOldFilesStillLoad() throws {
+        var st = HostStatus()
+        st.reachability = .online
+        st.info = ["os": "15.1"]
+        st.speed = SpeedSample(downMbps: 300, upMbps: 250, rttMs: 1.5, bytes: 4 << 20,
+                               measuredAt: Date(timeIntervalSince1970: 1_700_000_000), manual: false)
+        let data = try JSONEncoder().encode(HostSnapshot(st, lastSeen: nil))
+        let back = try JSONDecoder().decode(HostSnapshot.self, from: data)
+        #expect(back.speed == st.speed)
+        #expect(back.restored.speed == st.speed)
+        // status-cache.json of 1.3.2: no "speed".
+        let old = #"{"reachability":"online","message":"","info":{"os":"14.6"}}"#
+        let snap = try JSONDecoder().decode(HostSnapshot.self, from: Data(old.utf8))
+        #expect(snap.speed == nil)
+        #expect(snap.restored.osVersion == "14.6")
+    }
+
+    @Test func autoSpeedTestIsOnByDefaultAndSaved() throws {
+        let old = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"studentUser":"uczen"}"#.utf8))
+        #expect(old.autoSpeedTest)
+        var s = AppSettings()
+        s.autoSpeedTest = false
+        let back = try JSONDecoder().decode(AppSettings.self, from: try JSONEncoder().encode(s))
+        #expect(!back.autoSpeedTest)
+    }
+
+    @Test func reportHasTheSpeedColumns() {
+        let m = Machine(name: "imac04", address: "imac04.local", user: "imac04")
+        var st = HostStatus()
+        let rows0 = InventoryReport.rows(machines: [m], status: { _ in st }, lastSeen: { _ in nil })
+        for title in ["Połączenie", "Prędkość z iMaca (Mb/s)", "Prędkość do iMaca (Mb/s)", "Opóźnienie (ms)", "Pomiar prędkości"] {
+            #expect(rows0[0].contains(title), "\(title)")
+        }
+        let i = rows0[0].firstIndex(of: "Prędkość z iMaca (Mb/s)")!
+        #expect(rows0[1][i] == "")
+        st.speed = SpeedSample(downMbps: 412.3, upMbps: 8.25, rttMs: 2.04, bytes: 1, measuredAt: Date(), manual: true,
+                               link: "Ethernet, 1000 Mb/s")
+        let rows = InventoryReport.rows(machines: [m], status: { _ in st }, lastSeen: { _ in nil })
+        func value(_ title: String) -> String { rows[1][rows[0].firstIndex(of: title)!] }
+        #expect(value("Prędkość z iMaca (Mb/s)") == "412")
+        #expect(value("Prędkość do iMaca (Mb/s)") == "8,2" || value("Prędkość do iMaca (Mb/s)") == "8,3")
+        #expect(value("Opóźnienie (ms)") == "2,0")
+        #expect(value("Połączenie") == "Ethernet, 1000 Mb/s")
+        #expect(!value("Pomiar prędkości").isEmpty)
+        // „Uwagi” stays the last column.
+        #expect(rows[0].last == "Uwagi")
+    }
+
 }
