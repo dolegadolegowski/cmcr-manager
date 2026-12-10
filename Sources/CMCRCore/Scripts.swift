@@ -1038,7 +1038,9 @@ public enum Scripts {
         echo "remote: ls -l $SRC" >&2
         ls -l . >&2
         # Unity projects (Assets + ProjectSettings side by side): their rebuildable folders are left out. Patterns
-        # for tar --exclude, anchored at "./" and with the wildcard characters of the names escaped.
+        # for tar --exclude with the wildcard characters of the names escaped and a leading "^": without it bsdtar
+        # matches a pattern at the start of any path component, so "./Library" of a project in the collected folder
+        # itself would also leave out Assets/Library or Kopie/Library (review LAB-09).
         CMCR_EXCL=()
         if [ \#(options.skipUnityCaches ? 1 : 0) = 1 ]; then
           cmcr_glob_escape() {
@@ -1056,7 +1058,7 @@ public enum Scripts {
             for c in \#(CollectOptions.unityCacheFolders.joined(separator: " ")); do
               if [ -e "$p/$c" ] || [ -L "$p/$c" ]; then
                 CMCR_EXCL[${#CMCR_EXCL[@]}]="--exclude"
-                CMCR_EXCL[${#CMCR_EXCL[@]}]="$(cmcr_glob_escape "$p/$c")"
+                CMCR_EXCL[${#CMCR_EXCL[@]}]="^$(cmcr_glob_escape "$p/$c")"
                 skipped="$skipped${skipped:+, }$c"
               fi
             done

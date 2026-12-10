@@ -28,8 +28,10 @@ Pliki
                                            właścicielem plików jest konto administratora, z --root – uczeń
                                            (jak „Wyślij” w aplikacji); w terminalu wiersz postępu (bajty,
                                            MB/s, pozostały czas), --no-progress go wyłącza
-  pull KOMP [--root] [--no-compress]       cmcr-pull: folder ucznia → ~/Public/cmcr/<host> (gzip, jeśli
-                                           włączono „Kompresuj przesyłanie”)
+  pull KOMP [--root] [--no-compress] [--no-progress]
+                                           cmcr-pull: folder ucznia → ~/Public/cmcr/<host> (gzip, jeśli
+                                           włączono „Kompresuj przesyłanie”); w terminalu co 5 s postęp
+                                           pobierania, --no-progress go wyłącza
   ls ŚCIEŻKA KOMP [--root]                 zawartość folderu ({student} = konto ucznia, {console} = zalogowany
                                            użytkownik)
   clean ŚCIEŻKA KOMP                       usuń zawartość folderu (/Users/<konto>/…, /tmp, /Volumes)
@@ -476,7 +478,7 @@ struct CLI: Sendable {
     }
 
     func pull() async -> Int32 {
-        args.expect("pull", options: Self.parallel.union(["--root", "--no-compress"]), positional: 2)
+        args.expect("pull", options: Self.parallel.union(["--root", "--no-compress", "--no-progress"]), positional: 2)
         guard args[1] != nil else { usageError("Podaj all lub numer komputera.") }
         let list = targets(args[1])
         let ssh = sshSettings()
