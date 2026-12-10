@@ -69,17 +69,18 @@ enum CaskUpdateCLI {
         let parallel = a.jobs ?? CaskUpdateParallel.limit(maxParallel: settings.maxParallel)
         let ssh = sshSettings
         // Closing the app is a decision about named Macs (owner's rule): a quick check finds where it is open now, the
-        // question names those Macs and their students, and only they get the „quit” policy – a Mac where somebody opens
-        // the app later is skipped, not closed.
-        var quitOn: Set<UUID> = []
+        // question names those Macs and their students, and only they get the „quit” policy, for those accounts only – a
+        // Mac where somebody else has the app open by the time it is closed (after the download) is skipped, not closed
+        // (przegląd LAB-22).
+        var quitOn: [UUID: [String]] = [:]
         if a.has("--quit-running") {
             let open = await openNow(app, on: targets, ssh: ssh)
             if open.isEmpty {
                 Console.out("\(app.title) nie jest teraz otwarte na żadnym z tych komputerów – nic nie trzeba zamykać.")
             } else {
                 CLI.confirm("Zamknąć \(app.title) u uczniów? " + CaskUpdateText.quitConfirmation(
-                    app, hosts: open.map { ($0.host.name, $0.users) }), yes: a.yes)
-                quitOn = Set(open.map(\.host.id))
+                    app, hosts: open.map { ($0.host.name, $0.users.map { TerminalText.escape($0) }) }), yes: a.yes)
+                quitOn = Dictionary(open.map { ($0.host.id, $0.users) }, uniquingKeysWith: { a, _ in a })
             }
         }
         if a.has("--adopt") {
@@ -92,7 +93,8 @@ enum CaskUpdateCLI {
         let results = ResultBox(count: targets.count)
         let codes = await runHosts(targets, jobs: parallel, prefixLines: a.prefix) { io in
             io.out("\(io.host.name):")
-            let script = Scripts.caskUpgrade(app, running: quitting.contains(io.host.id) ? .quit : .skip, adoptManual: adopt)
+            let script = Scripts.caskUpgrade(app, running: quitting[io.host.id].map { .quit(users: $0) } ?? .skip,
+                                             adoptManual: adopt)
             let r = await Interruption.shared.run(script, on: io.host, password: Keychain.password(for: io.host),
                                                   settings: ssh, timeout: OperationTimeout.caskUpgrade, onOutput: io.stream)
             results.set(io.index, r)
@@ -114,7 +116,8 @@ enum CaskUpdateCLI {
         return codes.allSatisfy { $0 == ExitCode.success } ? ExitCode.success : ExitCode.failure
     }
 
-    /// Macs where the app is open now, with the accounts (no `brew update`: only who has it open matters here).
+    /// Macs where the app is open now, with the accounts as the Mac reported them (escape them before printing; no
+    /// `brew update`: only who has it open matters here).
     static func openNow(_ app: CaskApp, on targets: [Machine], ssh: SSHSettings) async -> [(host: Machine, users: [String])] {
         let box = ResultBox(count: targets.count)
         _ = await runHosts(targets, jobs: max(1, settings.maxParallel), prefixLines: false) { io in
@@ -125,7 +128,7 @@ enum CaskUpdateCLI {
         }
         return zip(targets, box.all()).compactMap { h, r in
             guard let r, r.succeeded, let s = CaskStatus.parse(r.stdoutText).first, !s.runningUsers.isEmpty else { return nil }
-            return (h, s.runningUsers.map { TerminalText.escape($0) })
+            return (h, s.runningUsers)
         }
     }
 }

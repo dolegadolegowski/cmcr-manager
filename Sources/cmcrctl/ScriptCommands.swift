@@ -212,7 +212,13 @@ enum ScriptCommands {
             l.quitWaitSeconds = option("--quit-wait", l.quitWaitSeconds)
             l.termWaitSeconds = option("--term-wait", l.termWaitSeconds)
             l.minFreeGB = option("--min-free", l.minFreeGB)
-            script = Scripts.caskUpgrade(.androidStudio, running: flag("--quit-running") ? .quit : .skip,
+            // --quit-running closes the app only for the accounts of --quit-users A,B (przegląd LAB-22).
+            var users: [String] = []
+            if let i = a.firstIndex(of: "--quit-users"), i + 1 < a.count {
+                users = a[i + 1].split(separator: ",").map(String.init)
+                a.removeSubrange(i...(i + 1))
+            }
+            script = Scripts.caskUpgrade(.androidStudio, running: flag("--quit-running") ? .quit(users: users) : .skip,
                                          adoptManual: flag("--adopt"), limits: l)
         case "screen-sharing": script = Scripts.enableScreenSharing()
         // CMCR Screen Agent (docs/screen-agent.md): the scripts behind `cmcrctl screen-agent` with their own exit codes.

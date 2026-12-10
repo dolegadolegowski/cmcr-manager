@@ -2,7 +2,7 @@ import Foundation
 
 /// Remote scripts of the app updates through Homebrew casks (`CaskApp`, Aktualizacje › Aktualizacje aplikacji,
 /// `cmcrctl cask-update`). They run as the admin, like `Scripts.brew` (Homebrew refuses root); root is used only to
-/// close the app in a student's session (`asroot`), and only with `CaskRunningPolicy.quit`.
+/// close the app in a student's session (`asroot`), and only with `CaskRunningPolicy.quit(users:)`.
 ///
 /// The update of one Mac (`caskUpgrade`), one line per step:
 /// 1. another Homebrew command running → exit `ScriptCode.brewBusy`; an update of the same app started by CMCR earlier
@@ -10,8 +10,9 @@ import Foundation
 /// 2. `brew update` (metadata only), at most `updateSeconds`;
 /// 3. versions from `brew info --json=v2`: up to date → done; installed without Homebrew → only with `adoptManual`
 ///    (`brew install --cask --force`);
-/// 4. free space; 5. the app open in a session (skip, or quit: „Zakończ”, SIGTERM after 30 s, never SIGKILL) – checked
-///    after the download, right before the install (with the default policy also before the download);
+/// 4. free space; 5. the app open in a session (skip, or quit: „Zakończ”, SIGTERM after 30 s, never SIGKILL – only for
+///    the accounts the confirmation named; anybody else → skip) – checked before the download and again after it, right
+///    before the install, where the app is closed;
 /// 6. `brew fetch --cask TOKEN` (the download only), step 5 again, then `brew upgrade --cask TOKEN` from Homebrew's
 ///    cache, in the background, with a curlrc that aborts a download slower than 10 kB/s for 2 min;
 /// 7. a progress line every `heartbeatSeconds` (bytes, %, MB/s, time left – from the growing `*.incomplete` file in
@@ -118,6 +119,16 @@ public extension Scripts {
     cask_app_users() {
       cask_app_procs | awk '{ u = $3; if (u !~ /^[A-Za-z0-9._-]+$/) u = "?"; if (!(u in s)) { s[u] = 1; l = l (l == "" ? "" : ", ") u } } END { print l }'
     }
+    # cask_unconfirmed – the accounts in $USERS (from cask_app_users) the confirmation of the close did not name
+    # ($QUITUSERS, space-separated): „ola, ?” (an account shown as „?” is never confirmed).
+    cask_unconfirmed() {
+      printf '%s\n' "$USERS" | awk -v ok=" ${QUITUSERS:-} " '{
+        n = split($0, a, /, */)
+        for (i = 1; i <= n; i++) if (a[i] != "" && index(ok, " " a[i] " ") == 0) l = l (l == "" ? "" : ", ") a[i]
+      } END { print l }'
+    }
+    # cask_confirmed_procs – the lines of cask_app_procs of the accounts named in $QUITUSERS.
+    cask_confirmed_procs() { cask_app_procs | awk -v ok=" ${QUITUSERS:-} " 'index(ok, " " $3 " ") > 0'; }
     # cask_brew_update SECONDS – `brew update` (Homebrew's own metadata only) with a time limit. 0 ok, 13 too slow,
     # other: brew's error (its last lines in $CMCR_TMP/update.out).
     cask_brew_update() {
@@ -187,7 +198,8 @@ public extension Scripts {
         }
         return RemoteScript(caskLibrary + "\n" + #"""
         TOKEN=\#(shQuote(app.token)); APPNAME=\#(shQuote(app.appName)); BID=\#(shQuote(app.bundleID)); TITLE=\#(shQuote(app.title))
-        QUIT=\#(running == .quit ? 1 : 0); ADOPT=\#(adoptManual ? 1 : 0)
+        QUIT=\#(running.quits ? 1 : 0); ADOPT=\#(adoptManual ? 1 : 0)
+        QUITUSERS=\#(shQuote(running.confirmedUsers.joined(separator: " ")))
         STALL=\#(max(1, limits.stallSeconds)); MAXSEC=\#(max(1, limits.maxSeconds)); GRACE=\#(max(0, limits.installGraceSeconds))
         HB=\#(max(1, limits.heartbeatSeconds)); UPD=\#(max(1, limits.updateSeconds)); MINFREE=\#(max(0, limits.minFreeGB))
         QWAIT=\#(max(1, limits.quitWaitSeconds)); TWAIT=\#(max(1, limits.termWaitSeconds))
@@ -293,8 +305,11 @@ public extension Scripts {
 
         # 5. The app open in a student's session (the IDE, its Gradle daemons on the bundled Java). The check that counts
         # runs right before Homebrew replaces the app, after the download (step 6), which can take many minutes: a student
-        # who opened the app meanwhile is not cut off. With the default policy it runs before the download too, so a Mac
-        # that would be skipped does not download for nothing. cask_open_check [NOTE] – skip (exit) or quit.
+        # who opened the app meanwhile is not cut off. It runs before the download too, so a Mac that would be skipped does
+        # not download for nothing (closing happens only in the check after the download). With the quit policy only the
+        # accounts the confirmation named ($QUITUSERS) are closed; anybody else with the app open – e.g. a student of the
+        # next lesson who logged in during the download – means the Mac is skipped and nothing is closed (przegląd LAB-22).
+        # cask_open_check [NOTE] [early] – skip (exit) or quit.
         cask_open_check() {
           USERS="$(cask_app_users)"
           [ -n "$USERS" ] || return 0
@@ -302,8 +317,10 @@ public extension Scripts {
             cask_say "↷ $TITLE jest otwarte u: $USERS – pominięto (uczeń mógłby stracić niezapisaną pracę)${1:+; $1}. Zamknij je albo użyj „Zamknij i aktualizuj…” (cmcrctl: --quit-running)."
             exit \#(ScriptCode.caskAppRunning)
           fi
+          cask_open_unconfirmed "$1"
+          [ "${2:-}" != early ] || return 0
           cask_say "→ Zamykanie $TITLE u: $USERS – polecenie „Zakończ”, po $(cask_dur "$QWAIT") SIGTERM"
-          for U in $(cask_app_procs | awk '{print $2 ":" $3}' | sort -u); do
+          for U in $(cask_confirmed_procs | awk '{print $2 ":" $3}' | sort -u); do
             UN="${U#*:}"
             case "$UN" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
             asroot launchctl asuser "${U%%:*}" sudo -H -u "$UN" -- /usr/bin/osascript -e 'on run argv' \
@@ -311,22 +328,30 @@ public extension Scripts {
               -e 'end ignoring' -e 'end try' -e 'end run' "$BID" </dev/null >/dev/null 2>&1
           done
           i=0
-          while [ $i -lt "$QWAIT" ] && [ -n "$(cask_app_procs)" ]; do sleep 1; i=$((i + 1)); done
-          PIDS="$(cask_app_procs | awk '{print $1}')"
+          while [ $i -lt "$QWAIT" ] && [ -n "$(cask_confirmed_procs)" ]; do sleep 1; i=$((i + 1)); done
+          PIDS="$(cask_confirmed_procs | awk '{print $1}')"
           if [ -n "$PIDS" ]; then
             cask_say "→ $TITLE nadal działa po $(cask_dur "$QWAIT") – wysyłam SIGTERM"
             asroot kill -TERM $PIDS 2>/dev/null
             i=0
-            while [ $i -lt "$TWAIT" ] && [ -n "$(cask_app_procs)" ]; do sleep 1; i=$((i + 1)); done
+            while [ $i -lt "$TWAIT" ] && [ -n "$(cask_confirmed_procs)" ]; do sleep 1; i=$((i + 1)); done
           fi
           USERS="$(cask_app_users)"
           if [ -n "$USERS" ]; then
+            cask_open_unconfirmed "$1"
             cask_err "✘ $TITLE nie zamknęło się u: $USERS (np. czeka okno „Czy zakończyć?”) – pominięto, nic nie zmieniono."
             exit \#(ScriptCode.caskAppRunning)
           fi
           cask_say "✔ Zamknięto $TITLE."
         }
-        [ $QUIT = 1 ] || cask_open_check
+        # cask_open_unconfirmed [NOTE] – somebody the confirmation did not name has the app open: skip (exit), name them.
+        cask_open_unconfirmed() {
+          NEW="$(cask_unconfirmed)"
+          [ -n "$NEW" ] || return 0
+          cask_say "↷ $TITLE jest otwarte u: $USERS – pominięto: zamknięcia nie potwierdzono dla: $NEW (uczeń mógłby stracić niezapisaną pracę)${1:+; $1}. Aby zamknąć je i zaktualizować, potwierdź ponownie „Zamknij i aktualizuj…” (cmcrctl: --quit-running)."
+          exit \#(ScriptCode.caskAppRunning)
+        }
+        cask_open_check "" early
 
         # 6. The update, in two runs of brew in the background (step 7). `brew fetch` only downloads – nothing in
         # /Applications changes, so stopping it is always safe; then step 5 on fresh data; then `brew upgrade` (adopt:
