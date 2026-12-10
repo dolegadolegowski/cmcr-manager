@@ -3,8 +3,9 @@ import Testing
 @testable import CMCRCore
 @testable import CMCRManager
 
-// Review fixes for the upload progress in the app (lab request „upload”, przegląd LAB-10): the Zadania header and
-// Aktywność show the byte totals only while something is on its way.
+// Review fixes for the upload progress in the app (lab request „upload”, przegląd LAB-10, LAB-12): the Zadania header
+// and Aktywność show the byte totals only while something is on its way, and a job's Wynik cell never keeps an
+// upload that is over.
 
 private let MB: Int64 = 1_000_000
 
@@ -47,4 +48,32 @@ private func done(_ total: Int64 = 100 * MB) -> TransferProgress {
         #expect(t?.active == 1)
     }
 
+    /// LAB-12: a failed or interrupted upload (cleanup of the partial archive still running) shows the job's own last
+    /// line, not a frozen „… MB/s · ok. N s”, and its speed leaves the header's total.
+    @Test func aStoppedUploadLeavesTheRunningCellAndTheTotals() throws {
+        let js = jobs(2)
+        let batch = Batch(title: "Wysyłanie", jobs: js)
+        js[0].state = .running
+        js[0].append("→ Wysyłanie 100 MB…\n")
+        js[0].setTransfer(sending(38 * MB, speed: 11_300_000))
+        js[1].state = .running
+        js[1].setTransfer(sending(20 * MB, speed: 5_000_000))
+        #expect(js[0].runningDisplay.fraction != nil)
+        // Connection lost (or „Przerwij”): the partial archive is being removed, the job still runs.
+        js[0].setTransfer(.stopped(after: js[0].transfer))
+        #expect(js[0].runningDisplay.text == "→ Wysyłanie 100 MB…")
+        #expect(js[0].runningDisplay.fraction == nil)
+        let t = try #require(batch.transferTotals)
+        #expect(t.total == 100 * MB)
+        #expect(t.sent == 20 * MB)
+        #expect(t.bytesPerSecond == 5_000_000)
+        #expect(t.active == 1)
+    }
+
+    @Test func browserStatusShowsNoTextForAStoppedUpload() {
+        let stopped = TransferProgress.stopped(after: sending(38 * MB))
+        #expect(!stopped.isActive)
+        #expect(ActivityTransferStatus.caption("Wysyłanie „Projekt”…", stopped) == "Wysyłanie „Projekt”…")
+        #expect(ActivityTransferStatus.caption("Wysyłanie „Projekt”…", .packing(5 * MB)) == "Wysyłanie „Projekt”… – Pakowanie… 5 MB")
+    }
 }

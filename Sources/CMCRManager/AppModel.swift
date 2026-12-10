@@ -144,9 +144,10 @@ final class Job: ObservableObject, Identifiable, @unchecked Sendable {
 
     /// What the Wynik column shows while the job runs: the upload (bar and „45,2 MB z 120 MB · 38% · 11,3 MB/s ·
     /// ok. 7 s”, or „Pakowanie… 1,2 GB” / „Kończenie przesyłania…”) until the Mac has the archive, then the last
-    /// output line („→ Rozpakowywanie na komputerze…”).
+    /// output line („→ Rozpakowywanie na komputerze…”). An upload that failed or was interrupted shows the last line
+    /// too, also while its partial archive is being removed (przegląd LAB-12).
     var runningDisplay: (text: String, fraction: Double?) {
-        if let t = transfer, !t.isDone { return (t.shortText, t.isSending ? t.fraction : nil) }
+        if let t = transfer, t.isActive { return (t.shortText, t.isSending ? t.fraction : nil) }
         return (lastLine, nil)
     }
 
