@@ -420,6 +420,8 @@ public enum SSH {
     ///   does not stop it.
     /// - Failures before the remote session started are retried according to `retry`.
     /// - At most `HostGate.limit` sessions run per Mac at a time (sshd allows 10 per connection).
+    /// - A `stdinChannel` keeps the session's input open after the password line, for data sent while the script runs
+    ///   (the speed test); the password still goes first and only on stdin.
     public static func run(
         _ script: RemoteScript,
         on host: Machine,
@@ -430,6 +432,7 @@ public enum SSH {
         handle: ProcessHandle? = nil,
         retry: SSHRetryPolicy = .transient,
         maxCapture: Int = ProcessRunner.defaultMaxCapture,
+        stdinChannel: StdinChannel? = nil,
         onOutput: (@Sendable (OutputChannel, Data) -> Void)? = nil
     ) async -> CommandResult {
         if let refused = refusal(for: host) { return refused }
@@ -490,7 +493,7 @@ public enum SSH {
                                         + ["-T", "-p", String(host.port), "--", host.destination, command],
                                     environment: environment(settings, password: password), stdin: stdin,
                                     stdoutFile: stdoutFile, timeout: timeout, maxCapture: maxCapture,
-                                    handle: handle, onOutput: output)
+                                    handle: handle, stdinChannel: stdinChannel, onOutput: output)
         }
         r.started = started.isSet
         if r.timedOut, !r.cancelled, started.isSet, let id = script.jobID, handle != nil {

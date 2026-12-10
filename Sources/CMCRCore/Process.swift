@@ -259,6 +259,7 @@ public enum ProcessRunner {
     ///   - stdoutFile: when set, standard output is written there instead of being collected.
     ///   - maxCapture: bytes kept per stream; when exceeded the oldest output is dropped (`truncated`).
     ///   - handle: cancels the process; cancelling the calling Task does the same.
+    ///   - stdinChannel: keeps standard input open after `stdin` was written, for data sent later (the speed test).
     public static func run(
         _ executable: String,
         _ arguments: [String],
@@ -268,6 +269,7 @@ public enum ProcessRunner {
         timeout: TimeInterval? = nil,
         maxCapture: Int = defaultMaxCapture,
         handle: ProcessHandle? = nil,
+        stdinChannel: StdinChannel? = nil,
         onOutput: (@Sendable (OutputChannel, Data) -> Void)? = nil
     ) async -> CommandResult {
         _ = fileLimitRaised
@@ -275,7 +277,8 @@ public enum ProcessRunner {
         if handle.isCancelled || Task.isCancelled { return .cancelledResult }
         return await withTaskCancellationHandler {
             await launch(executable, arguments, environment: environment, stdin: stdin, stdoutFile: stdoutFile,
-                         timeout: timeout, maxCapture: maxCapture, handle: handle, onOutput: onOutput)
+                         timeout: timeout, maxCapture: maxCapture, handle: handle, stdinChannel: stdinChannel,
+                         onOutput: onOutput)
         } onCancel: {
             handle.cancel()
         }
@@ -290,6 +293,7 @@ public enum ProcessRunner {
         timeout: TimeInterval?,
         maxCapture: Int,
         handle: ProcessHandle,
+        stdinChannel: StdinChannel? = nil,
         onOutput: (@Sendable (OutputChannel, Data) -> Void)?
     ) async -> CommandResult {
         func launchFailure(_ reason: String) -> CommandResult {
@@ -358,9 +362,12 @@ public enum ProcessRunner {
             }
             let outReader = outRead.map { reader($0, .stdout) }
             let errReader = reader(errP.read, .stderr)
+            // A channel owns the write end from here on: `stdin` first, then whatever is sent later (speed test).
+            let channelToken = stdinChannel?.attach(inP.write, initial: stdin)
 
             process.terminationHandler = { p in
                 state.takeTimer()?.cancel()
+                if let channelToken { stdinChannel?.detach(channelToken) }
                 handle.detach(p)
                 let status = p.terminationStatus
                 let deliver: @Sendable () -> Void = {
@@ -382,7 +389,7 @@ public enum ProcessRunner {
             } catch {
                 process.terminationHandler = nil
                 childEnds.forEach { close($0) }
-                close(inP.write)
+                if let channelToken { stdinChannel?.detach(channelToken) } else { close(inP.write) }
                 outReader?.cancel()
                 errReader.cancel()
                 try? outFileHandle?.close()
@@ -395,7 +402,7 @@ public enum ProcessRunner {
             handle.attach(process)
 
             let writer = inP.write
-            DispatchQueue.global().async {
+            if stdinChannel == nil { DispatchQueue.global().async {
                 if let stdin, !stdin.isEmpty {
                     stdin.withUnsafeBytes { (buf: UnsafeRawBufferPointer) in
                         var offset = 0
@@ -406,7 +413,7 @@ public enum ProcessRunner {
                     }
                 }
                 close(writer)
-            }
+            } }
 
             if let timeout {
                 let t = DispatchWorkItem { [weak process, weak state] in
