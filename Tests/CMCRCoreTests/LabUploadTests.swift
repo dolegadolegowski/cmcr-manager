@@ -175,12 +175,22 @@ private final class Counts: @unchecked Sendable {
     var all: [Int64] { lock.withLock { values } }
 }
 
-private func labTemporaryFile(bytes: Int) throws -> URL {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("cmcr-labupload-\(UUID().uuidString)")
-    var data = Data(count: bytes)
-    data.withUnsafeMutableBytes { buf in
+/// One period of the test pattern: byte i is bits 7–14 of i × 2654435761, which depend only on i mod 2^15. Built once;
+/// files are copies of it, byte for byte the same as filling every byte – a per-byte loop over 8–16 MB in a debug
+/// build held a test thread for seconds on a CI runner.
+private let labPatternBlock: Data = {
+    var block = Data(count: 1 << 15)
+    block.withUnsafeMutableBytes { buf in
         for i in 0..<buf.count { buf[i] = UInt8(truncatingIfNeeded: (i &* 2_654_435_761) >> 7) }
     }
+    return block
+}()
+
+private func labTemporaryFile(bytes: Int) throws -> URL {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("cmcr-labupload-\(UUID().uuidString)")
+    var data = Data(capacity: bytes)
+    while data.count + labPatternBlock.count <= bytes { data.append(labPatternBlock) }
+    data.append(labPatternBlock.prefix(bytes - data.count))
     try data.write(to: url)
     return url
 }
