@@ -415,7 +415,7 @@ struct HostEntryGuardTests {
             #expect(SSH.diagnose(r).1.contains("Niepoprawny wpis komputera"))
             let scan = await HostTrust.scan(host, settings: Self.settings)
             #expect(scan.error?.contains("Niepoprawny wpis komputera") == true, "\(scan.error ?? "-")")
-            let up = await SSH.upload([marker], to: "/tmp", on: host, password: nil, settings: Self.settings)
+            let up = await SSH.upload(marker, to: UploadTarget.make(), on: host, password: nil, settings: Self.settings)
             #expect(up.stderrText.contains("Niepoprawny wpis komputera"), "\(up.stderrText)")
             let cancel = await SSH.cancelRemote(jobID: RemoteJobs.newID(), on: host, password: nil, settings: Self.settings)
             #expect(!cancel.message.isEmpty)

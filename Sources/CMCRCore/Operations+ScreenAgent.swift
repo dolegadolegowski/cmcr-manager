@@ -7,27 +7,21 @@ public extension Operations {
     /// Uploads `agentApp` (a CMCR Screen Agent.app bundle) and installs or updates it as root. The same version
     /// already installed is left untouched (keeps the Screen Recording permission).
     static func installScreenAgent(on host: Machine, agentApp: URL, password: String?, settings: SSHSettings,
-                                   handle: ProcessHandle? = nil, onOutput: Output? = nil) async -> CommandResult {
+                                   handle: ProcessHandle? = nil, onOutput: Output? = nil,
+                                   onProgress: TransferHandler? = nil) async -> CommandResult {
         let payload: URL
         switch await Payload.make([agentApp], handle: handle) {
         case .success(let url): payload = url
         case .failure(let error): return .failure(error.localizedDescription)
         }
         defer { try? FileManager.default.removeItem(at: payload) }
-        let remoteTar = remoteTempPath()
-        let size = ByteCountFormatter.string(fromByteCount: Payload.size(of: payload), countStyle: .file)
-        onOutput?(.stdout, Data("→ Wysyłanie usługi podglądu ekranu (\(size))…\n".utf8))
-        let up = await SSH.upload([payload], to: remoteTar, on: host, password: password, settings: settings, handle: handle)
-        guard up.succeeded else {
-            if uploadMayHaveStarted(up) {
-                await discardUpload(remoteTar, on: host, password: password, settings: settings)
-            }
-            return up
-        }
+        let (target, up) = await send(payload, what: "→ Wysyłanie usługi podglądu ekranu", to: host, password: password,
+                                      settings: settings, handle: handle, onOutput: onOutput, onProgress: onProgress)
+        guard up.succeeded else { return up }
         // Waits up to ~20 s per logged-in account for its agent to answer; a hung launchctl must not block forever.
-        let r = await SSH.run(Scripts.installScreenAgent(remoteTar: remoteTar), on: host, password: password,
+        let r = await SSH.run(Scripts.installScreenAgent(remoteTar: target.tar), on: host, password: password,
                               settings: settings, timeout: 240, handle: handle, onOutput: onOutput)
-        if !r.succeeded { await discardUpload(remoteTar, on: host, password: password, settings: settings) }
+        if !r.succeeded { await discardUpload(target, on: host, password: password, settings: settings) }
         return r
     }
 

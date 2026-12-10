@@ -204,7 +204,7 @@ public extension Scripts {
         }
         STAGE="$CMCR_TMP/agent"; mkdir -p "$STAGE"
         tar -xf "$TAR" --no-same-owner -C "$STAGE"; X=$?
-        rm -f "$TAR"
+        \#(Scripts.dropUpload)
         [ $X = 0 ] || fail "Nie udało się rozpakować przesłanej usługi podglądu."
         NEW="$STAGE/"\#(shQuote(ScreenAgentInfo.appName))
         { [ -d "$NEW" ] && [ ! -L "$NEW" ]; } || fail "W przesłanym archiwum nie ma \#(ScreenAgentInfo.appName)."

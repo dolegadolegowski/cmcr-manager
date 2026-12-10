@@ -562,6 +562,8 @@ tar() {
   # $CMCR_E2E_WORK/tar.mode: log the mode of each unpacked archive (uploads wait in /tmp, AUDIT PLI-02).
   if [ "${1:-}" = -xf ] && [ -e "${CMCR_E2E_WORK:-/nonexistent}/tar.mode" ]; then
     command stat -f 'tar-mode %Lp %N' "$2" >> "$CMCR_E2E_WORK/tar.mode"
+    # lab upload: an upload waits in a private folder /tmp/cmcr-up-XXXXXXXX (0700) – log that folder's mode too.
+    case "$2" in /tmp/cmcr-up-*/payload.tar) command stat -f 'tar-dir-mode %Lp %N' "${2%/*}" >> "$CMCR_E2E_WORK/tar.mode" ;; esac
   fi
   command tar "$@"
   local rc=$?

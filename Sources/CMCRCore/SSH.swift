@@ -607,28 +607,49 @@ public enum SSH {
         return nil
     }
 
-    /// Copies local files to a remote path with scp (cmcr-push transport).
+    /// Sends one local archive to the Mac (cmcr-push transport): an ssh session whose stdin carries the archive into
+    /// `Scripts.receiveUpload`, which writes it to `target.tar` in a folder only the admin can open and keeps it only
+    /// when every byte arrived. The same ssh options as `run` (trusted host keys only, BatchMode, askpass, shared
+    /// connection) and the same retries before the session started. `onProgress` gets the bytes handed to ssh (at
+    /// most four times a second), `.finishing` once all of them were, and `.done` when the Mac confirmed the size.
+    ///
+    /// The receiving script needs no sudo, so the admin password is not sent into this session (only used for the
+    /// login, through askpass). Cancelling stops the local ssh; the Mac's script then sees a short file and deletes it.
     public static func upload(
-        _ files: [URL],
-        to remotePath: String,
+        _ file: URL,
+        to target: UploadTarget,
         on host: Machine,
         password: String?,
         settings: SSHSettings,
         handle: ProcessHandle? = nil,
-        retry: SSHRetryPolicy = .transient
+        retry: SSHRetryPolicy = .transient,
+        onProgress: TransferHandler? = nil,
+        onOutput: (@Sendable (OutputChannel, Data) -> Void)? = nil
     ) async -> CommandResult {
         if let refused = refusal(for: host) { return refused }
+        guard UploadTarget.isValid(target.dir) else { return .failure("Niepoprawny folder tymczasowy: \(target.dir)") }
+        let total = Payload.size(of: file)
         let key = HostGate.key(for: host)
         guard await HostGate.shared.acquire(key, handle: handle) else { return .cancelledResult }
         defer { HostGate.shared.release(key) }
-        // No -q: it would also hide ssh's own diagnostics (unknown host, refused, wrong password).
-        return await runWithRetry(on: host, settings: settings, retry: retry, handle: handle, stdoutFile: nil,
-                                  isCopy: true, onOutput: nil) { mux, output in
-            let args = ["-r", "-p", "-P", String(host.port)] + options(settings, password: password, mux: mux)
-                + ["--"] + files.map(\.path) + ["\(host.destination):\(remotePath)"]
-            return await ProcessRunner.run(scpPath, args, environment: environment(settings, password: password),
-                                           handle: handle, onOutput: output)
+        if handle?.isCancelled == true || Task.isCancelled { return .cancelledResult }
+        let command = Scripts.receiveUpload(dir: target.dir, expectedBytes: total).remoteCommand()
+        let meter = TransferMeter(total: total)
+        let started = OutputFlag()
+        var r = await runWithRetry(on: host, settings: settings, retry: retry, handle: handle, stdoutFile: nil,
+                                   started: started, onOutput: onOutput) { mux, output in
+            meter.restart()
+            let stream = StdinStream(prefix: Data("\n".utf8), file: file) { sent in
+                if let p = meter.record(sent: sent) { onProgress?(p) }
+            }
+            return await ProcessRunner.run(sshPath, options(settings, password: password, mux: mux)
+                                           + ["-T", "-p", String(host.port), "--", host.destination, command],
+                                           environment: environment(settings, password: password),
+                                           stdinStream: stream, handle: handle, onOutput: output)
         }
+        r.started = started.isSet
+        if r.succeeded { onProgress?(meter.finish()) }
+        return r
     }
 
     /// Arguments for an interactive session (cmcr-go).
@@ -834,6 +855,25 @@ public enum SSH {
             return (.online, "Brak zapisanego hasła administratora – wymagane do sudo (Konfiguracja › Dostęp i hasła).")
         }
         return (.online, "Polecenie zakończone kodem \(r.exitCode).")
+    }
+}
+
+/// Where an upload waits on the Mac until the script that unpacks it runs: `/tmp/cmcr-up-<8 hex>/payload.tar`, in a
+/// folder created atomically by the receiving script (`mkdir` refuses a name that exists, a planted link too), 0700,
+/// the archive 0600 – only the admin and root can read it.
+public struct UploadTarget: Sendable, Equatable {
+    public let dir: String
+    public var tar: String { dir + "/payload.tar" }
+
+    public init(dir: String) { self.dir = dir }
+
+    public static func make() -> UploadTarget {
+        UploadTarget(dir: "/tmp/cmcr-up-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8).lowercased())
+    }
+
+    /// Only names `make` produces: the folder is removed with `rm -rf` after a failure.
+    public static func isValid(_ dir: String) -> Bool {
+        dir.range(of: #"^/tmp/cmcr-up-[0-9a-f]{8}$"#, options: .regularExpression) != nil
     }
 }
 

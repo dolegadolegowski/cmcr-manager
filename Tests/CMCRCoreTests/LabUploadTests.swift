@@ -240,3 +240,85 @@ struct LabUploadStdinStreamTests {
         #expect(r.stdoutText == "tylko-prefiks\n")
     }
 }
+
+/// The receiving side of an upload, run here with bash exactly as the iMac runs it (the whole wrapper).
+@Suite(.serialized)
+struct LabUploadReceiveTests {
+    private func receive(_ target: UploadTarget, expected: Int64, sending file: URL) async -> CommandResult {
+        let script = Scripts.receiveUpload(dir: target.dir, expectedBytes: expected)
+        return await ProcessRunner.run("/bin/bash", ["--noprofile", "--norc", "-c", script.render()],
+                                       environment: ["BASH_ENV": ""],
+                                       stdinStream: StdinStream(prefix: Data("\n".utf8), file: file), timeout: 60)
+    }
+
+    private func mode(_ path: String) -> Int {
+        ((try? FileManager.default.attributesOfItem(atPath: path))?[.posixPermissions] as? NSNumber)?.intValue ?? -1
+    }
+
+    @Test func uploadTargetsArePrivateFoldersInTmp() {
+        let t = UploadTarget.make()
+        #expect(UploadTarget.isValid(t.dir))
+        #expect(t.tar == t.dir + "/payload.tar")
+        #expect(UploadTarget.make() != t)
+        for bad in ["/tmp/cmcr-up-1234567", "/tmp/cmcr-up-1234567g", "/tmp/cmcr-up-12345678/..", "/tmp", "/",
+                    "/tmp/cmcr-up-12345678 /", "/var/tmp/cmcr-up-12345678", "/tmp/cmcr-up-ABCDEF12"] {
+            #expect(!UploadTarget.isValid(bad), "\(bad)")
+        }
+    }
+
+    @Test func receiveScriptChecksTheSizeAndDeletesAShortFile() {
+        let body = Scripts.receiveUpload(dir: "/tmp/cmcr-up-0123abcd", expectedBytes: 42).body
+        #expect(body.contains("umask 077"))
+        #expect(body.contains(#"mkdir -- "$D""#))
+        #expect(body.contains("N=42"))
+        let remove = body.range(of: #"rm -rf -- "$D""#)
+        let message = body.range(of: "niepełny plik usunięty")
+        #expect(remove != nil && message != nil && remove!.lowerBound < message!.lowerBound)
+        // The scripts that unpack an upload remove its folder too.
+        for script in [Scripts.pushFinalize(remoteTar: "/tmp/cmcr-up-0123abcd/payload.tar", destination: "/Users/x",
+                                            owner: "", mode: "", asRoot: true),
+                       Scripts.installPayload(remoteTar: "/tmp/cmcr-up-0123abcd/payload.tar"),
+                       Scripts.installScreenAgent(remoteTar: "/tmp/cmcr-up-0123abcd/payload.tar")] {
+            #expect(script.body.contains(#"rmdir "${TAR%/*}""#))
+        }
+    }
+
+    @Test func wholeArchiveLandsIn0700FolderAs0600File() async throws {
+        let file = try labTemporaryFile(bytes: 3 * 1_024 * 1_024 + 7)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let target = UploadTarget.make()
+        defer { try? FileManager.default.removeItem(atPath: target.dir) }
+        let r = await receive(target, expected: Payload.size(of: file), sending: file)
+        #expect(r.exitCode == 0, "\(r.stderrText)")
+        #expect(mode(target.dir) == 0o700)
+        #expect(mode(target.tar) == 0o600)
+        #expect(FileManager.default.contentsEqual(atPath: target.tar, andPath: file.path))
+    }
+
+    @Test func aShortStreamLeavesNothingBehind() async throws {
+        let file = try labTemporaryFile(bytes: 1_000)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let target = UploadTarget.make()
+        defer { try? FileManager.default.removeItem(atPath: target.dir) }
+        let r = await receive(target, expected: 5_000, sending: file)
+        #expect(r.exitCode == 4)
+        #expect(r.stderrText.contains("Przesłano 1000 z 5000 bajtów"))
+        #expect(!FileManager.default.fileExists(atPath: target.dir))
+    }
+
+    @Test func anExistingNameIsNotReused() async throws {
+        let file = try labTemporaryFile(bytes: 10)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let target = UploadTarget.make()
+        let planted = FileManager.default.temporaryDirectory.appendingPathComponent("cmcr-labupload-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: planted, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: target.dir, withDestinationPath: planted.path)
+        defer {
+            try? FileManager.default.removeItem(atPath: target.dir)
+            try? FileManager.default.removeItem(at: planted)
+        }
+        let r = await receive(target, expected: 10, sending: file)
+        #expect(r.exitCode == 2)
+        #expect(!FileManager.default.fileExists(atPath: planted.appendingPathComponent("payload.tar").path))
+    }
+}
