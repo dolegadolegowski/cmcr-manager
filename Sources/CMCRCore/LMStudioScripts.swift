@@ -166,8 +166,9 @@ extension Scripts {
         cmcr_lms_need_cli
         if [ -n "$MATCH" ]; then
           L="$(cmcr_t 30 "$LMS" ls --json 2>/dev/null | tr 'A-Z' 'a-z')"
+          # The path names a file in the model's folder (GGUF) or the folder itself (MLX/safetensors).
           case "$L" in
-            *"\"modelkey\":\"$MATCH\""*|*"\"path\":\"$MATCH/"*) echo "✔ $KEY jest już pobrany na koncie $USER – pominięto."; exit 0 ;;
+            *"\"modelkey\":\"$MATCH\""*|*"\"path\":\"$MATCH/"*|*"\"path\":\"$MATCH\""*) echo "✔ $KEY jest już pobrany na koncie $USER – pominięto."; exit 0 ;;
           esac
         fi
         D="$MODELS"; while [ ! -d "$D" ]; do D="$(dirname "$D")"; done
@@ -182,11 +183,58 @@ extension Scripts {
         fi
         echo "→ lms get $KEY (konto $USER)"
         LOG="$CMCR_LMS_T/get.log"
-        "$LMS" get "$KEY" --yes </dev/null >"$LOG" 2>&1 &
+        # lms get is only a client: LM Studio's service downloads, and a client ended by TERM/KILL leaves it downloading
+        # in the background. It is stopped the way lms itself cancels: SIGINT, then „N” to its question „Continue to
+        # download in the background?”. Its stdin is a FIFO this script holds open and writes to only then, so no
+        # question can wait for an answer meanwhile. lms runs in a process group of its own (set -m: not ignoring
+        # SIGINT, and a cancelled job's TERM/KILL reach this script – whose trap cancels – not lms).
+        mkfifo -m 600 "$CMCR_LMS_T/get.in" && exec 8<>"$CMCR_LMS_T/get.in" \
+          || { echo "✘ Nie udało się przygotować pobierania (mkfifo)." >&2; exit 1; }
+        set -m
+        "$LMS" get "$KEY" --yes <"$CMCR_LMS_T/get.in" 8>&- >"$LOG" 2>&1 &
         P=$!
+        set +m
+        # cmcr_get_cancel – asks lms to cancel the download in LM Studio (SIGINT and „N”).
+        cmcr_get_cancel() {
+          kill -0 "$P" 2>/dev/null || return 0
+          kill -INT "$P" 2>/dev/null
+          printf 'N\n' >&8 2>/dev/null
+        }
+        # cmcr_get_stop – cancels, waits up to 30 s for lms to end, then TERM/KILL; 0 when LM Studio cancelled the download.
+        cmcr_get_stop() {
+          local i=0
+          cmcr_get_cancel
+          while kill -0 "$P" 2>/dev/null && [ $i -lt 30 ]; do
+            sleep 1; i=$((i + 1))
+            case $i in 5|15|25) printf 'N\n' >&8 2>/dev/null ;; esac
+          done
+          if kill -0 "$P" 2>/dev/null; then kill -TERM "$P" 2>/dev/null; sleep 2; kill -KILL "$P" 2>/dev/null; fi
+          wait "$P" 2>/dev/null
+          grep -qiE 'download cancel+ed' "$LOG"
+        }
+        # A cancelled job (Przerwij, Ctrl-C of cmcrctl): TERM now, KILL in 3 s. lms gets SIGINT and „N” at once; a
+        # watcher in a group of its own ends it if it has not ended by itself in 30 s.
+        cmcr_get_trap() {
+          trap '' TERM INT HUP PIPE
+          cmcr_get_cancel
+          set -m
+          ( i=0; while kill -0 "$P" 2>/dev/null && [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done
+            [ "$(ps -o pgid= -p "$P" 2>/dev/null | tr -d ' ')" = "$P" ] && kill -TERM "$P" 2>/dev/null ) </dev/null >/dev/null 2>&1 8>&- &
+          set +m
+          i=0; while kill -0 "$P" 2>/dev/null && [ $i -lt 10 ]; do sleep 0.2; i=$((i + 1)); done
+          if grep -qiE 'download cancel+ed' "$LOG"; then
+            echo "✘ Przerwano – LM Studio anulowało pobieranie $KEY." >&2
+          else
+            echo "✘ Przerwano lms get – LM Studio anuluje pobieranie $KEY, jeśli lms zdąży mu to przekazać; inaczej może pobierać dalej w tle." >&2
+          fi
+          exit 130
+        }
+        trap cmcr_get_trap TERM INT HUP
         LASTMARK=""; SHOWN=""; IDLE=0; T=0; PRINTED=0
         while kill -0 "$P" 2>/dev/null; do
-          sleep 2; T=$((T + 2))
+          # A trap runs at once during `wait`, only after a foreground `sleep`.
+          sleep 2 & wait $! 2>/dev/null
+          T=$((T + 2))
           LINE="$(tail -c 4000 "$LOG" | cmcr_lms_clean | tail -n 1)"
           # Progress: the first percentage (or amount) on the last line; without one, any new output.
           MARK="$(printf '%s\n' "$LINE" | grep -oE '[0-9]+(\.[0-9]+)? ?%' | head -n 1)"
@@ -196,19 +244,23 @@ extension Scripts {
           if [ -n "$LINE" ] && [ "$LINE" != "$SHOWN" ] && [ $((T - PRINTED)) -ge 5 ]; then
             printf '%s\n' "$LINE"; SHOWN="$LINE"; PRINTED=$T
           fi
+          W=""
           if [ $IDLE -ge $STALL ]; then
-            kill -TERM "$P" 2>/dev/null; wait "$P" 2>/dev/null
-            if [ $STALL -ge 120 ]; then W="$((STALL / 60)) min"; else W="$STALL s"; fi
-            echo "✘ Pobieranie stoi od $W – przerwano. Sprawdź internet na tym komputerze i spróbuj ponownie." >&2
-            exit 1
+            if [ $STALL -ge 120 ]; then W="Pobieranie stoi od $((STALL / 60)) min"; else W="Pobieranie stoi od $STALL s"; fi
+          elif [ $T -ge $MAXT ]; then
+            W="Pobieranie trwa ponad $((MAXT / 3600)) h"
           fi
-          if [ $T -ge $MAXT ]; then
-            kill -TERM "$P" 2>/dev/null; wait "$P" 2>/dev/null
-            echo "✘ Pobieranie trwa ponad $((MAXT / 3600)) h – przerwano." >&2
+          if [ -n "$W" ]; then
+            if cmcr_get_stop; then
+              echo "✘ $W – przerwano (LM Studio anulowało pobieranie). Sprawdź internet na tym komputerze i spróbuj ponownie." >&2
+            else
+              echo "✘ $W – zatrzymano lms, ale LM Studio nie potwierdziło anulowania i może dalej pobierać w tle (sprawdź w LM Studio na koncie $USER)." >&2
+            fi
             exit 1
           fi
         done
         wait "$P"; RC=$?
+        trap - TERM INT HUP
         cmcr_lms_clean < "$LOG" | tail -n 4
         if [ $RC != 0 ]; then echo "✘ lms get zakończył się błędem (kod $RC) – model nie został pobrany." >&2; exit 1; fi
         if grep -qi "already downloaded" "$LOG"; then echo "✔ $KEY jest już pobrany na koncie $USER – pominięto."; exit 0; fi
@@ -217,17 +269,41 @@ extension Scripts {
         return lmStudioScript(studentUser, body: body)
     }
 
-    /// `lms load KEY --context-length N --gpu G --yes` (at most 10 min), then what is loaded.
+    /// `lms load --exact PATH --context-length N --gpu G --yes` (at most 10 min), then what is loaded. Without --exact
+    /// lms matches the key fuzzily (a subsequence: qwen/qwen3-4b also matches qwen/qwen3-14b) and would load another
+    /// model under this name: the model is looked up in `lms ls --json` – its exact key or folder (a Hugging Face
+    /// repository), with a quantization also that in its path – and loaded by its path. Not there: nothing is loaded.
     public static func lmStudioLoad(_ ref: LMStudioModelRef, context: Int, gpu: LMStudioGPU, studentUser: String) -> RemoteScript {
+        let match = (ref.huggingFaceRepo ?? ref.baseKey).lowercased()
         let body = #"""
         KEY=\#(shQuote(ref.key)); CTX=\#(min(max(context, LMStudio.contextRange.lowerBound), LMStudio.contextRange.upperBound)); GPU=\#(shQuote(gpu.argument))
+        MATCH=\#(shQuote(match)); QUANT=\#(shQuote(ref.quantization?.lowercased() ?? ""))
         cmcr_lms_need_cli
+        LS="$CMCR_LMS_T/ls.json"
+        cmcr_t 60 "$LMS" ls --json >"$LS" 2>/dev/null; RC=$?
+        if [ $RC != 0 ] || ! plutil -convert json -o /dev/null "$LS" >/dev/null 2>&1; then
+          echo "✘ Nie udało się odczytać listy pobranych modeli (lms ls --json, kod $RC) – nic nie załadowano." >&2; exit 1
+        fi
+        MPATH=""; i=0
+        while K="$(plutil -extract "$i.modelKey" raw -o - "$LS" 2>/dev/null)"; do
+          MP="$(plutil -extract "$i.path" raw -o - "$LS" 2>/dev/null)"; i=$((i + 1))
+          LK="$(printf '%s' "$K" | tr 'A-Z' 'a-z')"; LP="$(printf '%s' "$MP" | tr 'A-Z' 'a-z')"
+          [ -n "$MP" ] || continue
+          [ "$LK" = "$MATCH" ] || [ "$(printf '%s' "$LP" | cut -d/ -f1-2)" = "$MATCH" ] || continue
+          case "$LP" in *"$QUANT"*) MPATH="$MP"; break ;; esac
+        done
+        if [ -z "$MPATH" ]; then
+          echo "✘ Modelu $KEY nie ma na liście pobranych modeli konta $USER (lms ls) – nic nie załadowano. Najpierw „Pobierz model”." >&2
+          exit 1
+        fi
         echo "→ lms load $KEY (kontekst $CTX, GPU $GPU, konto $USER)"
-        OUT="$(cmcr_t 600 "$LMS" load "$KEY" --context-length "$CTX" --gpu "$GPU" --yes 2>&1)"; RC=$?
+        OUT="$(cmcr_t 600 "$LMS" load --exact "$MPATH" --context-length "$CTX" --gpu "$GPU" --yes 2>&1)"; RC=$?
         printf '%s\n' "$OUT" | cmcr_lms_clean | tail -n 8
         if [ $RC = 124 ]; then echo "✘ Ładowanie trwało ponad 10 min – przerwano." >&2; exit 1; fi
         if [ $RC != 0 ]; then
           case "$OUT" in
+            *[Uu]nknown\ option*|*[Uu]nknown\ argument*)
+              echo "✘ Ta wersja LM Studio nie pozwala wskazać dokładnie tego modelu (lms load --exact) – zaktualizuj LM Studio. Nic nie załadowano." >&2 ;;
             *[Ii]nsufficient*|*[Nn]ot\ enough*|*[Oo]ut\ of\ memory*|*guardrail*|*[Mm]emory*)
               echo "✘ Za mało pamięci na ten model z tym kontekstem – wybierz mniejszy model, krótszy kontekst albo mniejszą akcelerację GPU." >&2 ;;
             *) echo "✘ lms load zakończył się błędem (kod $RC)." >&2 ;;
@@ -306,7 +382,8 @@ extension Scripts {
         if [ ! -d "./$REPO" ]; then echo "✘ $MODELS/$F nie jest folderem modelu." >&2; exit 1; fi
         if [ -x "$LMS" ]; then
           PS="$(cmcr_t 30 "$LMS" ps --json 2>/dev/null | tr 'A-Z' 'a-z')"
-          case "$PS" in *"\"path\":\"$LF/"*)
+          # Loaded from a file in the folder (GGUF) or from the folder itself (MLX/safetensors: no file part).
+          case "$PS" in *"\"path\":\"$LF/"*|*"\"path\":\"$LF\""*)
             echo "✘ Model $F jest załadowany – najpierw „Wyładuj wszystkie”. Nic nie usunięto." >&2; exit 1 ;;
           esac
         fi

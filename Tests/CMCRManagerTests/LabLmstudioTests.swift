@@ -47,14 +47,14 @@ import Testing
         panel.loading.insert(macs[1].id)
         panel.errors[macs[1].id] = "Na tym komputerze nie ma konta „student”."
         let rows = LMStudioSection.rows(macs, panel: panel, ref: try LMStudioModelRef("pub/big"), sizeBytes: 7_500_000_000,
-                                        context: 4096, allowTight: false)
+                                        allowTight: false)
         #expect(rows.count == 2 && rows[1].loading && rows[1].error != nil && rows[1].state == nil)
         let fit = try #require(rows[0].fit)
         #expect(LMStudioSection.fitLabel(fit) == "Za mało pamięci")
         #expect(LMStudioSection.fitColor(fit) == .red)
         #expect(LMStudioSection.fitHelp(fit).contains("8 GB RAM"))
         #expect(LMStudioSection.fitLabel(.already) == "Już pobrany")
-        #expect(LMStudioSection.rows(macs, panel: panel, ref: nil, sizeBytes: nil, context: 4096, allowTight: false)[0].fit == nil)
+        #expect(LMStudioSection.rows(macs, panel: panel, ref: nil, sizeBytes: nil, allowTight: false)[0].fit == nil)
         #expect(LMStudioGPU.parse("0.5")?.argument == "0.50" && LMStudioGPU.parse("x") == nil)
     }
 }

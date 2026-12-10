@@ -411,6 +411,8 @@ public enum LMStudioParser {
 /// by LM Studio. A download also needs free disk space: the model plus 10% of the volume, at least 10 GB.
 public enum LMStudioVerdict: String, Codable, Equatable, Sendable {
     case fits, tight, tooBig, noDisk, unsupported, unknownSize, notChecked
+    /// A load on a Mac whose list of downloaded models (lms ls) does not have the model.
+    case notDownloaded
 
     public var label: String {
         switch self {
@@ -421,6 +423,7 @@ public enum LMStudioVerdict: String, Codable, Equatable, Sendable {
         case .unsupported: return "Wymaga Apple silicon"
         case .unknownSize: return "Rozmiar nieznany"
         case .notChecked: return "Nie sprawdzono"
+        case .notDownloaded: return "Nie pobrany"
         }
     }
 }
@@ -483,17 +486,25 @@ public enum LMStudioDecision: Equatable, Sendable {
 
     public var runs: Bool { if case .run = self { return true } else { return false } }
 
-    /// `download`: the model is skipped where it is already; a load needs it there.
+    /// `download`: the model is skipped where it is already; a load needs it there. Without it `lms load --yes` would
+    /// load another downloaded model whose key fuzzily matches (qwen/qwen3-4b also matches qwen/qwen3-14b): a load
+    /// skips a Mac whose list of downloaded models (lms ls) does not have it. When the list cannot tell – models read
+    /// only from their folders, a quantization asked for – the script looks for the exact model on the Mac.
     public static func decide(_ ref: LMStudioModelRef, sizeBytes: Int64?, context: Int, state: LMStudioHostState?,
                               download: Bool, allowTight: Bool) -> LMStudioDecision {
         let local = state?.model(for: ref)
         if download, local != nil { return .already }
         let size = local.map(\.sizeBytes).flatMap { $0 > 0 ? $0 : nil } ?? sizeBytes
         let fit = LMStudioFit.assess(modelBytes: size, context: context, state: state, download: download)
+        if !download, local == nil, let state, !state.modelsFromFolder, ref.quantization == nil,
+           fit.verdict != .unsupported, fit.verdict != .notChecked {
+            return .skip(LMStudioFit(verdict: .notDownloaded,
+                                     reason: "Tego modelu nie ma na liście pobranych modeli tego komputera – najpierw „Pobierz model”."))
+        }
         switch fit.verdict {
         case .fits, .unknownSize: return .run(fit)
         case .tight: return allowTight ? .run(fit) : .skip(fit)
-        case .tooBig, .noDisk, .unsupported, .notChecked: return .skip(fit)
+        case .tooBig, .noDisk, .unsupported, .notChecked, .notDownloaded: return .skip(fit)
         }
     }
 
@@ -509,7 +520,7 @@ public enum LMStudioDecision: Equatable, Sendable {
         for d in decisions {
             if case .skip(let fit) = d.decision { skipped[fit.verdict, default: []].append(d.name) }
         }
-        for verdict in [LMStudioVerdict.tight, .tooBig, .noDisk, .unsupported, .notChecked] {
+        for verdict in [LMStudioVerdict.notDownloaded, .tight, .tooBig, .noDisk, .unsupported, .notChecked] {
             guard let names = skipped[verdict] else { continue }
             let label = verdict == .tight ? "na granicy (pominięte bez przełącznika)" : verdict.label.prefix(1).lowercased() + verdict.label.dropFirst()
             parts.append("\(label): \(names.joined(separator: ", "))")

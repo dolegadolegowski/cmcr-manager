@@ -246,10 +246,8 @@ enum LMStudioCLI {
         let user = student
         return await eachHost(targets, a) { io in
             guard let s = await state(io, ssh: ssh) else { return ExitCode.failure }
+            // A Mac without the model is skipped (LMStudioDecision); the script loads only the exact model.
             let local = s.model(for: model)
-            if local == nil && !s.models.isEmpty {
-                io.err("Uwaga: na liście pobranych modeli nie ma \(model.key) – lms spróbuje go dopasować.")
-            }
             switch LMStudioDecision.decide(model, sizeBytes: bytes, context: ctx, state: s, download: false, allowTight: allowTight) {
             case .skip(let fit):
                 io.err("✘ Pominięto: " + line(.skip(fit), state: s) + (fit.verdict == .tight ? " Załaduj mimo to: --allow-tight." : ""))
