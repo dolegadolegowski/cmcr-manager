@@ -1075,3 +1075,111 @@ _e2e_unity_hub() {
     *) echo "Error: '$cmd' is not a Hub command."; return 1 ;;
   esac
 }
+
+# --- Wi‑Fi (Tests/e2e/suites/lab-wifi.sh) ------------------------------------------------------------------------
+# Fully synthetic: the Wi‑Fi port of this Mac is hidden from `networksetup -listallhardwareports`, so no test ever
+# reads or changes the developer's own networks. The suite turns a fake Wi‑Fi port on with files in
+# $CMCR_E2E_WORK/wifi/: device (e.g. en1; without it there is no Wi‑Fi port), power (off; default on), ssid (what
+# ipconfig getsummary shows, e.g. <redacted>; no file = not connected), ssid.networksetup (what -getairportnetwork
+# shows; default „not associated”, as on macOS 15), ssid.root (what wdutil shows as root), preferred (remembered
+# networks, one per line), mgmt (wifi|other: the interface of the route back to the SSH client), keychain (networks
+# with a password in the System keychain), remove.fail (-removepreferredwirelessnetwork removes nothing).
+_e2e_wifi() { printf '%s/wifi/%s' "${CMCR_E2E_WORK:-/nonexistent}" "$1"; }
+_e2e_wifi_dev() { cat "$(_e2e_wifi device)" 2>/dev/null; }
+eval "_e2e_wifi_base_networksetup() $(declare -f networksetup | tail -n +2)"
+networksetup() {
+  local d l p; d="$(_e2e_wifi_dev)"; p="$(_e2e_wifi preferred)"
+  case "${1:-}" in
+    -listallhardwareports)
+      command networksetup -listallhardwareports | awk '
+        /^Hardware Port: (Wi-Fi|AirPort)$/ {skip = 1; next}
+        /^Hardware Port:/ || /^$/ || /^VLAN/ {skip = 0}
+        !skip'
+      [ -n "$d" ] && printf '\nHardware Port: Wi-Fi\nDevice: %s\nEthernet Address: 02:00:5e:00:00:01\n' "$d"
+      return 0 ;;
+    -getairportpower|-getairportnetwork|-listpreferredwirelessnetworks|-removepreferredwirelessnetwork)
+      if [ -z "$d" ] || [ "${2:-}" != "$d" ]; then echo "${2:-} is not a Wi-Fi interface."; return 1; fi ;;
+    -setairport*|-addpreferred*|-setpreferred*|-removeallpreferred*)
+      _e2e_log "networksetup $*"; return 0 ;;
+    *) _e2e_wifi_base_networksetup "$@"; return ;;
+  esac
+  case "$1" in
+    -getairportpower) printf 'Wi-Fi Power (%s): %s\n' "$d" "$([ "$(cat "$(_e2e_wifi power)" 2>/dev/null)" = off ] && echo Off || echo On)" ;;
+    -getairportnetwork)
+      if [ -f "$(_e2e_wifi ssid.networksetup)" ]; then echo "Current Wi-Fi Network: $(cat "$(_e2e_wifi ssid.networksetup)")"
+      else echo "You are not associated with an AirPort network."; fi ;;
+    -listpreferredwirelessnetworks)
+      echo "Preferred networks on $d:"
+      [ -f "$p" ] && while IFS= read -r l; do [ -n "$l" ] && printf '\t%s\n' "$l"; done < "$p" ;;
+    -removepreferredwirelessnetwork)
+      _e2e_log "networksetup $*"
+      if [ -e "$(_e2e_wifi remove.fail)" ] || ! grep -qxF -- "${3:-}" "$p" 2>/dev/null; then
+        echo "Network ${3:-} not found in the preferred networks list (atrapa)"; return 0
+      fi
+      grep -vxF -- "$3" "$p" > "$p.new"; mv "$p.new" "$p"
+      echo "Removed $3 from the preferred networks list" ;;
+  esac
+  return 0
+}
+ipconfig() {
+  local d; d="$(_e2e_wifi_dev)"
+  if [ "${1:-}" = getsummary ]; then
+    if [ -n "$d" ] && [ "${2:-}" = "$d" ]; then
+      printf '<dictionary> {\n  BSSID : <redacted>\n  InterfaceType : WiFi\n'
+      [ -f "$(_e2e_wifi ssid)" ] && printf '  SSID : %s\n' "$(cat "$(_e2e_wifi ssid)")"
+      echo "}"
+    else
+      printf '<dictionary> {\n  InterfaceType : Ethernet\n}\n'
+    fi
+    return 0
+  fi
+  case "${1:-}" in
+    getifaddr|getoption|getpacket|ifcount) command ipconfig "$@" ;;
+    *) _e2e_log "ipconfig $*"; return 0 ;;
+  esac
+}
+ifconfig() {
+  local d; d="$(_e2e_wifi_dev)"
+  if [ -n "$d" ] && [ "${1:-}" = "$d" ] && [ $# = 1 ]; then
+    printf '%s: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500\n\tether 02:00:5e:00:00:01\n' "$d"
+    if [ -f "$(_e2e_wifi ssid)" ] && [ "$(cat "$(_e2e_wifi power)" 2>/dev/null)" != off ]; then
+      printf '\tstatus: active\n'; else printf '\tstatus: inactive\n'; fi
+    return 0
+  fi
+  case " $* " in
+    *" up "*|*" down "*|*" alias "*|*" delete "*|*" inet "*|*" ether "*|*" lladdr "*|*" mtu "*) _e2e_log "ifconfig $*"; return 0 ;;
+  esac
+  command ifconfig "$@"
+}
+route() {
+  local m; m="$(cat "$(_e2e_wifi mgmt)" 2>/dev/null)"
+  if [ "${1:-}" = -n ] && [ "${2:-}" = get ] && [ "${3:-}" != default ] && [ -n "$m" ]; then
+    printf '   route to: %s\ninterface: %s\n' "${3:-}" "$([ "$m" = wifi ] && _e2e_wifi_dev || echo en0)"
+    return 0
+  fi
+  case "${1:-} ${2:-}" in
+    "-n get"|"get "*) command route "$@" ;;
+    *) _e2e_log "route $*"; return 0 ;;
+  esac
+}
+wdutil() {
+  _e2e_log "wdutil $*"
+  [ "${1:-}" = info ] || return 0
+  printf 'WIFI\n    Interface Name       : %s\n    SSID                 : %s\n' "$(_e2e_wifi_dev)" \
+    "$(cat "$(_e2e_wifi ssid.root)" 2>/dev/null || echo '<redacted>')"
+}
+# security: only the deletion of a Wi‑Fi password is simulated (keychain file); nothing reaches a real keychain.
+security() {
+  local a="" prev="" x k; k="$(_e2e_wifi keychain)"
+  _e2e_log "security $*"
+  case "${1:-}" in
+    delete-generic-password)
+      for x in "$@"; do [ "$prev" = -a ] && a="$x"; prev="$x"; done
+      grep -qxF -- "$a" "$k" 2>/dev/null || {
+        echo "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain." >&2; return 44; }
+      grep -vxF -- "$a" "$k" > "$k.new"; mv "$k.new" "$k" ;;
+    *) echo "security (atrapa): $1 – nieobsługiwane" >&2; return 1 ;;
+  esac
+}
+export -f _e2e_wifi _e2e_wifi_dev _e2e_wifi_base_networksetup networksetup ipconfig ifconfig route wdutil security \
+  2>/dev/null

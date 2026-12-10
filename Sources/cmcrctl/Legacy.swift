@@ -87,13 +87,13 @@ func runEach(_ list: [Machine], _ a: ModuleArguments, ssh: SSHSettings, timeout:
 enum ExtraCommands {
     static var usage: String {
         // The classroom commands have a heading of their own: a blank line before it, like before every section.
-        [ScriptCommands.usage, UnityCLI.usage, SetupCommands.usage, ScreenAgentCLI.usage, BrowseCLI.usage, "\n" + ClassroomCLI.usage,
-         screenWatchUsage, SelfUpdateCommand.usage].joined(separator: "\n")
+        [ScriptCommands.usage, UnityCLI.usage, SetupCommands.usage, ScreenAgentCLI.usage, WiFiCLI.usage, BrowseCLI.usage,
+         "\n" + ClassroomCLI.usage, screenWatchUsage, SelfUpdateCommand.usage].joined(separator: "\n")
     }
 
     /// Commands parsed with `ModuleArguments` (setup, setup-script and readiness have their own parser and help).
     static let moduleCommands: Set<String> = Set(ScriptCommands.specs.keys).union(BrowseCLI.specs.keys)
-        .union(ClassroomCLI.specs.keys).union(["screen-watch", "screen-agent", "rename"])
+        .union(ClassroomCLI.specs.keys).union(["screen-watch", "screen-agent", "rename", "wifi"])
 
     /// Exit status, or nil when the command is not handled here. `argv` starts with the command word.
     @MainActor
@@ -119,7 +119,8 @@ enum ExtraCommands {
         if ModuleArguments.wantsHelp(args) {
             Console.out(commandHelp(command, spec: ScriptCommands.specs[command] ?? BrowseCLI.specs[command]
                                     ?? ClassroomCLI.specs[command] ?? (command == "screen-watch" ? screenWatchSpec : nil)
-                                    ?? (command == "screen-agent" ? ScreenAgentCLI.spec : nil)))
+                                    ?? (command == "screen-agent" ? ScreenAgentCLI.spec : nil)
+                                    ?? (command == "wifi" ? WiFiCLI.spec : nil)))
             return ExitCode.success
         }
         let ssh = sshSettings
@@ -128,6 +129,7 @@ enum ExtraCommands {
         case "screen-watch": return await screenWatchCommand(args)
         case "screen-agent": return await ScreenAgentCLI.run(ModuleArguments.parse(command, args, ScreenAgentCLI.spec))
         case "rename": return await rename(args, ssh: ssh)
+        case "wifi": return await WiFiCLI.run(ModuleArguments.parse(command, args, WiFiCLI.spec))
         default:
             if BrowseCLI.specs[command] != nil {
                 return await BrowseCLI.run(command, args, BrowseCLI.Context(settings: settings, ssh: ssh))
