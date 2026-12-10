@@ -10,7 +10,7 @@ public extension Operations {
                                    handle: ProcessHandle? = nil, onOutput: Output? = nil,
                                    onProgress: TransferHandler? = nil) async -> CommandResult {
         let payload: URL
-        switch await Payload.make([agentApp], handle: handle) {
+        switch await Payload.make([agentApp], handle: handle, onProgress: onProgress) {
         case .success(let url): payload = url
         case .failure(let error): return .failure(error.localizedDescription)
         }

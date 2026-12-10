@@ -322,3 +322,30 @@ struct LabUploadReceiveTests {
         #expect(!FileManager.default.fileExists(atPath: planted.appendingPathComponent("payload.tar").path))
     }
 }
+
+/// Packing before the upload reports the archive's growing size.
+private final class Reports: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [TransferProgress] = []
+    func add(_ p: TransferProgress) { lock.withLock { values.append(p) } }
+    var all: [TransferProgress] { lock.withLock { values } }
+}
+
+struct LabUploadPackingTests {
+    @Test func packingReportsItsPhaseAndStopsWithTar() async throws {
+        let file = try labTemporaryFile(bytes: 2 * 1_024 * 1_024)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let reports = Reports()
+        let made = await Payload.make([file], onProgress: { reports.add($0) })
+        let archive = try made.get()
+        defer { try? FileManager.default.removeItem(at: archive) }
+        #expect(Payload.size(of: archive) > 2 * 1_024 * 1_024)
+        let seen = reports.all
+        #expect(!seen.isEmpty)
+        #expect(seen.allSatisfy { $0.phase == .packing })
+        // Nothing more once tar is done.
+        let count = seen.count
+        try await Task.sleep(nanoseconds: 700_000_000)
+        #expect(reports.all.count == count)
+    }
+}

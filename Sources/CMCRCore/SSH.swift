@@ -879,8 +879,10 @@ public struct UploadTarget: Sendable, Equatable {
 
 /// Packs local files/folders into one tar archive (preserves app bundles, symlinks and permissions).
 public enum Payload {
-    /// `handle` stops the packing (a large folder can take minutes) when the job is interrupted.
-    public static func make(_ items: [URL], handle: ProcessHandle? = nil) async -> Result<URL, Error> {
+    /// `handle` stops the packing (a large folder can take minutes) when the job is interrupted. `onProgress` gets
+    /// `.packing` with the archive's size so far, at once and then every half second while tar writes.
+    public static func make(_ items: [URL], handle: ProcessHandle? = nil,
+                            onProgress: TransferHandler? = nil) async -> Result<URL, Error> {
         struct PayloadError: LocalizedError {
             let message: String
             var errorDescription: String? { message }
@@ -894,9 +896,21 @@ public enum Payload {
             // the archive entry then extracts to the same name.
             args += ["-C", item.deletingLastPathComponent().path, "./" + item.lastPathComponent]
         }
+        // The size of the growing archive: no walk of the folder, which could take as long as packing it.
+        onProgress?(.packing(0))
+        let poller = onProgress.map { report in
+            Task.detached {
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    if Task.isCancelled { break }
+                    report(.packing(size(of: out)))
+                }
+            }
+        }
         let r = await ProcessRunner.run("/usr/bin/tar", args, handle: handle)
-        // scp -p keeps this mode on the iMac: the archive waits in its /tmp, readable by the logged-in student
-        // with the default 0644 (AUDIT PLI-02).
+        poller?.cancel()
+        // Private on this Mac too (the archive waits in the temporary folder while the upload runs); on the iMac the
+        // receiving script writes it 0600 into a 0700 folder (AUDIT PLI-02).
         if r.succeeded, chmod(out.path, 0o600) == 0 { return .success(out) }
         try? FileManager.default.removeItem(at: out)
         if r.cancelled || handle?.isCancelled == true { return .failure(PayloadError(message: "Przerwano pakowanie plików.")) }
