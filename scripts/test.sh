@@ -3,6 +3,7 @@
 #   scripts/test.sh          – everything
 #   scripts/test.sh --unit   – unit tests only
 # CMCR_TEST_TIMEOUT=<seconds> (default 720) limits the unit tests: a hung test is reported and killed (status 124).
+# SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=<n> (default: twice the CPU count) limits how many tests run at once.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 EXTRA=()
@@ -14,6 +15,14 @@ fi
 # The app's model tests (Tests/CMCRManagerTests) get a configuration folder, Keychain service, password and
 # update cache of their own; without them they are skipped, so they never touch the user's real ones.
 UNIT_HOME="$(mktemp -d /tmp/cmcr-unit.XXXXXX)"
+# Swift Testing starts every test at once. On a 3–4-core CI runner hundreds of tests spawning bash and ssh made the
+# tests with time limits fail at random (a 0.05 s sleep resumed seconds later), so at most twice the CPU count run
+# together; most tests wait on processes, so this barely lengthens a run. A Testing version without the variable
+# ignores it.
+if [ -z "${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-}" ]; then
+  CPUS="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+  export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=$(( CPUS * 2 ))
+fi
 trap 'rm -rf "$UNIT_HOME"' EXIT
 
 # Watchdog: a hung test must cost minutes, not the whole CI job. After CMCR_TEST_TIMEOUT seconds (default 720 = 12 min)
