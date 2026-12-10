@@ -453,6 +453,17 @@ final class SharedPayload: @unchecked Sendable {
         }
     }
 
+    /// `useIfAvailable` for a job of a lesson: the job shows the packing while it waits for the archive, and nothing
+    /// of it once `body` runs – the steps before the upload (waking the Mac) show their own output, not a frozen
+    /// „Pakowanie… 120 MB”, and so do the steps after materials that could not be packed (przegląd LAB-19).
+    @MainActor
+    func useIfAvailable(for job: Job, _ body: @MainActor (URL?, String?) async -> CommandResult) async -> CommandResult {
+        await useIfAvailable(handle: job.handle, onPacking: job.transferHandler) { url, failure in
+            job.packingEnded()
+            return await body(url, failure)
+        }
+    }
+
     func discard() {
         Task { await store.discard() }
     }

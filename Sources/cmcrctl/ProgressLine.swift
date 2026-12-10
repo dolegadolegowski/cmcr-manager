@@ -57,6 +57,17 @@ final class StatusLine: @unchecked Sendable {
         }
     }
 
+    /// A host's work ended (runHosts). Unless its archive arrived, it no longer takes part: an upload left half-way
+    /// (or a host that never started one) is neither shown as running – with its last speed and time left – nor
+    /// counted in the bytes for the rest of the run (przegląd LAB-11).
+    func finish(index: Int, host: String) {
+        guard enabled else { return }
+        lock.withLock {
+            if let entry = entries[index], entry.progress.isDone { return }
+            entries[index] = (host, .stopped(after: entries[index]?.progress))
+        }
+    }
+
     /// Runs `body` (a write of other output) with the line erased, so the two never share a line.
     func around(_ body: () -> Void) {
         guard enabled else { return body() }

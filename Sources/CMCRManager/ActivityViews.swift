@@ -242,8 +242,14 @@ struct ActivityTransferStatus: View {
                 .monospacedDigit()
         } else {
             ProgressView().controlSize(.small)
-            Text(job.transfer.map { $0.isDone ? text : "\(text) – \($0.shortText)" } ?? text)
+            Text(job.transfer.map { Self.caption(text, $0) } ?? text)
         }
+    }
+
+    /// The text beside the spinner: „Wysyłanie „X”… – Pakowanie… 1,2 GB” while something is on its way, the plain text
+    /// once the upload is done or stopped (przegląd LAB-12).
+    static func caption(_ text: String, _ t: TransferProgress) -> String {
+        t.isActive ? "\(text) – \(t.shortText)" : text
     }
 
     static func line(_ text: String, _ t: TransferProgress) -> String {

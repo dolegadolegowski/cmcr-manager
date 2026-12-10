@@ -13,6 +13,10 @@ public struct TransferProgress: Sendable, Equatable {
         case finishing
         /// The Mac has the whole archive.
         case done(elapsed: TimeInterval)
+        /// Nothing is on its way any more and the Mac does not have the archive: the upload or the packing failed or
+        /// was interrupted. Not shown and not counted (no speed, no time left), so a dropped upload does not stay on
+        /// screen as if it were still running (przegląd LAB-11, LAB-12).
+        case stopped
     }
 
     public var phase: Phase
@@ -33,6 +37,11 @@ public struct TransferProgress: Sendable, Equatable {
 
     public static func packing(_ bytes: Int64) -> TransferProgress { TransferProgress(phase: .packing, sent: bytes, total: 0) }
 
+    /// The upload (or packing) ended without the archive reaching the Mac; `last` is what was reported before.
+    public static func stopped(after last: TransferProgress?) -> TransferProgress {
+        TransferProgress(phase: .stopped, sent: last?.sent ?? 0, total: last?.total ?? 0)
+    }
+
     /// 0…1; 0 while the total is unknown.
     public var fraction: Double {
         guard total > 0 else { return 0 }
@@ -47,6 +56,9 @@ public struct TransferProgress: Sendable, Equatable {
 
     public var isSending: Bool { phase == .sending }
     public var isDone: Bool { if case .done = phase { return true }; return false }
+    public var isStopped: Bool { phase == .stopped }
+    /// Packing, sending or finishing: something is on its way to the Mac now.
+    public var isActive: Bool { !isDone && !isStopped }
 
     /// One line for a table cell, a tooltip or a status bar:
     /// „45,2 MB z 120 MB · 38% · 11,3 MB/s · ok. 7 s”, „Pakowanie… 1,2 GB”, „Kończenie przesyłania…”.
@@ -58,6 +70,8 @@ public struct TransferProgress: Sendable, Equatable {
             return TransferText.finishing
         case .done:
             return finishedLine
+        case .stopped:
+            return TransferText.stopped
         case .sending:
             var parts = ["\(TransferText.bytes(sent)) z \(TransferText.bytes(total))", "\(percent)%"]
             if let bytesPerSecond { parts.append(TransferText.rate(bytesPerSecond)) }
@@ -81,6 +95,7 @@ public typealias TransferHandler = @Sendable (TransferProgress) -> Void
 /// Finder shows sizes), so the app, cmcrctl and the tests always print the same text.
 public enum TransferText {
     public static let finishing = "Kończenie przesyłania…"
+    public static let stopped = "Wysyłanie przerwane"
 
     /// „950 B”, „950 KB”, „8,4 MB”, „120 MB”, „1,2 GB”.
     public static func bytes(_ n: Int64) -> String {
@@ -126,9 +141,10 @@ public enum TransferText {
     /// hosts the command runs on. One host: „↑ imac03  45,2 MB z 120 MB (38%) · 11,3 MB/s · ok. 7 s”; several:
     /// „↑ 6 z 12 komputerów · 1,2 GB z 3,6 GB (33%) · 38,4 MB/s · ok. 1 min 05 s” (6 sending now). Host names are
     /// escaped, so a name from hosts.json cannot send escape sequences to the terminal. nil when nothing is running.
+    /// A host whose upload stopped (failed, interrupted) is neither running nor counted in the bytes (przegląd LAB-11).
     public static func statusLine(_ entries: [(host: String, progress: TransferProgress)], hostCount: Int,
                                   width: Int) -> String? {
-        let active = entries.filter { !$0.progress.isDone }
+        let active = entries.filter { $0.progress.isActive }
         guard let first = active.first else { return nil }
         var text: String
         if hostCount <= 1 && active.count == 1 {
@@ -175,13 +191,16 @@ public struct TransferTotals: Sendable, Equatable {
 
     /// `entries`: the transfers seen so far (nil: a host that has not started); `hosts`: how many hosts take part.
     /// A host that has not started counts with the average archive size of the others – the same archive for every
-    /// host in most batches, so the total is „archive size × computers” from the start.
+    /// host in most batches, so the total is „archive size × computers” from the start. A host whose upload stopped
+    /// (failed, interrupted) no longer takes part: neither its bytes nor its last speed count (przegląd LAB-11).
     public init(_ entries: [TransferProgress?], hosts: Int) {
-        let known = entries.compactMap { $0 }.filter { $0.total > 0 }
-        let packing = entries.compactMap { $0 }.filter { $0.phase == .packing }
+        let stopped = entries.filter { $0?.isStopped == true }.count
+        let live = entries.compactMap { $0 }.filter { !$0.isStopped }
+        let known = live.filter { $0.total > 0 }
+        let packing = live.filter { $0.phase == .packing }
         sent = known.reduce(0) { $0 + ($1.isDone ? $1.total : min($1.sent, $1.total)) }
         let knownTotal = known.reduce(Int64(0)) { $0 + $1.total }
-        let missing = max(0, hosts - known.count)
+        let missing = max(0, hosts - stopped - known.count)
         total = knownTotal + (known.isEmpty ? 0 : knownTotal / Int64(known.count) * Int64(missing))
         let speeds = known.filter(\.isSending).compactMap(\.bytesPerSecond)
         bytesPerSecond = speeds.isEmpty ? nil : speeds.reduce(0, +)
@@ -206,6 +225,39 @@ public struct TransferTotals: Sendable, Equatable {
         if let r = bytesPerSecond { text += " · łącznie \(TransferText.rate(r))" }
         if let e = eta { text += " · \(TransferText.eta(e))" }
         return text
+    }
+}
+
+/// Passes one upload's progress on (`Operations.send`) and ends it with `.stopped`, once: when the operation is
+/// interrupted (a cancel action – ssh and its shared connection can take a second more to let go) or the upload
+/// failed. After that nothing but `.done` goes through (the Mac confirmed the archive just as the stop came), so a
+/// last „11,3 MB/s” written meanwhile cannot bring the upload back on screen (przegląd LAB-11, LAB-12).
+final class UploadProgressRelay: @unchecked Sendable {
+    private let lock = NSLock()
+    private let forward: TransferHandler?
+    private var last: TransferProgress?
+    private var stopped = false
+
+    init(_ forward: TransferHandler?) { self.forward = forward }
+
+    /// The newest progress passed on.
+    var latest: TransferProgress? { lock.withLock { last } }
+
+    func report(_ p: TransferProgress) {
+        // Forwarded under the lock: a report and the stop never overtake each other on their way to the handler.
+        lock.withLock {
+            if stopped && !p.isDone { return }
+            last = p
+            forward?(p)
+        }
+    }
+
+    func stop() {
+        lock.withLock {
+            guard !stopped, last?.isDone != true else { return }
+            stopped = true
+            forward?(.stopped(after: last))
+        }
     }
 }
 

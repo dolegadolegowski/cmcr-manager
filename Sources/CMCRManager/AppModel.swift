@@ -142,11 +142,19 @@ final class Job: ObservableObject, Identifiable, @unchecked Sendable {
         onTransferChange?()
     }
 
+    /// Main thread: the archive this job waited for is ready (or could not be made) and its upload has not begun – the
+    /// packing („Pakowanie… 120 MB”) is over, also a report still on its way to the main thread (przegląd LAB-19).
+    func packingEnded() {
+        transferInbox.dropPacking()
+        if transfer?.phase == .packing || transfer?.isStopped == true { setTransfer(nil) }
+    }
+
     /// What the Wynik column shows while the job runs: the upload (bar and „45,2 MB z 120 MB · 38% · 11,3 MB/s ·
     /// ok. 7 s”, or „Pakowanie… 1,2 GB” / „Kończenie przesyłania…”) until the Mac has the archive, then the last
-    /// output line („→ Rozpakowywanie na komputerze…”).
+    /// output line („→ Rozpakowywanie na komputerze…”). An upload that failed or was interrupted shows the last line
+    /// too, also while its partial archive is being removed (przegląd LAB-12).
     var runningDisplay: (text: String, fraction: Double?) {
-        if let t = transfer, !t.isDone { return (t.shortText, t.isSending ? t.fraction : nil) }
+        if let t = transfer, t.isActive { return (t.shortText, t.isSending ? t.fraction : nil) }
         return (lastLine, nil)
     }
 
@@ -220,9 +228,11 @@ final class Batch: ObservableObject, Identifiable, @unchecked Sendable {
     }
 
     /// Bytes over the whole batch while it uploads: the archive size × the Macs that take part (queued ones counted
-    /// with the size of the others), nil when no job uploads anything. Skipped Macs, and Macs that failed or were
-    /// interrupted before they had the archive, are left out; so are Macs that finished without an upload (nothing
-    /// to send to them).
+    /// with the size of the others). nil when nothing is on its way (packing, sending, finishing) – before the first
+    /// upload, and once every archive reached its Mac while the installers, the unpacking or the lesson steps still
+    /// run: the views then show the finished-computers bar again (przegląd LAB-10). Skipped Macs, and Macs that
+    /// failed or were interrupted before they had the archive, are left out; so are Macs that finished without an
+    /// upload (nothing to send to them).
     var transferTotals: TransferTotals? {
         guard jobs.contains(where: { $0.transfer != nil }) else { return nil }
         let taking = jobs.filter { job in
@@ -233,7 +243,8 @@ final class Batch: ObservableObject, Identifiable, @unchecked Sendable {
             case .queued, .running: return true
             }
         }
-        return TransferTotals(taking.map(\.transfer), hosts: taking.count)
+        let totals = TransferTotals(taking.map(\.transfer), hosts: taking.count)
+        return totals.active > 0 ? totals : nil
     }
 
     /// „Wysłano 1,2 GB z 3,6 GB (33%) · łącznie 38,4 MB/s · ok. 1 min 05 s · w toku: 6 z 12 komputerów”.
@@ -308,6 +319,13 @@ final class TransferInbox: @unchecked Sendable {
             hopScheduled = false
             defer { latest = nil }
             return latest
+        }
+    }
+
+    /// Forgets a packing report not yet taken (`Job.packingEnded`); a hop already scheduled then hands over nothing.
+    func dropPacking() {
+        lock.withLock {
+            if let p = latest, p.phase == .packing || p.isStopped { latest = nil }
         }
     }
 }

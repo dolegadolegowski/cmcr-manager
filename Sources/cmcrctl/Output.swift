@@ -227,6 +227,7 @@ func runHosts(_ targets: [Machine], jobs: Int, prefixLines: Bool,
             let io = HostIO(host: host, index: i, sink: sink, prefixLines: prefixLines)
             group.addTask {
                 let code = await body(io)
+                StatusLine.shared.finish(index: i, host: host.name)
                 io.close()
                 sink.finish(i)
                 return (i, code)

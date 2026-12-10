@@ -1444,3 +1444,18 @@ wc() {
   [ "$*" = -c ] && [ -e "${CMCR_E2E_WORK:-/nonexistent}/speed.slow-up" ] && sleep "$(cat "$CMCR_E2E_WORK/speed.slow-up")"
   command wc "$@"
 }
+
+# ---------------------------------------------------------------- lab upload, review fixes (przegląd LAB-11)
+# With $CMCR_E2E_WORK/slow.rm-upload (seconds) when the session starts: removing an upload folder
+# (rm -rf -- /tmp/cmcr-up-…, the cleanup after an interrupted upload) first waits that long, logging „rm-upload:
+# pauza”, so a test can watch cmcrctl's status line while the partial archive is removed. Without the file rm is
+# not touched.
+if [ -e "${CMCR_E2E_WORK:-/nonexistent}/slow.rm-upload" ]; then
+  rm() {
+    if [ "$#" = 3 ] && [ "$1" = -rf ] && [ "$2" = -- ]; then
+      case "$3" in /tmp/cmcr-up-*) _e2e_slow rm-upload ;; esac
+    fi
+    command rm "$@"
+  }
+  export -f rm 2>/dev/null
+fi

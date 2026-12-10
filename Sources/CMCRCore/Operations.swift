@@ -28,19 +28,22 @@ public enum Operations {
                      onProgress: TransferHandler?) async -> (UploadTarget, CommandResult) {
         let target = UploadTarget.make()
         onOutput?(.stdout, Data("\(what) \(TransferText.bytes(Payload.size(of: payload)))…\n".utf8))
-        let last = Locked<TransferProgress?>(nil)
+        // Interrupted or failed: the progress ends with `.stopped` – at once on „Przerwij”/Ctrl-C, not only after ssh
+        // and its shared connection let go and the partial archive was removed – so the app and cmcrctl stop showing
+        // the last speed and time left (przegląd LAB-11, LAB-12).
+        let relay = UploadProgressRelay(onProgress)
+        let stopOnCancel = handle?.addCancelAction { relay.stop() }
         let up = await SSH.upload(payload, to: target, on: host, password: password, settings: settings,
-                                  handle: handle, onProgress: { p in
-                                      last.withValue { $0 = p }
-                                      onProgress?(p)
-                                  }, onOutput: onOutput)
+                                  handle: handle, onProgress: { relay.report($0) }, onOutput: onOutput)
+        if let stopOnCancel { handle?.removeCancelAction(stopOnCancel) }
         guard up.succeeded else {
+            relay.stop()
             if uploadMayHaveStarted(up) {
                 await discardUpload(target, on: host, password: password, settings: settings)
             }
             return (target, up)
         }
-        if let done = last.withValue({ $0 }), done.isDone {
+        if let done = relay.latest, done.isDone {
             onOutput?(.stdout, Data((done.finishedLine + "\n").utf8))
         }
         return (target, up)
