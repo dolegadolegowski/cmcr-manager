@@ -288,6 +288,42 @@ private func lineCount(_ url: URL) -> Int {
     #expect(all.stdoutText.contains("./Library/x.bin"))
 }
 
+/// Review LAB-09: bsdtar matches an --exclude pattern at the start of any path component unless it begins with „^”, so
+/// „./Library” of a project in the collected folder itself also dropped Assets/Library, a file called Assets/Temp and
+/// Other/<projekt>/Library – student work missing from the teacher's copy without a word in the log.
+@Test func unityCacheExclusionsAreAnchoredAtTheCollectedFolder() async throws {
+    let root = try labDir()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let solo = root.appendingPathComponent("MojaGra")
+    try write("p", solo.appendingPathComponent("ProjectSettings/ProjectVersion.txt"))
+    try write("a", solo.appendingPathComponent("Assets/Gracz.cs"))
+    for cache in CollectOptions.unityCacheFolders {
+        try write("x", solo.appendingPathComponent("\(cache)/cache.bin"))
+    }
+    let work = ["Assets/Library/Narzedzia.cs", "Assets/Temp", "Assets/Skrypty/Logs/Dziennik.cs", "Assets/obj/model.obj",
+                "Kopie/Library/stara.txt", "Gra/Kopie/Gra/Library/zostaje.txt", "Gra/Assets/Library/moj.cs"]
+    for file in work { try write("w", solo.appendingPathComponent(file)) }
+    // A nested project whose relative path repeats deeper in the tree.
+    try write("p", solo.appendingPathComponent("Gra/ProjectSettings/p.asset"))
+    try write("x", solo.appendingPathComponent("Gra/Library/cache.bin"))
+    let packed = root.appendingPathComponent("packed.bin")
+    for compress in [false, true] {
+        let r = await runLocally(Scripts.pullArchive(source: solo.path, asRoot: false,
+                                                     options: CollectOptions(compress: compress, skipUnityCaches: true)),
+                                 in: root, stdoutFile: packed)
+        #expect(r.succeeded, "\(r.stderrText)")
+        let list = await ProcessRunner.run("/usr/bin/tar", ["-tf", packed.path])
+        let names = Set(list.stdoutText.split(separator: "\n").map(String.init))
+        for file in work + ["Assets/Gracz.cs", "ProjectSettings/ProjectVersion.txt"] {
+            #expect(names.contains("./\(file)"), "\(file) is student work (compress: \(compress))")
+        }
+        for cache in CollectOptions.unityCacheFolders {
+            #expect(!names.contains { $0.hasPrefix("./\(cache)/") }, "\(cache) was collected")
+        }
+        #expect(!names.contains { $0.hasPrefix("./Gra/Library/") }, "the nested project's Library was collected")
+    }
+}
+
 @Test func skippingUnityCachesIsOffUnlessChosen() throws {
     #expect(!CollectOptions().skipUnityCaches)
     #expect(!LessonEndConfig().collectSkipUnityCaches)

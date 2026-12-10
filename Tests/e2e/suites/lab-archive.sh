@@ -160,3 +160,20 @@ out="$(CMCR_PASSWORD="$PASSWORD" script -q /dev/null "$CTL" collect 1 --from "$S
 expect "lab-archive: postęp czyszczenia w terminalu" "$out" "imac01: Czyszczenie u ucznia: 0 z 300 plików"
 expect_not "lab-archive: znaczniki postępu nie trafiają do terminala" "$out" "CMCR-PROGRESS"
 [ -z "$(ls -A "$S5")" ] && pass "lab-archive: folder opróżniony (z terminalem)" || fail "lab-archive: folder z terminalem" "$out"
+
+section "Zbierz prace – pominięcie Unity tylko w samym projekcie (przegląd LAB-09)"
+# The collected folder is itself a Unity project: only its own Library/Temp/Logs/obj stay out, not folders or files
+# with those names deeper in the tree (bsdtar --exclude matches at any path component without a leading „^”).
+S6="$LA/MojaGra"
+mkdir -p "$S6/Assets/Library" "$S6/Assets/Skrypty/Logs" "$S6/ProjectSettings" "$S6/Library" "$S6/Temp" "$S6/Kopie/Library"
+echo "kod" > "$S6/Assets/Library/Narzedzia.cs"; echo "log" > "$S6/Assets/Skrypty/Logs/Dziennik.cs"
+echo "plik" > "$S6/Assets/Temp"; echo "stara" > "$S6/Kopie/Library/stara.txt"
+echo "v" > "$S6/ProjectSettings/ProjectVersion.txt"; echo "cache" > "$S6/Library/ArtifactDB"; echo "t" > "$S6/Temp/t"
+out="$(ctlpw collect 1 --from "$S6" --to "$LA/mojagra-zebrane" --no-date --skip-unity-cache)"; code=$?
+expect_code "lab-archive: projekt w zbieranym folderze – kod 0" "$code" 0 "$out"
+C6="$LA/mojagra-zebrane/imac01"
+[ -f "$C6/Assets/Library/Narzedzia.cs" ] && [ -f "$C6/Assets/Skrypty/Logs/Dziennik.cs" ] && [ -f "$C6/Assets/Temp" ] \
+  && [ -f "$C6/Kopie/Library/stara.txt" ] && pass "lab-archive: Library/Logs/Temp głębiej w drzewie zebrane" \
+  || fail "lab-archive: pominięto pracę ucznia poza folderami podręcznymi" "$(find "$C6" 2>&1)"
+[ ! -e "$C6/Library" ] && [ ! -e "$C6/Temp" ] && [ -f "$C6/ProjectSettings/ProjectVersion.txt" ] \
+  && pass "lab-archive: Library i Temp samego projektu pominięte" || fail "lab-archive: zebrano foldery podręczne projektu" "$(find "$C6" 2>&1)"
