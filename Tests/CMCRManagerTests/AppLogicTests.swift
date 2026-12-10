@@ -96,6 +96,9 @@ struct AppLogicTests {
         #expect(model.hasRunningWork)
         #expect(model.sleepActivity != nil)
         let delegate = AppDelegate()
+        // The delegate reads AppModel.shared, which every AppModel created by a suite running in parallel takes
+        // over; set it right before each synchronous call (no await in between, all on the main actor).
+        AppModel.shared = model
         #expect(!delegate.applicationShouldTerminateAfterLastWindowClosed(NSApplication.shared),
                 "zamknięcie okna podczas odliczania zakończyłoby aplikację bez wykonania kroków")
         let question = try #require(model.quitQuestion(quittingForUpdate: false))
@@ -105,6 +108,7 @@ struct AppLogicTests {
         #expect(await AppTestEnvironment.wait { run.finished })
         #expect(!model.hasRunningWork)
         #expect(model.sleepActivity == nil)
+        AppModel.shared = model
         #expect(delegate.applicationShouldTerminateAfterLastWindowClosed(NSApplication.shared))
         #expect(model.quitQuestion(quittingForUpdate: false) == nil)
     }
