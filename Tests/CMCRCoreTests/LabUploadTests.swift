@@ -164,3 +164,79 @@ struct LabUploadMeterTests {
         #expect(line.hasSuffix("…"))
     }
 }
+
+/// Byte counts reported by the feeder, from its thread.
+private final class Counts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [Int64] = []
+    func add(_ n: Int64) { lock.withLock { values.append(n) } }
+    var all: [Int64] { lock.withLock { values } }
+}
+
+private func labTemporaryFile(bytes: Int) throws -> URL {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("cmcr-labupload-\(UUID().uuidString)")
+    var data = Data(count: bytes)
+    data.withUnsafeMutableBytes { buf in
+        for i in 0..<buf.count { buf[i] = UInt8(truncatingIfNeeded: (i &* 2_654_435_761) >> 7) }
+    }
+    try data.write(to: url)
+    return url
+}
+
+@Suite(.serialized)
+struct LabUploadStdinStreamTests {
+    @Test func prefixAndFileArriveByteForByteWithAMonotonicCount() async throws {
+        let size = 5 * 1_024 * 1_024 + 123
+        let file = try labTemporaryFile(bytes: size)
+        let out = file.appendingPathExtension("out")
+        defer { try? FileManager.default.removeItem(at: file); try? FileManager.default.removeItem(at: out) }
+        let counts = Counts()
+        let r = await ProcessRunner.run("/bin/sh", ["-c", "IFS= read -r x; [ \"$x\" = haslo ] || exit 9; cat"],
+                                        stdinStream: StdinStream(prefix: Data("haslo\n".utf8), file: file,
+                                                                 onWritten: { counts.add($0) }),
+                                        stdoutFile: out, timeout: 60)
+        #expect(r.exitCode == 0)
+        #expect(try Data(contentsOf: out) == (try Data(contentsOf: file)))
+        let seen = counts.all
+        #expect(seen.count > 1)                                  // chunked, not one write
+        #expect(seen == seen.sorted())
+        #expect(seen.last == Int64(size))
+    }
+
+    @Test func aChildThatDoesNotReadDoesNotHangTheFeeder() async throws {
+        let file = try labTemporaryFile(bytes: 8 * 1_024 * 1_024)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let start = Date()
+        let r = await ProcessRunner.run("/usr/bin/true", [], stdinStream: StdinStream(file: file), timeout: 30)
+        #expect(r.exitCode == 0)
+        #expect(!r.timedOut)
+        #expect(Date().timeIntervalSince(start) < 20)
+    }
+
+    @Test func cancellingStopsTheFeederAndTheChild() async throws {
+        let size = 16 * 1_024 * 1_024
+        let file = try labTemporaryFile(bytes: size)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let handle = ProcessHandle()
+        let counts = Counts()
+        // The child reads slowly: the pipe fills and the feeder blocks until the cancel ends the child.
+        let task = Task {
+            await ProcessRunner.run("/bin/sh", ["-c", "while :; do head -c 65536 >/dev/null || exit; sleep 0.05; done"],
+                                    stdinStream: StdinStream(file: file, onWritten: { counts.add($0) }),
+                                    timeout: 60, handle: handle)
+        }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        handle.cancel()
+        let r = await task.value
+        #expect(r.cancelled)
+        #expect((counts.all.last ?? 0) < Int64(size))
+    }
+
+    @Test func aMissingFileClosesStdinAfterThePrefix() async {
+        let r = await ProcessRunner.run("/bin/cat", [], stdinStream: StdinStream(
+            prefix: Data("tylko-prefiks\n".utf8), file: URL(fileURLWithPath: "/nonexistent/cmcr-\(UUID().uuidString)")),
+            timeout: 30)
+        #expect(r.exitCode == 0)
+        #expect(r.stdoutText == "tylko-prefiks\n")
+    }
+}
