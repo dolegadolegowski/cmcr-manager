@@ -278,9 +278,10 @@ struct HostGateTests {
         #expect(await gate.acquire("k"))
         let start = Date()
         #expect(!(await gate.acquire("k", timeout: 0.2)))
-        // Generous: on a busy CI runner the waiting task may resume seconds after the timer fires (12.4 s on
-        // macos-15-intel with all suites in parallel). A wait that never ended would still fail.
-        #expect(Date().timeIntervalSince(start) < 30)
+        // Generous: on a busy CI runner the waiting task may resume long after the timer fires (27 s of 30 seen on
+        // macos-15-intel with all suites in parallel). Without the timeout the wait would never end, so any finite
+        // limit still tells them apart.
+        #expect(Date().timeIntervalSince(start) < 120)
         let handle = ProcessHandle()
         Task {
             try? await Task.sleep(nanoseconds: 100_000_000)
@@ -318,7 +319,62 @@ private final class SilentListener {
         port = Int(UInt16(bigEndian: addr.sin_port))
     }
 
-    deinit { close(fd) }
+    /// How long each TCP connection to the port stayed open, in the order they came; nil while still open. Measured
+    /// on threads of its own, from the client's side of things: ssh closes when its ConnectTimeout runs out or when it
+    /// is stopped – a busy cooperative pool in the test process does not stretch it.
+    func connectionTimes() -> [TimeInterval?] { watcher.times() }
+    private let watcher = Watcher()
+
+    /// Starts accepting (and timing) connections; without it they wait unanswered in the backlog. The watching thread
+    /// owns the socket from then on and closes it once the listener is gone (never while it may still accept on it).
+    func watch() { watcher.start(fd) }
+
+    /// Waits until every connection so far has closed (at most `limit` seconds) and returns their times.
+    func closedConnectionTimes(limit: TimeInterval = 60) async -> [TimeInterval?] {
+        let end = Date().addingTimeInterval(limit)
+        while Date() < end, connectionTimes().contains(where: { $0 == nil }) {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        return connectionTimes()
+    }
+
+    deinit { if !watcher.stop() { close(fd) } }
+
+    private final class Watcher: @unchecked Sendable {
+        private let lock = NSLock()
+        private var list: [TimeInterval?] = []
+        private var started = false, stopped = false
+
+        func times() -> [TimeInterval?] { lock.lock(); defer { lock.unlock() }; return list }
+
+        /// Whether a thread watches (and so closes) the socket.
+        func stop() -> Bool { lock.lock(); defer { lock.unlock() }; stopped = true; return started }
+
+        private var isStopped: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
+
+        func start(_ fd: Int32) {
+            lock.lock(); defer { lock.unlock() }
+            guard !started else { return }
+            started = true
+            Thread.detachNewThread { [self] in
+                defer { close(fd) }
+                while !isStopped {
+                    var p = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                    guard poll(&p, 1, 100) > 0 else { continue }
+                    let c = accept(fd, nil, nil)
+                    if c < 0 { continue }
+                    let opened = Date()
+                    lock.lock(); let index = list.count; list.append(nil); lock.unlock()
+                    Thread.detachNewThread { [self] in
+                        var byte: UInt8 = 0
+                        while read(c, &byte, 1) > 0 {}
+                        close(c)
+                        lock.lock(); list[index] = Date().timeIntervalSince(opened); lock.unlock()
+                    }
+                }
+            }
+        }
+    }
 }
 
 private final class OutputLog: @unchecked Sendable {
@@ -328,12 +384,16 @@ private final class OutputLog: @unchecked Sendable {
     var text: String { lock.lock(); defer { lock.unlock() }; return String(decoding: data, as: UTF8.self) }
 }
 
+/// What reached the silent Mac is measured on its side – which connections came and how long each stayed open – not
+/// by the test's wall time, which a busy CI run stretched past any limit below the 30 s that told the cases apart
+/// (28.6 s against 25 s). ConnectTimeout is long (300 s), so an ssh that was not stopped stays open for minutes.
 struct SessionStartTests {
-    private let settings = SSHSettings(connectTimeout: 30, extraOptions: ["UserKnownHostsFile=/dev/null"],
+    private let settings = SSHSettings(connectTimeout: 300, extraOptions: ["UserKnownHostsFile=/dev/null"],
                                        askpassPath: "/tmp/askpass", reuseConnections: false)
 
     @Test func cancelBeforeTheCommandStartedNeedsNoRemoteStop() async throws {
         let listener = try #require(SilentListener())
+        listener.watch()
         let host = Machine(name: "cisza", address: "127.0.0.1", user: "nikt", port: listener.port)
         let handle = ProcessHandle()
         let log = OutputLog()
@@ -348,13 +408,19 @@ struct SessionStartTests {
         #expect(r.cancelled)
         #expect(log.text.contains("Polecenie nie zostało uruchomione"))
         #expect(!log.text.contains("zatrzymać"))
-        // A remote stop would itself wait for the silent port (ConnectTimeout 30 s, OperationTimeout.cancel 30 s);
-        // 25 s stays below that and leaves room for a busy CI runner (17.6 s seen on macos-15-intel).
-        #expect(Date().timeIntervalSince(start) < 25)
+        // The session's ssh, stopped by the cancel instead of waiting out its ConnectTimeout (300 s; when the cancel
+        // comes depends on the test's scheduling, hence the wide margin), then only a short try to stop the job on
+        // the Mac: ConnectTimeout 3 s, no retry – ssh's own clock, not one that waits for the silent port (30 s+).
+        let times = await listener.closedConnectionTimes()
+        #expect(times.count == 2, "\(times)")
+        #expect((times.first ?? nil).map { $0 < 120 } == true, "\(times)")
+        #expect((times.last ?? nil).map { $0 < 15 } == true, "\(times)")
+        #expect(Date().timeIntervalSince(start) < 150)
     }
 
     @Test func aTimeoutBeforeTheStartNeedsNoRemoteStop() async throws {
         let listener = try #require(SilentListener())
+        listener.watch()
         let host = Machine(name: "cisza", address: "127.0.0.1", user: "nikt", port: listener.port)
         let handle = ProcessHandle()
         let log = OutputLog()
@@ -364,8 +430,12 @@ struct SessionStartTests {
         #expect(r.timedOut)
         #expect(!log.text.contains("zatrzymać"))
         #expect(!r.stderrText.contains("▸"))
-        // As above: below the 30 s of a remote stop, with room for a busy CI runner (15.4 s seen on macos-15-intel).
-        #expect(Date().timeIntervalSince(start) < 25)
+        // Only the session's own ssh, ended by the 1 s limit (not its 300 s ConnectTimeout); no try to stop anything
+        // on the Mac.
+        let times = await listener.closedConnectionTimes()
+        #expect(times.count == 1, "\(times)")
+        #expect((times.first ?? nil).map { $0 < 120 } == true, "\(times)")
+        #expect(Date().timeIntervalSince(start) < 150)
     }
 
     @Test func portProbeTellsAnsweringMacsApart() async throws {

@@ -525,6 +525,18 @@ private final class P2SilentListener {
         port = Int(UInt16(bigEndian: addr.sin_port))
     }
 
+    /// TCP connections made to the port so far: accepted at once without blocking (the kernel completes them although
+    /// nobody answers, and keeps them also after the client went away).
+    func connections() -> Int {
+        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+        while case let c = accept(fd, nil, nil), c >= 0 {
+            accepted += 1
+            close(c)
+        }
+        return accepted
+    }
+    private var accepted = 0
+
     deinit { close(fd) }
 }
 
@@ -535,7 +547,7 @@ struct P2CancelBeforeTheMarkerTests {
     @Test func aCancelWhileStillLoggingInThroughASharedConnectionNeedsNoRemoteStop() async throws {
         let listener = try #require(P2SilentListener())
         let host = Machine(name: "cisza", address: "127.0.0.1", user: "nikt", port: listener.port)
-        let settings = SSHSettings(connectTimeout: 30, extraOptions: ["UserKnownHostsFile=/dev/null"],
+        let settings = SSHSettings(connectTimeout: 300, extraOptions: ["UserKnownHostsFile=/dev/null"],
                                    askpassPath: "/tmp/askpass", reuseConnections: true)
         try #require(SSH.controlDirectory() != nil)
         let handle = ProcessHandle()
@@ -552,10 +564,11 @@ struct P2CancelBeforeTheMarkerTests {
         #expect(r.cancelled)
         #expect(text.contains("Polecenie nie zostało uruchomione"), "\(text)")
         #expect(!text.contains("zatrzymać"))
-        // A remote stop would log in to the silent listener and wait for ConnectTimeout (30 s here) and
-        // OperationTimeout.cancel (30 s); 25 s stays below that and leaves room for a busy CI runner (3.6 s seen on
-        // GitHub Actions, up to 17.6 s for the same wait in SessionStartTests on macos-15-intel).
-        #expect(Date().timeIntervalSince(start) < 25, "bez próby łączenia się, by zatrzymać polecenie")
+        // A remote stop would connect to the silent listener a second time. Counted there, not by the wall time,
+        // which a busy CI run stretched close to any limit below the stop's own 30 s (35 s for the whole test on
+        // macos-15-intel). The session's ssh (ConnectTimeout 300 s) was stopped by the cancel, not by its timeout.
+        #expect(listener.connections() == 1, "bez próby łączenia się, by zatrzymać polecenie")
+        #expect(Date().timeIntervalSince(start) < 150)
     }
 }
 
