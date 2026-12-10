@@ -261,7 +261,7 @@ struct UpdatesView: View {
                 Button {
                     confirmCaskQuit(app, on: open)
                 } label: {
-                    Label("Zamknij i aktualizuj…", systemImage: "xmark.app").foregroundStyle(.red)
+                    Label("Zamknij i aktualizuj…", systemImage: "xmark.circle").foregroundStyle(.red)
                 }
                 .help("Zamyka \(app.title) u uczniów na tych komputerach („Zakończ”, po 30 s SIGTERM) i aktualizuje je. Pyta o zgodę.")
             }
