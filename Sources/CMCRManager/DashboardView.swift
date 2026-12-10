@@ -41,6 +41,7 @@ struct DashboardRow: Identifiable {
 struct DashboardView: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject private var classroom = ClassroomModel.shared
+    @ObservedObject private var wifi = WiFiModel.shared
     @ViewState private var sortOrder = [KeyPathComparator(\DashboardRow.name, comparator: .localizedStandard)]
     @ViewState private var columns = TableColumnCustomization<DashboardRow>()
     @ViewState private var columnsLoaded = false
@@ -81,6 +82,7 @@ struct DashboardView: View {
         }
         .sheet(isPresented: $showRename) { RenameComputersSheet() }
         .sheet(isPresented: $showVersions) { AppVersionsSheet() }
+        .modifier(WiFiDialogs())
         .onAppear(perform: loadColumns)
         .onChange(of: columns) { _, new in saveColumns(new) }
     }
@@ -127,6 +129,14 @@ struct DashboardView: View {
                 } label: {
                     Label("Zmień nazwy komputerów…", systemImage: "pencil")
                 }
+                Button {
+                    wifi.forgetOthers(model, model.selectedMachines)
+                } label: {
+                    Label("Zapomnij inne sieci Wi‑Fi…", systemImage: "wifi.slash")
+                }
+                .disabled(model.settings.labWiFi.isEmpty)
+                .help(model.settings.labWiFi.isEmpty ? "Najpierw ustaw sieć Wi‑Fi pracowni w Ustawieniach"
+                      : "Usuń z zaznaczonych iMaców zapamiętane sieci Wi‑Fi inne niż sieć pracowni – najpierw pokaże listę")
             }
             .disabled(model.selection.isEmpty)
             Section("Raporty") {
@@ -158,6 +168,8 @@ struct DashboardView: View {
         let users = rows.filter { !$0.user.isEmpty && known($0) == .online }
         let problems = rows.filter { [.authFailed, .error].contains(known($0)) }
         let lowDisk = rows.filter(\.lowDisk)
+        let lab = model.settings.labWiFi
+        let otherWiFi = lab.isEmpty ? [] : rows.filter { known($0) == .online && wifi.state(model, $0.machine).isMismatch(lab: lab) }
         let all = Group {
             tile("Włączone", "\(online.count) z \(rows.count)", "checkmark", .green, online,
                  help: "Zaznacz komputery, które są włączone i odpowiadają")
@@ -171,6 +183,10 @@ struct DashboardView: View {
             tile("Mało miejsca na dysku", "\(lowDisk.count)", "externaldrive.fill",
                  lowDisk.isEmpty ? .gray : .orange, lowDisk,
                  help: "Zaznacz komputery, na których zostało mniej niż \(Int(DashboardRow.lowDiskGB)) GB wolnego miejsca")
+            if !lab.isEmpty {
+                tile("Inna sieć Wi‑Fi", "\(otherWiFi.count)", "wifi.exclamationmark", otherWiFi.isEmpty ? .gray : .orange, otherWiFi,
+                     help: "Zaznacz komputery połączone z inną siecią Wi‑Fi niż sieć pracowni „\(lab)”")
+            }
         }
         // One row when there is room; with the inspector open in a small window, two or three rows.
         return ViewThatFits(in: .horizontal) {
