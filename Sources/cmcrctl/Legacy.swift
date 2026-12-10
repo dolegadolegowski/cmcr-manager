@@ -118,10 +118,7 @@ enum ExtraCommands {
         // Answered before anything else: without a host list most of these commands would otherwise run on
         // every Mac (`lock --help` used to lock the whole lab).
         if ModuleArguments.wantsHelp(args) {
-            Console.out(commandHelp(command, spec: ScriptCommands.specs[command] ?? BrowseCLI.specs[command]
-                                    ?? ClassroomCLI.specs[command] ?? (command == "screen-watch" ? screenWatchSpec : nil)
-                                    ?? (command == "screen-agent" ? ScreenAgentCLI.spec : nil)
-                                    ?? (command == "wifi" ? WiFiCLI.spec : command == "speedtest" ? SpeedTestCLI.spec : nil)))
+            Console.out(commandHelp(command, spec: helpSpec(command)))
             return ExitCode.success
         }
         let ssh = sshSettings
@@ -137,6 +134,21 @@ enum ExtraCommands {
                 return await BrowseCLI.run(command, args, BrowseCLI.Context(settings: settings, ssh: ssh))
             }
             return await ClassroomCLI.run(command, args, settings: settings, ssh: ssh)
+        }
+    }
+
+    /// The option spec shown by `KOMENDA --help`. Kept as plain lookups: one long `??` chain made the Intel
+    /// CI compiler give up type-checking ("unable to type-check this expression in reasonable time").
+    static func helpSpec(_ command: String) -> ModuleSpec? {
+        if let spec = ScriptCommands.specs[command] { return spec }
+        if let spec = BrowseCLI.specs[command] { return spec }
+        if let spec = ClassroomCLI.specs[command] { return spec }
+        switch command {
+        case "screen-watch": return screenWatchSpec
+        case "screen-agent": return ScreenAgentCLI.spec
+        case "wifi": return WiFiCLI.spec
+        case "speedtest": return SpeedTestCLI.spec
+        default: return nil
         }
     }
 
