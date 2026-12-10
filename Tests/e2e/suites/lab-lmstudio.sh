@@ -187,6 +187,14 @@ lms_flags_off
 out="$(lms_cli rm qwen/qwen3-4b 1 --yes)"; code=$?
 expect "lms rm: załadowany model nie jest usuwany" "$out" "jest załadowany"
 expect_code "lms rm: załadowany – kod 1" "$code" 1 "$out"
+# MLX/safetensors models: lms gives the folder itself as their path (no file part) – still loaded, still refused.
+lms_flag mlx
+out="$(lms_cli rm qwen/qwen3-4b 1 --yes)"; code=$?
+expect "lms rm: załadowany model MLX (ścieżka = folder) nie jest usuwany" "$out" "jest załadowany"
+expect_code "lms rm: załadowany model MLX – kod 1" "$code" 1 "$out"
+[ -d "$LMH/.lmstudio/models/qwen/qwen3-4b" ] && pass "lms rm: folder załadowanego modelu MLX został" \
+  || fail "lms rm: usunięto załadowany model MLX"
+lms_flags_off
 out="$(lms_cli unload 1)"; code=$?
 expect "lms unload: wyładowano" "$out" "✔ Wyładowano modele"
 out="$(lms_cli rm qwen/qwen3-4b 1)"; code=$?

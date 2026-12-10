@@ -1090,11 +1090,14 @@ _e2e_unity_hub() {
 #   fail-get (the download fails), cr-progress (get draws its progress with \r and ANSI codes for 8 s), hang (get prints
 #   one percentage, then nothing), oom (load fails for memory), badjson (ls prints broken JSON), nodaemon (the service
 #   does not start), nobind (server start does not know --bind), memsize / arm64 / wired (what sysctl -n hw.memsize /
-#   hw.optional.arm64 / iogpu.wired_limit_mb answer), stall (seconds without progress before a download is stopped).
+#   hw.optional.arm64 / iogpu.wired_limit_mb answer), stall (seconds without progress before a download is stopped),
+#   mlx (ls/ps give a model's folder as its path, as LM Studio does for MLX/safetensors models).
 # Every call is logged as "lms ARGS (user NAME, euid N)".
 _e2e_lms() {
   local w="${CMCR_E2E_WORK:-/nonexistent}" m="$HOME/.lmstudio/models" cmd="${1:-}" st first d k a c key ctx port bind i
+  local file="/model.gguf"
   st="$w/lms"; mkdir -p "$st"
+  [ -e "$w/lms.mlx" ] && file=""
   _e2e_log "lms $* (user $(id -un), euid $EUID)"
   [ $# -gt 0 ] && shift
   case "$cmd" in
@@ -1115,8 +1118,8 @@ _e2e_lms() {
         k="${d#"$m"/}"
         [ $first = 1 ] || printf ','
         first=0
-        printf '{"type":"llm","modelKey":"%s","displayName":"%s","path":"%s/model.gguf","sizeBytes":%s,"format":"gguf","paramsString":"4B","architecture":"qwen3","vision":false}' \
-          "$(printf '%s' "$k" | tr 'A-Z' 'a-z')" "${k##*/}" "$k" "$(command stat -f %z "$d/model.gguf" 2>/dev/null || echo 0)"
+        printf '{"type":"llm","modelKey":"%s","displayName":"%s","path":"%s%s","sizeBytes":%s,"format":"gguf","paramsString":"4B","architecture":"qwen3","vision":false}' \
+          "$(printf '%s' "$k" | tr 'A-Z' 'a-z')" "${k##*/}" "$k" "$file" "$(command stat -f %z "$d/model.gguf" 2>/dev/null || echo 0)"
       done
       echo ']' ;;
     ps)
@@ -1129,7 +1132,7 @@ _e2e_lms() {
         while read -r k c; do
           [ $first = 1 ] || printf ','
           first=0
-          printf '{"type":"llm","modelKey":"%s","identifier":"%s","path":"%s/model.gguf","contextLength":%s,"sizeBytes":1048576,"status":"idle"}' "$k" "$k" "$k" "$c"
+          printf '{"type":"llm","modelKey":"%s","identifier":"%s","path":"%s%s","contextLength":%s,"sizeBytes":1048576,"status":"idle"}' "$k" "$k" "$k" "$file" "$c"
         done < "$st/loaded"
       fi
       echo ']' ;;

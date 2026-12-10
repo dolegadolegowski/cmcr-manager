@@ -166,8 +166,9 @@ extension Scripts {
         cmcr_lms_need_cli
         if [ -n "$MATCH" ]; then
           L="$(cmcr_t 30 "$LMS" ls --json 2>/dev/null | tr 'A-Z' 'a-z')"
+          # The path names a file in the model's folder (GGUF) or the folder itself (MLX/safetensors).
           case "$L" in
-            *"\"modelkey\":\"$MATCH\""*|*"\"path\":\"$MATCH/"*) echo "✔ $KEY jest już pobrany na koncie $USER – pominięto."; exit 0 ;;
+            *"\"modelkey\":\"$MATCH\""*|*"\"path\":\"$MATCH/"*|*"\"path\":\"$MATCH\""*) echo "✔ $KEY jest już pobrany na koncie $USER – pominięto."; exit 0 ;;
           esac
         fi
         D="$MODELS"; while [ ! -d "$D" ]; do D="$(dirname "$D")"; done
@@ -306,7 +307,8 @@ extension Scripts {
         if [ ! -d "./$REPO" ]; then echo "✘ $MODELS/$F nie jest folderem modelu." >&2; exit 1; fi
         if [ -x "$LMS" ]; then
           PS="$(cmcr_t 30 "$LMS" ps --json 2>/dev/null | tr 'A-Z' 'a-z')"
-          case "$PS" in *"\"path\":\"$LF/"*)
+          # Loaded from a file in the folder (GGUF) or from the folder itself (MLX/safetensors: no file part).
+          case "$PS" in *"\"path\":\"$LF/"*|*"\"path\":\"$LF\""*)
             echo "✘ Model $F jest załadowany – najpierw „Wyładuj wszystkie”. Nic nie usunięto." >&2; exit 1 ;;
           esac
         fi
