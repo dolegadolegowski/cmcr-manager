@@ -258,12 +258,18 @@ struct UpdatesView: View {
                     .textSelection(.enabled)
                 }
                 Spacer(minLength: 8)
+                if model.caskUpdates.checkingOpen {
+                    ProgressView().controlSize(.small)
+                        .help("Sprawdzanie, kto ma teraz otwarte \(app.title)")
+                }
                 Button {
                     confirmCaskQuit(app, on: open)
                 } label: {
                     Label("Zamknij i aktualizuj…", systemImage: "xmark.circle").foregroundStyle(.red)
                 }
-                .help("Zamyka \(app.title) u uczniów na tych komputerach („Zakończ”, po 30 s SIGTERM) i aktualizuje je. Pyta o zgodę.")
+                .disabled(model.caskUpdates.checkingOpen)
+                .help("Najpierw sprawdza, kto ma teraz otwarte \(app.title) na tych komputerach, i pyta o zgodę, wymieniając ich; "
+                      + "potem zamyka je u nich („Zakończ”, po 30 s SIGTERM) i aktualizuje.")
             }
         }
         FormActionRow("Android Studio zainstalowane bez Homebrew",
@@ -323,14 +329,17 @@ struct UpdatesView: View {
         }
     }
 
-    /// The separate destructive question of the owner's rule: it names the Macs and the students, and only those Macs
-    /// get the app closed.
+    /// The separate destructive question of the owner's rule: it names the Macs and the students as they are now – a
+    /// quick check runs first (the list above comes from an earlier update) – and only those Macs get the app closed.
     func confirmCaskQuit(_ app: CaskApp, on open: [Machine]) {
-        let hosts = open.map { m in (m.name, (model.caskUpdates.openOn[m.id] ?? []).map { TerminalText.escape($0) }) }
-        confirm = ConfirmRequest(title: "Zamknąć \(app.title) u uczniów i zaktualizować?",
-                                 message: CaskUpdateText.quitConfirmation(app, hosts: hosts),
-                                 button: "Zamknij i aktualizuj", destructive: true, targets: open) {
-            model.updateCaskApp(app, on: open, quitOn: Set(open.map(\.id)), adopt: false)
+        guard !model.caskUpdates.checkingOpen else { return }
+        Task {
+            let now = await model.checkCaskOpenNow(app, on: open)
+            let plan = CaskQuitPlan(app: app, targets: open, openNow: now)
+            confirm = ConfirmRequest(title: plan.title, message: plan.message, button: plan.button,
+                                     destructive: plan.destructive, targets: open) {
+                model.updateCaskApp(app, on: open, quitOn: plan.quitOn, adopt: false)
+            }
         }
     }
 }
