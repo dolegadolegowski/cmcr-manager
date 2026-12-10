@@ -148,7 +148,15 @@ import Testing
         try fm.createDirectory(at: users, withIntermediateDirectories: true)
         let link = apps.appendingPathComponent("Safari.app").path
         try fm.createSymbolicLink(atPath: link, withDestinationPath: system)
-        let box = try Box(environment: ["CMCR_APPS_DIR": apps.path, "CMCR_USERS_DIR": users.path])
+        // Receipts, MDM and sizes are not what this test checks: on a CI runner `pkgutil` lists hundreds of
+        // packages (Xcode's file lists alone are huge) and the walk went over the 60 s limit.
+        let quiet = """
+        pkgutil() { return 0; }
+        profiles() { return 0; }
+        mdls() { echo 1024; }
+        """
+        let box = try Box(extraFakes: quiet, exports: ["pkgutil", "profiles", "mdls"],
+                          environment: ["CMCR_APPS_DIR": apps.path, "CMCR_USERS_DIR": users.path])
         defer { box.remove() }
         try #require(await box.guardFakes())
         let r = await box.run(Scripts.appInventory(studentUser: ""))
