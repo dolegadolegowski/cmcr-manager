@@ -88,4 +88,28 @@ out="$(CMCR_CONFIG_DIR="$UP/untrusted" CMCR_SSH_CONTROL_DIR="$WORK/mux-upload" C
 expect "niezaufany: odmowa przed logowaniem" "$out" "nie jest jeszcze zaufany"
 expect_not "niezaufany: nic nie wysłano" "$out" "✔ Wysłano"
 [ "$before" = "$(up_folders)" ] && pass "niezaufany: brak folderu wysyłania" || fail "niezaufany: powstał folder" "$(up_folders)"
+
+section "cmcrctl: wiersz postępu w terminalu, --no-progress (lab upload)"
+head -c 8388608 /dev/urandom > "$UP/local/all/duzy.bin"
+# script(1) gives cmcrctl a terminal; the debug-only rate limit makes the 8 MB last about 2 s (several redraws).
+CMCR_CONFIG_DIR="$UP" CMCR_PASSWORD="$PASSWORD" CMCR_TEST_UPLOAD_BPS=4000000 \
+  script -q "$WORK/up-tty.out" "$CTL" push 1 --root --yes </dev/null >/dev/null 2>&1
+out="$(cat "$WORK/up-tty.out")"
+expect "terminal: wiersz postępu z bajtami, prędkością i czasem" "$out" "↑ imac01  " " z 8,4 MB (" "%)" " MB/s" "ok. "
+expect "terminal: wiersz czyszczony przed innym wyjściem" "$out" $'\r\033[K'
+expect "terminal: podsumowanie zostaje" "$out" "✔ Wysłano 8,4 MB w "
+CMCR_CONFIG_DIR="$UP" CMCR_PASSWORD="$PASSWORD" CMCR_TEST_UPLOAD_BPS=4000000 \
+  script -q "$WORK/up-tty2.out" "$CTL" push 1 --root --yes --no-progress </dev/null >/dev/null 2>&1
+out="$(cat "$WORK/up-tty2.out")"
+expect_not "--no-progress: bez wiersza postępu" "$out" "↑ imac01"
+expect_not "--no-progress: bez sekwencji czyszczenia" "$out" $'\033[K'
+expect "--no-progress: podsumowanie zostaje" "$out" "✔ Wysłano 8,4 MB w "
+out="$(CMCR_CONFIG_DIR="$UP" CMCR_PASSWORD="$PASSWORD" CMCR_TEST_UPLOAD_BPS=4000000 "$CTL" push 1 --root 2>&1 | cat)"
+expect_not "potok: bez wiersza postępu" "$out" "↑ imac01"
+expect "potok: tylko podsumowanie" "$out" "✔ Wysłano 8,4 MB w "
+out="$(up install "$WORK/nie-ma.pkg" 1 --no-progress)"; code=$?
+expect_code "install: --no-progress przyjęte (dalej błąd braku pliku)" "$code" 2 "$out"
+expect "install: --no-progress nie jest nieznaną opcją" "$out" "Brak pliku"
+out="$(up screen-agent status 1 --no-progress --bogus)"; code=$?
+expect_code "screen-agent: nieznana opcja nadal odrzucana" "$code" 2 "$out"
 rm -f "$UP/local/all/duzy.bin" "$WORK/remote/upload/duzy.bin"

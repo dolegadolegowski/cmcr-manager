@@ -26,7 +26,8 @@ Stan i polecenia
 Pliki
   push KOMP [--root]                       cmcr-push: ~/Public/cmcr/{all,<host>}/* → folder ucznia; bez --root
                                            właścicielem plików jest konto administratora, z --root – uczeń
-                                           (jak „Wyślij” w aplikacji)
+                                           (jak „Wyślij” w aplikacji); w terminalu wiersz postępu (bajty,
+                                           MB/s, pozostały czas), --no-progress go wyłącza
   pull KOMP [--root]                       cmcr-pull: folder ucznia → ~/Public/cmcr/<host>
   ls ŚCIEŻKA KOMP [--root]                 zawartość folderu ({student} = konto ucznia, {console} = zalogowany
                                            użytkownik)
@@ -443,7 +444,7 @@ struct CLI: Sendable {
     // MARK: - Files
 
     func push() async -> Int32 {
-        args.expect("push", options: Self.parallel.union(["--root"]), positional: 2)
+        args.expect("push", options: Self.parallel.union(["--root", "--no-progress"]), positional: 2)
         guard args[1] != nil else { usageError("Podaj all lub numer komputera.") }
         let list = targets(args[1])
         let ssh = sshSettings()
@@ -456,7 +457,7 @@ struct CLI: Sendable {
             if items.isEmpty { return ExitCode.success }
             // A registered job: Ctrl-C stops the packing, the upload or the unpacking on the iMac (Interruption).
             return await Interruption.shared.job(on: h) { handle in
-                switch await Payload.make(items, handle: handle) {
+                switch await Payload.make(items, handle: handle, onProgress: io.transfer) {
                 case .failure(let e):
                     io.err("✘ \(h.name): \(e.localizedDescription)")
                     return ExitCode.failure
@@ -465,7 +466,7 @@ struct CLI: Sendable {
                     let r = await Operations.push(payload: payload, to: h, destination: s.studentFolder,
                                                   owner: asRoot ? s.studentUser : "", mode: "777", asRoot: asRoot,
                                                   password: Keychain.password(for: h), settings: ssh, handle: handle,
-                                                  onOutput: io.stream)
+                                                  onOutput: io.stream, onProgress: io.transfer)
                     return io.report(r)
                 }
             }

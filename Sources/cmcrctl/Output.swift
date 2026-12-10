@@ -12,12 +12,17 @@ enum Console {
         guard !data.isEmpty else { return }
         let safe = TerminalGuard.shared.filter(channel, data)
         guard !safe.isEmpty else { return }
-        do {
-            try handle(channel).write(contentsOf: safe)
-        } catch {
-            // The reader is gone: stop quietly, with the status of a process killed by SIGPIPE.
-            if channel == .stdout { exit(128 + SIGPIPE) }
+        var readerGone = false
+        // The upload status line (if shown) is erased first, so output never lands on the same line.
+        StatusLine.shared.around {
+            do {
+                try handle(channel).write(contentsOf: safe)
+            } catch {
+                readerGone = channel == .stdout
+            }
         }
+        // The reader is gone: stop quietly, with the status of a process killed by SIGPIPE.
+        if readerGone { exit(128 + SIGPIPE) }
     }
 
     static func out(_ text: String, terminator: String = "\n") { write(.stdout, Data((text + terminator).utf8)) }
@@ -145,6 +150,10 @@ final class HostIO: @unchecked Sendable {
 
     var stream: Operations.Output { { [self] channel, data in write(channel, data) } }
 
+    /// Upload progress of this host for cmcrctl's status line (nothing when the line is off: no terminal,
+    /// --no-progress, TERM=dumb).
+    var transfer: TransferHandler { StatusLine.shared.handler(index: index, host: host.name) }
+
     func write(_ channel: OutputChannel, _ data: Data) {
         guard let prefix else {
             sink.write(index, channel, data)
@@ -202,6 +211,8 @@ func runHosts(_ targets: [Machine], jobs: Int, prefixLines: Bool,
               _ body: @escaping @Sendable (HostIO) async -> Int32) async -> [Int32] {
     let sink = OrderedOutput(count: targets.count)
     let limit = max(1, jobs)
+    StatusLine.shared.begin(hosts: targets.count)
+    defer { StatusLine.shared.end() }
     let (codes, notStarted) = await withTaskGroup(of: (Int, Int32).self) { group in
         var codes = Array(repeating: ExitCode.success, count: targets.count)
         var notStarted: [Machine] = []

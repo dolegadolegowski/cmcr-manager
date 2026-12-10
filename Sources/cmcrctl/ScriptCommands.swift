@@ -6,16 +6,17 @@ import Foundation
 @MainActor
 enum ScriptCommands {
     nonisolated static let usage = """
-      cmcrctl install plik… KOMP [--allow-unsigned]
+      cmcrctl install plik… KOMP [--allow-unsigned] [--no-progress]
                                                 zainstaluj programy (.pkg/.dmg/.zip/.app) jako root; bez
-                                                --allow-unsigned tylko z ważnym podpisem i notaryzacją Apple
+                                                --allow-unsigned tylko z ważnym podpisem i notaryzacją Apple;
+                                                --no-progress: bez wiersza postępu wysyłania w terminalu
       cmcrctl install-url https://… KOMP [--sha256 SUMA] [--allow-unsigned]
                                                 pobierz instalator na iMacu (tylko https) i zainstaluj
     """
 
     /// `--root` is accepted for compatibility: installing always runs as root.
     nonisolated static let specs: [String: ModuleSpec] = [
-        "install": ModuleSpec(flags: ["--root", "--allow-unsigned"], parallel: true),
+        "install": ModuleSpec(flags: ["--root", "--allow-unsigned", "--no-progress"], parallel: true),
         "install-url": ModuleSpec(flags: ["--root", "--allow-unsigned"], values: ["--sha256"], maxPositional: 2, parallel: true),
         "unity": UnityCLI.spec,
     ]
@@ -78,7 +79,7 @@ enum ScriptCommands {
             let r = await Interruption.shared.job(on: io.host) { handle in
                 await Operations.install(payload: payload, on: io.host, allowUnsigned: allowUnsigned,
                                          password: Keychain.password(for: io.host), settings: ssh, handle: handle,
-                                         onOutput: io.stream)
+                                         onOutput: io.stream, onProgress: io.transfer)
             }
             return io.report(r)
         }

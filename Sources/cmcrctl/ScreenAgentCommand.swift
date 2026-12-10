@@ -16,7 +16,7 @@ enum ScreenAgentCLI {
                                                 ktoś przy komputerze), remove – usuń (po potwierdzeniu)
     """
 
-    nonisolated static let spec = ModuleSpec(maxPositional: 2, parallel: true)
+    nonisolated static let spec = ModuleSpec(flags: ["--no-progress"], maxPositional: 2, parallel: true)
 
     static let syntax = "Użycie: cmcrctl screen-agent install|status|permission|remove KOMP [-j N]"
 
@@ -48,7 +48,8 @@ enum ScreenAgentCLI {
             // A registered job: Ctrl-C stops the upload or the installation on the iMac too (Interruption).
             let r = await Interruption.shared.job(on: io.host) { handle in
                 await Operations.installScreenAgent(on: io.host, agentApp: agent, password: Keychain.password(for: io.host),
-                                                    settings: ssh, handle: handle, onOutput: io.stream)
+                                                    settings: ssh, handle: handle, onOutput: io.stream,
+                                                    onProgress: io.transfer)
             }
             if r.succeeded { io.out("→ \(io.host.name): \(installSummary(r.stdoutText, host: io.host))") }
             return io.report(r)

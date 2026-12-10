@@ -155,10 +155,12 @@ public enum LessonRunner {
     /// says why there is no archive (missing or unreadable folder, packing failed) – then the step fails, so the
     /// lesson does not end as „Gotowe” while the students got nothing (AUDIT ZAJ-03). With a `limiter`, every step
     /// except waking runs inside one of its slots, so Macs that are still waking up do not hold back the others.
+    /// `onTransfer` follows the upload of the materials (bytes, speed, time left).
     public static func run(_ plan: LessonPlan, on host: Host, ssh: SSHSettings, materials: URL?,
                            materialsProblem: String? = nil,
                            range: Range<Int>? = nil, limiter: ConcurrencyLimiter? = nil, handle: ProcessHandle? = nil,
-                           onOutput: Operations.Output? = nil, onStep: StepUpdate? = nil) async -> CommandResult {
+                           onOutput: Operations.Output? = nil, onStep: StepUpdate? = nil,
+                           onTransfer: TransferHandler? = nil) async -> CommandResult {
         let indices = range ?? 0..<plan.steps.count
         let context = StepContext()
         var failures: [String] = []
@@ -200,7 +202,7 @@ public enum LessonRunner {
             say("▸ [\(i + 1)/\(plan.steps.count)] \(step.title)")
             let state = await perform(step, plan: plan, host: host, ssh: ssh, materials: materials,
                                       materialsProblem: materialsProblem, context: context,
-                                      handle: handle, onOutput: onOutput)
+                                      handle: handle, onOutput: onOutput, onTransfer: onTransfer)
             onStep?(i, state)
             switch state {
             case .failed(let why):
@@ -231,7 +233,8 @@ public enum LessonRunner {
 
     static func perform(_ step: LessonStepKind, plan: LessonPlan, host: Host, ssh: SSHSettings, materials: URL?,
                         materialsProblem: String? = nil, context: StepContext = StepContext(),
-                        handle: ProcessHandle?, onOutput: Operations.Output?) async -> StepState {
+                        handle: ProcessHandle?, onOutput: Operations.Output?,
+                        onTransfer: TransferHandler? = nil) async -> StepState {
         let m = host.machine
         let pw = host.password
         func remote(_ script: RemoteScript, timeout: TimeInterval? = nil) async -> CommandResult {
@@ -254,7 +257,8 @@ public enum LessonRunner {
             let owner = plan.settings.studentUser
             let mode = plan.start.destination == .sharedFolder ? "777" : ""
             let r = await Operations.push(payload: materials, to: m, destination: dest, owner: owner, mode: mode,
-                                          asRoot: true, password: pw, settings: ssh, handle: handle, onOutput: onOutput)
+                                          asRoot: true, password: pw, settings: ssh, handle: handle, onOutput: onOutput,
+                                          onProgress: onTransfer)
             return r.succeeded ? .done("materiały w \(dest)") : .failed(SSH.diagnose(r).1)
 
         case .openApps:

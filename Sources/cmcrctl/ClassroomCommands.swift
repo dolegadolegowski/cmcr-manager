@@ -28,7 +28,7 @@ enum ClassroomCLI {
     """
 
     static let specs: [String: ModuleSpec] = [
-        "lesson": ModuleSpec(flags: ["--no-wait"], maxPositional: 2),
+        "lesson": ModuleSpec(flags: ["--no-wait", "--no-progress"], maxPositional: 2),
         "lock": ModuleSpec(values: ["--message", "--mode", "--minutes"], maxPositional: 1, parallel: true),
         "unlock": ModuleSpec(maxPositional: 1, parallel: true),
         // All Macs at once: every dialog waits for its student.
@@ -458,7 +458,8 @@ enum ClassroomCLI {
                 // A registered job: Ctrl-C stops the step running on the iMac and skips the rest (AUDIT REV-36).
                 let r = await Interruption.shared.job(on: io.host) { handle in
                     await LessonRunner.run(plan, on: targets[io.index], ssh: ssh, materials: materials, range: range,
-                                           limiter: limiter, handle: handle, onOutput: io.stream)
+                                           limiter: limiter, handle: handle, onOutput: io.stream,
+                                           onTransfer: io.transfer)
                 }
                 if r.cancelled { return io.report(r) }
                 guard r.succeeded else {
