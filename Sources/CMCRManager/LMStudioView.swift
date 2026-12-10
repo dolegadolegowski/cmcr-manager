@@ -200,7 +200,7 @@ struct LMStudioSection: View {
             case .fits: return .green
             case .tight: return .orange
             case .tooBig, .noDisk: return .red
-            case .unsupported, .unknownSize, .notChecked: return .secondary
+            case .unsupported, .unknownSize, .notChecked, .notDownloaded: return .secondary
             }
         }
     }

@@ -1091,11 +1091,12 @@ _e2e_unity_hub() {
 #   one percentage, then nothing), oom (load fails for memory), badjson (ls prints broken JSON), nodaemon (the service
 #   does not start), nobind (server start does not know --bind), memsize / arm64 / wired (what sysctl -n hw.memsize /
 #   hw.optional.arm64 / iogpu.wired_limit_mb answer), stall (seconds without progress before a download is stopped),
-#   mlx (ls/ps give a model's folder as its path, as LM Studio does for MLX/safetensors models).
+#   mlx (ls/ps give a model's folder as its path, as LM Studio does for MLX/safetensors models), noexact (load does not
+#   know --exact). Without --exact, load matches the key like lms does: a subsequence (qwen/qwen3-1b → qwen/qwen3-14b).
 # Every call is logged as "lms ARGS (user NAME, euid N)".
 _e2e_lms() {
   local w="${CMCR_E2E_WORK:-/nonexistent}" m="$HOME/.lmstudio/models" cmd="${1:-}" st first d k a c key ctx port bind i
-  local file="/model.gguf"
+  local file="/model.gguf" exact pat
   st="$w/lms"; mkdir -p "$st"
   [ -e "$w/lms.mlx" ] && file=""
   _e2e_log "lms $* (user $(id -un), euid $EUID)"
@@ -1155,11 +1156,32 @@ _e2e_lms() {
       mkdir -p "$m/$key" && mkfile -n "$(cat "$w/lms.size" 2>/dev/null || echo 1048576)" "$m/$key/model.gguf"
       echo "Download completed (atrapa)." ;;
     load)
-      key=""; ctx=4096
+      key=""; ctx=4096; exact=0
       while [ $# -gt 0 ]; do
-        case "$1" in --context-length) ctx="$2"; shift 2 ;; --gpu|--identifier|--ttl) shift 2 ;; -*) shift ;; *) key="$1"; shift ;; esac
+        case "$1" in
+          --context-length) ctx="$2"; shift 2 ;;
+          --gpu|--identifier|--ttl) shift 2 ;;
+          --exact) [ -e "$w/lms.noexact" ] && { echo "error: unknown option '--exact'" >&2; return 1; }; exact=1; shift ;;
+          -*) shift ;;
+          *) key="$1"; shift ;;
+        esac
       done
       if [ -e "$w/lms.oom" ]; then echo "Error: Model loading aborted due to insufficient system resources (atrapa)." >&2; return 1; fi
+      if [ $exact = 1 ]; then
+        # --exact PATH: exactly the path lms ls gives (PUB/REPO/model.gguf, for MLX the folder PUB/REPO).
+        k="$(printf '%s' "$key" | cut -d/ -f1-2)"
+        if [ ! -d "$m/$k" ] || [ "$key" != "$k$file" ]; then
+          echo "Error: No model found with path being exactly \"$key\"" >&2; return 1
+        fi
+        key="$k"
+      elif [ ! -d "$m/$key" ]; then
+        # Like lms without --exact: the first model whose key has the asked one as a subsequence.
+        pat="*$(printf '%s' "$key" | tr 'A-Z' 'a-z' | sed 's/./&*/g')"
+        for d in "$m"/*/*; do
+          k="${d#"$m"/}"
+          [ -d "$d" ] && case "$(printf '%s' "$k" | tr 'A-Z' 'a-z')" in $pat) key="$k"; break ;; esac
+        done
+      fi
       [ -d "$m/$key" ] || { echo "Error: No model found that matches \"$key\"" >&2; return 1; }
       echo "$key $ctx" >> "$st/loaded"; echo "Model loaded successfully (atrapa)." ;;
     unload) rm -f "$st/loaded"; echo "Unloaded all models." ;;

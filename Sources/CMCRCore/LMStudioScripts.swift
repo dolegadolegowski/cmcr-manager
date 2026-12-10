@@ -218,17 +218,41 @@ extension Scripts {
         return lmStudioScript(studentUser, body: body)
     }
 
-    /// `lms load KEY --context-length N --gpu G --yes` (at most 10 min), then what is loaded.
+    /// `lms load --exact PATH --context-length N --gpu G --yes` (at most 10 min), then what is loaded. Without --exact
+    /// lms matches the key fuzzily (a subsequence: qwen/qwen3-4b also matches qwen/qwen3-14b) and would load another
+    /// model under this name: the model is looked up in `lms ls --json` – its exact key or folder (a Hugging Face
+    /// repository), with a quantization also that in its path – and loaded by its path. Not there: nothing is loaded.
     public static func lmStudioLoad(_ ref: LMStudioModelRef, context: Int, gpu: LMStudioGPU, studentUser: String) -> RemoteScript {
+        let match = (ref.huggingFaceRepo ?? ref.baseKey).lowercased()
         let body = #"""
         KEY=\#(shQuote(ref.key)); CTX=\#(min(max(context, LMStudio.contextRange.lowerBound), LMStudio.contextRange.upperBound)); GPU=\#(shQuote(gpu.argument))
+        MATCH=\#(shQuote(match)); QUANT=\#(shQuote(ref.quantization?.lowercased() ?? ""))
         cmcr_lms_need_cli
+        LS="$CMCR_LMS_T/ls.json"
+        cmcr_t 60 "$LMS" ls --json >"$LS" 2>/dev/null; RC=$?
+        if [ $RC != 0 ] || ! plutil -convert json -o /dev/null "$LS" >/dev/null 2>&1; then
+          echo "✘ Nie udało się odczytać listy pobranych modeli (lms ls --json, kod $RC) – nic nie załadowano." >&2; exit 1
+        fi
+        MPATH=""; i=0
+        while K="$(plutil -extract "$i.modelKey" raw -o - "$LS" 2>/dev/null)"; do
+          MP="$(plutil -extract "$i.path" raw -o - "$LS" 2>/dev/null)"; i=$((i + 1))
+          LK="$(printf '%s' "$K" | tr 'A-Z' 'a-z')"; LP="$(printf '%s' "$MP" | tr 'A-Z' 'a-z')"
+          [ -n "$MP" ] || continue
+          [ "$LK" = "$MATCH" ] || [ "$(printf '%s' "$LP" | cut -d/ -f1-2)" = "$MATCH" ] || continue
+          case "$LP" in *"$QUANT"*) MPATH="$MP"; break ;; esac
+        done
+        if [ -z "$MPATH" ]; then
+          echo "✘ Modelu $KEY nie ma na liście pobranych modeli konta $USER (lms ls) – nic nie załadowano. Najpierw „Pobierz model”." >&2
+          exit 1
+        fi
         echo "→ lms load $KEY (kontekst $CTX, GPU $GPU, konto $USER)"
-        OUT="$(cmcr_t 600 "$LMS" load "$KEY" --context-length "$CTX" --gpu "$GPU" --yes 2>&1)"; RC=$?
+        OUT="$(cmcr_t 600 "$LMS" load --exact "$MPATH" --context-length "$CTX" --gpu "$GPU" --yes 2>&1)"; RC=$?
         printf '%s\n' "$OUT" | cmcr_lms_clean | tail -n 8
         if [ $RC = 124 ]; then echo "✘ Ładowanie trwało ponad 10 min – przerwano." >&2; exit 1; fi
         if [ $RC != 0 ]; then
           case "$OUT" in
+            *[Uu]nknown\ option*|*[Uu]nknown\ argument*)
+              echo "✘ Ta wersja LM Studio nie pozwala wskazać dokładnie tego modelu (lms load --exact) – zaktualizuj LM Studio. Nic nie załadowano." >&2 ;;
             *[Ii]nsufficient*|*[Nn]ot\ enough*|*[Oo]ut\ of\ memory*|*guardrail*|*[Mm]emory*)
               echo "✘ Za mało pamięci na ten model z tym kontekstem – wybierz mniejszy model, krótszy kontekst albo mniejszą akcelerację GPU." >&2 ;;
             *) echo "✘ lms load zakończył się błędem (kod $RC)." >&2 ;;

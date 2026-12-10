@@ -154,10 +154,35 @@ expect_code "lms get: brak postępu – kod 1" "$code" 1 "$out"
 lms_flags_off
 
 section "LM Studio – ładowanie, serwer, usuwanie"
+# Only qwen/qwen3-14b is on the Mac. lms load --yes matches a key fuzzily (qwen/qwen3-1b is a subsequence of
+# qwen/qwen3-14b) and would load that model under the name asked for: a Mac without the exact model is skipped.
+mkdir -p "$LMH/.lmstudio/models/qwen/qwen3-14b" && mkfile -n 1048576 "$LMH/.lmstudio/models/qwen/qwen3-14b/model.gguf"
+clear_fakelog
+out="$(lms_cli load qwen/qwen3-1b 1)"; code=$?
+expect "lms load: model nie pobrany – pominięty" "$out" "Pominięto: Nie pobrany"
+expect_code "lms load: model nie pobrany – kod 1" "$code" 1 "$out"
+expect_not "lms load: model nie pobrany – bez lms load" "$(fakelog)" "lms load"
+expect_not "lms load: nie załadowano innego modelu" "$(lms_cli status 1)" "qwen/qwen3-14b (kontekst"
+# With a quantization the Mac's list cannot tell: the script itself looks for the exact model and refuses.
+clear_fakelog
+out="$(lms_cli load qwen/qwen3-1b@q4_k_m 1)"; code=$?
+expect "lms load: skrypt – brak dokładnego modelu, odmowa" "$out" "nie ma na liście pobranych modeli"
+expect_code "lms load: skrypt – brak modelu – kod 1" "$code" 1 "$out"
+expect_not "lms load: skrypt – brak modelu, bez lms load" "$(fakelog)" "lms load"
+rm -rf "$LMH/.lmstudio/models/qwen/qwen3-14b"
+# An lms without --exact cannot promise which model it loads: refused.
+lms_flag noexact
+out="$(lms_cli load qwen/qwen3-4b 1)"; code=$?
+expect "lms load: lms bez --exact – odmowa" "$out" "zaktualizuj LM Studio"
+expect_code "lms load: lms bez --exact – kod 1" "$code" 1 "$out"
+lms_flags_off
+expect_not "lms load: bez --exact nic nie załadowano" "$(lms_cli status 1)" "Załadowany: qwen/qwen3-4b"
+clear_fakelog
 out="$(lms_cli load qwen/qwen3-4b 1 --context 8192 --gpu max)"; code=$?
 expect "lms load: załadowano" "$out" "→ lms load qwen/qwen3-4b (kontekst 8192, GPU max" "✔ Załadowano qwen/qwen3-4b."
 expect_code "lms load: kod 0" "$code" 0 "$out"
-expect "lms load: lms load z kontekstem i --yes" "$(fakelog)" "lms load qwen/qwen3-4b --context-length 8192 --gpu max --yes (user $ME"
+expect "lms load: lms load dokładnej ścieżki z kontekstem i --yes" "$(fakelog)" \
+  "lms load --exact qwen/qwen3-4b/model.gguf --context-length 8192 --gpu max --yes (user $ME"
 out="$(lms_cli status 1)"
 expect "lms status: załadowany model z kontekstem" "$out" "Załadowany: qwen/qwen3-4b (kontekst 8192)"
 lms_flag oom
