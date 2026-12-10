@@ -104,9 +104,7 @@ final class WiFiModel: ObservableObject {
             let networks = plans.mapValues(\.remove)
             confirm = ConfirmRequest(
                 title: "Zapomnieć inne sieci Wi‑Fi?",
-                message: "Zostaną zapomniane zapamiętane sieci Wi‑Fi inne niż sieć pracowni „\(lab)” – razem z zapisanymi "
-                    + "hasłami: aby znów się z nimi połączyć, trzeba będzie wpisać hasło przy komputerze. Sieć pracowni "
-                    + "i sieć, z którą iMac jest teraz połączony, zostają.\n\n" + list,
+                message: Self.forgetConfirmMessage(lab: lab, list: list),
                 button: "Zapomnij sieci", destructive: true, targets: work
             ) {
                 model.runScript("Zapomnij inne sieci Wi‑Fi", on: work,
@@ -116,6 +114,14 @@ final class WiFiModel: ObservableObject {
                 }
             }
         }
+    }
+
+    /// The confirmation of „Zapomnij inne sieci Wi‑Fi…”: the current network stays only when its name is known (the
+    /// per-Mac lines warn otherwise, `WiFiForgetPlan.currentUnknownWarning`).
+    static func forgetConfirmMessage(lab: String, list: String) -> String {
+        "Zostaną zapomniane zapamiętane sieci Wi‑Fi inne niż sieć pracowni „\(lab)” – razem z zapisanymi hasłami: aby "
+            + "znów się z nimi połączyć, trzeba będzie wpisać hasło przy komputerze. Sieć pracowni zostaje zawsze, a sieć, "
+            + "z którą iMac jest teraz połączony – gdy znana jest jej nazwa (inaczej przy iMacu jest uwaga).\n\n" + list
     }
 
     /// At most 12 Macs in a dialog, then „… i N innych”.

@@ -14,7 +14,8 @@ enum WiFiCLI {
       cmcrctl wifi forget-others KOMP [--lab SIEĆ] [--dry-run]
                                                 zapomnij zapamiętane sieci Wi‑Fi inne niż sieć pracowni (razem
                                                 z ich hasłami): najpierw lista dla każdego iMaca i pytanie; nigdy
-                                                sieci pracowni ani tej, z którą iMac jest teraz połączony;
+                                                sieci pracowni; sieć, z którą iMac jest teraz połączony, zostaje,
+                                                gdy znana jest jej nazwa (inaczej uwaga na liście);
                                                 --dry-run: tylko lista
     """
 

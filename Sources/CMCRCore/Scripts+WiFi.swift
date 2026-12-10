@@ -98,7 +98,8 @@ extension Scripts {
     /// in the SSH session – and uses sudo for the removal itself. On the iMac, before anything is removed, the rules of
     /// `WiFiForgetPlan` are checked again on fresh data: exit `ScriptCode.wifiRefused` when the lab's network is not
     /// remembered or when the current network's name is hidden while the app reaches the iMac over Wi‑Fi (or it is not
-    /// known how); the lab's network and the network the iMac is connected to are never removed.
+    /// known how); the lab's network is never removed, nor the network the iMac is connected to when its name is known
+    /// (hidden with a wired connection to the app: said in the output, it may be among the removed ones).
     public static func wifiForgetOthers(lab: String, networks: [String]) -> RemoteScript {
         RemoteScript(#"""
         LAB=\#(shQuote(lab))
@@ -126,6 +127,8 @@ extension Scripts {
           elif [ "$MGMT" != other ]; then
             echo "✘ macOS ukrywa nazwę sieci, z którą iMac jest teraz połączony, a z aplikacją łączy się on przez Wi-Fi (albo nie wiadomo jak) – nic nie usunięto, bo zapomnienie tej sieci mogłoby odciąć iMaca. Zrób to przy komputerze." >&2
             exit \#(ScriptCode.wifiRefused)
+          else
+            echo "• macOS ukrywa nazwę sieci, z którą iMac jest teraz połączony – jeśli to jedna z usuwanych, iMac się od niej rozłączy (z aplikacją łączy się przewodowo)"
           fi
         fi
         removed=0; failed=0

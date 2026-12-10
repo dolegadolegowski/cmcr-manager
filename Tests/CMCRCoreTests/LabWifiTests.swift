@@ -126,6 +126,28 @@ import Testing
         #expect(unknownLab.summary(lab: lab).hasPrefix("pominięty – "))
     }
 
+    /// Hidden name, wired to the app: the others go, but the current network may be one of them – the confirmation
+    /// must say so instead of promising it stays (przegląd LAB-06).
+    @Test func forgetPlanWarnsWhenTheCurrentNameIsHidden() {
+        let lab = "Szkoła"
+        let hiddenWired = WiFiForgetPlan(state: WiFiState(info: Self.info(hidden: true, preferred: ["Szkoła", "Dom"])), lab: lab)
+        #expect(hiddenWired.currentUnknown && hiddenWired.keptCurrent == nil && hiddenWired.remove == ["Dom"])
+        #expect(hiddenWired.summary(lab: lab) == "zapomni: „Dom”; " + WiFiForgetPlan.currentUnknownWarning)
+        #expect(WiFiForgetPlan.currentUnknownWarning.contains("rozłączy"))
+        // Nothing to remove: nothing to warn about.
+        let onlyLab = WiFiForgetPlan(state: WiFiState(info: Self.info(hidden: true, preferred: ["Szkoła"])), lab: lab)
+        #expect(onlyLab.currentUnknown && onlyLab.summary(lab: lab) == "nic do usunięcia")
+        // A known name, or not connected at all: no warning.
+        let known = WiFiForgetPlan(state: WiFiState(info: Self.info(preferred: ["Szkoła", "Dom"])), lab: lab)
+        #expect(!known.currentUnknown && !known.summary(lab: lab).contains("rozłączy"))
+        let down = WiFiForgetPlan(state: WiFiState(info: Self.info(link: "down", ssid: nil, preferred: ["Szkoła", "Dom"])), lab: lab)
+        #expect(!down.currentUnknown && down.remove == ["Dom"])
+        // Refused: no flag either.
+        let overWiFi = WiFiForgetPlan(state: WiFiState(info: Self.info(hidden: true, preferred: ["Szkoła", "Dom"], mgmt: "wifi")),
+                                      lab: lab)
+        #expect(overWiFi.refusal != nil && !overWiFi.currentUnknown)
+    }
+
     // MARK: - Setting
 
     @Test func settingDefaultsToNoCheckAndRoundTrips() throws {
@@ -427,6 +449,22 @@ import Testing
                                             environment: ["SSH_CLIENT": "\(client) 50000 22", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"])
             #expect(r.stdoutText == "wifi\n", "\(client): \(r.stdoutText)\(r.stderrText)")
         }
+    }
+
+    @Test func forgetSaysWhenTheCurrentNameIsHidden() async throws {
+        let box = try Box()
+        defer { box.remove() }
+        try #require(await box.guardFakes(), "atrapy nieaktywne – test przerwany")
+        try box.touch("up")
+        try box.write("ssid", "<redacted>")
+        try box.write("pref", "Szkoła\nDom")
+        let r = await box.run(Scripts.wifiForgetOthers(lab: "Szkoła", networks: ["Dom"]), password: "haslo")
+        #expect(r.exitCode == 0 && r.stdoutText.contains("macOS ukrywa nazwę sieci, z którą iMac jest teraz połączony"),
+                "\(r.stdoutText)\(r.stderrText)")
+        try box.write("ssid", "Szkoła")
+        try box.write("pref", "Szkoła\nDom")
+        let known = await box.run(Scripts.wifiForgetOthers(lab: "Szkoła", networks: ["Dom"]))
+        #expect(known.exitCode == 0 && !known.stdoutText.contains("ukrywa"), "\(known.stdoutText)")
     }
 
     @Test func forgetReportsAFailedRemoval() async throws {

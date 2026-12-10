@@ -163,10 +163,14 @@ expect "forget-others: nazwa ukryta, połączenie przez Wi‑Fi – odmowa" "$ou
   "Nie ma czego zapominać."
 expect_code "forget-others: odmowa – kod 1" "$code" 1 "$out"
 expect_not "forget-others: odmowa – nic nie usunięto" "$(fakelog)" "removepreferredwirelessnetwork"
-# Hidden, but wired to the app: the others go.
+# Hidden, but wired to the app: the others go – and the current network may be one of them, which is said before the
+# question and on the iMac (przegląd LAB-06).
 echo other > "$WIFI/mgmt"
 out="$(wfpw wifi forget-others 1 --yes)"; code=$?
 expect_code "forget-others: nazwa ukryta, połączenie przewodowe – kod 0" "$code" 0 "$out"
+expect "forget-others: nazwa ukryta – uwaga, że bieżąca sieć może zostać zapomniana" "$out" \
+  "zapomni: „Hotspot Ani”, „Dom, 2”; uwaga: macOS ukrywa nazwę sieci, z którą iMac jest teraz połączony – jeśli to jedna z wymienionych, iMac się od niej rozłączy" \
+  "• macOS ukrywa nazwę sieci, z którą iMac jest teraz połączony – jeśli to jedna z usuwanych"
 [ "$(cat "$WIFI/preferred")" = "Szkoła" ] && pass "forget-others: została tylko sieć pracowni" \
   || fail "forget-others: zapamiętane sieci" "$(cat "$WIFI/preferred")"
 # The lab's network not remembered: nothing.
@@ -184,6 +188,8 @@ expect_code "forget-others: nieudane usunięcie – kod 1" "$code" 1 "$out"
 expect_not "forget-others: bez przełączania sieci" "$(fakelog)" "setairport"
 expect_not "forget-others: bez ipconfig setverbose" "$(fakelog)" "setverbose"
 out="$(wf wifi --help)"
-expect "wifi --help" "$out" "cmcrctl wifi [show] [KOMP]" "cmcrctl wifi forget-others KOMP"
+expect "wifi --help" "$out" "cmcrctl wifi [show] [KOMP]" "cmcrctl wifi forget-others KOMP" \
+  "gdy znana jest jej nazwa (inaczej uwaga na liście)"
+expect_not "wifi --help: bez obietnicy, że bieżąca sieć zawsze zostaje" "$out" "ani tej, z którą iMac jest teraz połączony"
 fi
 rm -rf "$WIFI"
