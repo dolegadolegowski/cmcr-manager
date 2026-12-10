@@ -422,12 +422,16 @@ public struct SpeedTestOutcome: Sendable {
     /// Lines for a job log or the terminal (the measured times).
     public var details: [String]
 
-    /// The result for a job: success with a sample, otherwise a failure carrying the reason.
+    /// The result for a job: success with a sample, otherwise a failure carrying the reason. A connection that failed
+    /// or broke off stays as ssh reported it (the job then marks the Mac as off, a login error…); a measurement that
+    /// ran and failed (cut off, too slow) becomes the script's failure with its own message.
     public var jobResult: CommandResult {
-        if sample != nil { return result }
+        guard sample == nil, !result.cancelled else { return result }
         var r = result
-        if r.succeeded { r.exitCode = 1 }
-        if let error, !r.cancelled { r.stderr = Data((error + "\n").utf8) }
+        guard r.started, r.exitCode != 255 || r.timedOut else { return r }
+        r.exitCode = 1
+        r.timedOut = false
+        if let error { r.stderr = Data((error + "\n").utf8) }
         return r
     }
 }

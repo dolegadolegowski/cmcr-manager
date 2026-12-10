@@ -710,6 +710,17 @@ final class AppModel: ObservableObject {
     private var lastQuietRefresh = Date.distantPast
     private var activationObserver: NSObjectProtocol?
 
+    // Speed test (AppModel+Speed.swift).
+    /// Macs whose connection is being measured now (a spinner in the Prędkość column).
+    @Published var speedInFlight = Set<UUID>()
+    /// Macs waiting for their automatic sample, and the loop that measures them one at a time.
+    var speedQueue: [UUID] = []
+    var speedDrain: Task<Void, Never>?
+    /// Replaces the measurement in the app's tests.
+    var speedRunnerOverride: ((Machine, Int, Bool, ProcessHandle?) async -> SpeedTestOutcome)?
+    /// A status check is running: the automatic speed test waits for the round to end.
+    var statusChecksRunning: Bool { !statusInFlight.isEmpty }
+
     /// `quietly` is the background refresh: it pauses while no window can be seen, and a Mac that is off gets
     /// a full check less and less often (up to every 10 min); in between only its ssh port is probed (a TCP
     /// connect, no login), so a Mac that was switched on shows up in the next background round. An explicit
@@ -788,6 +799,7 @@ final class AppModel: ObservableObject {
         }
         var st = HostStatus()
         st.updatedAt = Date()
+        st.speed = statuses[m.id]?.speed
         if r.succeeded {
             st.reachability = .online
             st.info = Parsers.keyValues(r.stdoutText)
@@ -811,6 +823,7 @@ final class AppModel: ObservableObject {
             }
         }
         statuses[m.id] = st
+        if r.succeeded { queueAutoSpeedTest(m) }
     }
 
     private var isWindowVisible: Bool {
