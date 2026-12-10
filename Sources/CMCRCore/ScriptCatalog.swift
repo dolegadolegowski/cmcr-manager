@@ -149,6 +149,7 @@ public enum ScriptCatalog {
             Sample(name: "ping", script: Scripts.ping()),
 
         ]
+        s += lmStudioSamples      // LM Studio (LMStudioScripts.swift)
         for restart in [false, true] {
             for recommended in [false, true] {
                 for download in [false, true] {

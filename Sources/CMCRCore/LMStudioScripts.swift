@@ -1,0 +1,374 @@
+import Foundation
+
+// Remote scripts of LM Studio (LMStudio.swift). Each one runs as the SSH administrator only to find the student
+// account, its home folder and the hardware; everything that touches the account's LM Studio – its `lms`
+// (~/.lmstudio/bin/lms, which the student can replace), its settings and its models – runs AS THAT ACCOUNT
+// (`sudo -H -u STUDENT` through asroot, with a clean environment), never as root or the administrator: whatever the
+// student planted there can then reach only the student's own files. Every `lms` call has stdin closed and a time
+// limit, a download also a no-progress watchdog, so nothing waits for a question over ssh.
+
+extension Scripts {
+    /// The account, its home folder and `cmcr_lms_as BODY`, which runs bash code as that account.
+    /// `$CMCR_E2E_WORK/lmhome` stands in for the home folder in the e2e harness (like CMCR_APPS_DIR for /Applications).
+    static func lmStudioPrelude(_ studentUser: String) -> String {
+        #"""
+        U=\#(shQuote(studentUser))
+        case "$U" in
+          ""|-*|*[!A-Za-z0-9._-]*) echo "✘ Nieprawidłowa nazwa konta ucznia w Ustawieniach: „$U”." >&2; exit 2 ;;
+        esac
+        UID_T="$(id -u "$U" 2>/dev/null)"
+        if [ -z "$UID_T" ]; then echo "✘ Na tym komputerze nie ma konta „$U” (konto ucznia z Ustawień)." >&2; exit 2; fi
+        if [ "$UID_T" -lt 501 ]; then echo "✘ „$U” to konto systemowe – LM Studio działa na koncie ucznia." >&2; exit 2; fi
+        H="$(dscl . -read "/Users/$U" NFSHomeDirectory 2>/dev/null | awk '
+          /^NFSHomeDirectory:/ {sub(/^NFSHomeDirectory: */, ""); if ($0 == "") {getline; sub(/^ +/, "")} print; exit}')"
+        if [ -n "${CMCR_E2E_WORK:-}" ]; then H="$CMCR_E2E_WORK/lmhome"; fi
+        if [ -z "$H" ] || [ ! -d "$H" ] || [ -L "$H" ]; then
+          echo "✘ Konto „$U” nie ma folderu domowego${H:+ ($H)} – zaloguj się na nie raz." >&2; exit 2
+        fi
+        if [ "$(stat -f %Su "$H" 2>/dev/null)" != "$U" ]; then
+          echo "✘ Folder domowy $H nie należy do konta „$U” – LM Studio nie zostanie tam uruchomione." >&2; exit 2
+        fi
+        APPS="${CMCR_APPS_DIR:-/Applications}"
+        # cmcr_lms_as BODY – BODY (bash) as the student account: HOME is its home folder, the environment is clean (no
+        # password, no LMS_SERVER_HOST), stdin closed. The library's link guards go along (declare -f).
+        cmcr_lms_as() {
+          local code e
+          code="$(declare -f cmcr_walk cmcr_link_refusal cmcr_walk_refusal cmcr_pin_dir)"$'\n'"$1"
+          e=(PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$H" USER="$U" LOGNAME="$U" LC_ALL=C TMPDIR=/tmp
+             CMCR_LMS_APPS="$APPS" CMCR_LMS_BUNDLED="${CMCR_LMS_BUNDLED:-}" CMCR_LMS_STALL="${CMCR_LMS_STALL:-}")
+          if [ -n "${CMCR_E2E_WORK:-}" ]; then
+            e=("${e[@]}" BASH_ENV="${BASH_ENV:-}" CMCR_E2E_WORK="$CMCR_E2E_WORK" CMCR_E2E_LOG="${CMCR_E2E_LOG:-}")
+          fi
+          if [ "$(id -un)" = "$U" ]; then
+            ( cd "$H" 2>/dev/null || cd /; /usr/bin/env -i "${e[@]}" /bin/bash --noprofile --norc -c "$code" ) </dev/null
+          else
+            ( cd /; asroot sudo -H -u "$U" -- /usr/bin/env -i "${e[@]}" /bin/bash --noprofile --norc -c "$code" ) </dev/null
+          fi
+        }
+        """#
+    }
+
+    /// Start of every body that runs as the student: `LMS`, `MODELS` (LM Studio's models folder of the account: its
+    /// setting, otherwise the default ~/.lmstudio/models), a private temp folder and `cmcr_t SECONDS CMD…`.
+    static let lmStudioAccountPrelude = #"""
+    cd "$HOME" 2>/dev/null || cd /
+    LMS="$HOME/.lmstudio/bin/lms"
+    CMCR_LMS_T="$(mktemp -d /tmp/cmcr-lms.XXXXXX)" || { echo "✘ mktemp nie powiódł się" >&2; exit 90; }
+    trap 'rm -rf "$CMCR_LMS_T"' EXIT
+    ESC="$(printf '\033')"
+    MODELS=""
+    if [ -f "$HOME/.lmstudio/settings.json" ]; then
+      MODELS="$(plutil -extract downloadsFolder raw -o - "$HOME/.lmstudio/settings.json" 2>/dev/null)" || MODELS=""
+    fi
+    case "$MODELS" in /*) MODELS="${MODELS%/}" ;; *) MODELS="$HOME/.lmstudio/models" ;; esac
+    # cmcr_t SECONDS CMD… – CMD with stdin closed, stopped (SIGTERM) after SECONDS; then 124.
+    cmcr_t() {
+      local s=$1 p w rc; shift
+      "$@" </dev/null &
+      p=$!
+      ( i=0
+        while [ $i -lt "$s" ]; do sleep 1; kill -0 "$p" 2>/dev/null || exit 0; i=$((i + 1)); done
+        : > "$CMCR_LMS_T/timeout.$p"; kill -TERM "$p" 2>/dev/null ) >/dev/null 2>&1 &
+      w=$!
+      wait "$p"; rc=$?
+      kill "$w" 2>/dev/null; wait "$w" 2>/dev/null
+      if [ -e "$CMCR_LMS_T/timeout.$p" ]; then rm -f "$CMCR_LMS_T/timeout.$p"; return 124; fi
+      return $rc
+    }
+    # Output of lms without the redraws of its progress bars: \r → lines, ANSI sequences removed, empty lines dropped.
+    cmcr_lms_clean() { tr '\r' '\n' | sed "s/${ESC}\[[0-9;?]*[A-Za-z]//g" | awk 'NF'; }
+    cmcr_lms_gb() { awk -v k="$1" 'BEGIN {printf "%.1f", k * 1024 / 1000000000}' | tr . ,; }
+    cmcr_lms_need_cli() {
+      [ -x "$LMS" ] && return 0
+      echo "✘ Na koncie $USER nie ma lms (~/.lmstudio/bin/lms) – użyj „Przygotuj LM Studio” albo uruchom raz LM Studio na tym koncie." >&2
+      exit 2
+    }
+    """#
+
+    /// Runs `body` (bash) as the student account after the prelude; `before` runs first as the administrator, `after`
+    /// follows the call on the same line (a redirection) and on the lines below.
+    private static func lmStudioScript(_ studentUser: String, before: String = "", body: String, after: String = "") -> RemoteScript {
+        RemoteScript(#"""
+        \#(lmStudioPrelude(studentUser))
+        \#(before)
+        cmcr_lms_as \#(shQuote(lmStudioAccountPrelude + "\n" + body))\#(after)
+        """#)
+    }
+
+    /// The state of LM Studio for the student account as `key=value` lines and the JSON of `lms ls/ps/server status`
+    /// (LMStudioParser). Read-only: `lms` is asked only when its service already runs (`lms daemon status`), so a status
+    /// check never starts LM Studio; otherwise the models come from their folder. A problem with the account becomes
+    /// `error=` (exit 0), so the hardware is still known.
+    public static func lmStudioStatus(studentUser: String) -> RemoteScript {
+        let before = #"""
+        echo "account=$U"
+        if [ -d "$APPS/LM Studio.app" ]; then
+          echo "app=yes"; echo "app_version=$(cmcr_plist "$APPS/LM Studio.app/Contents/Info.plist" CFBundleShortVersionString)"
+        else
+          echo "app=no"
+        fi
+        echo "memb=$(sysctl -n hw.memsize 2>/dev/null)"
+        echo "arm64=$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)"
+        echo "chip=$(sysctl -n machdep.cpu.brand_string 2>/dev/null)"
+        echo "wired_mb=$(sysctl -n iogpu.wired_limit_mb 2>/dev/null)"
+        """#
+        let body = #"""
+        if [ -x "$LMS" ]; then echo "cli=yes"; else echo "cli=no"; fi
+        echo "models_dir=$MODELS"
+        D="$MODELS"; while [ ! -d "$D" ]; do D="$(dirname "$D")"; done
+        echo "disk=$(df -Pk "$D" 2>/dev/null | awk 'NR == 2 {print $2 " " $4}')"
+        if [ -d "$MODELS" ] && [ ! -L "$MODELS" ]; then
+          for M in "$MODELS"/*/*; do
+            [ -d "$M" ] && [ ! -L "$M" ] && [ ! -L "${M%/*}" ] || continue
+            echo "fsmodel=$(du -sk "$M" 2>/dev/null | awk '{print $1}') ${M#"$MODELS"/}"
+          done
+        fi
+        [ -x "$LMS" ] || exit 0
+        DS="$(cmcr_t 20 "$LMS" daemon status --json 2>&1)"; RC=$?
+        RUN=1
+        case "$DS" in
+          *'"not-running"'*) echo "service=stopped"; RUN=0 ;;
+          *'"running"'*) echo "service=running" ;;
+          *) if [ $RC = 124 ]; then echo "warn=lms nie odpowiedział w 20 s (lms daemon status)."; RUN=0; fi ;;
+        esac
+        [ $RUN = 1 ] || exit 0
+        for C in ls ps server; do
+          if [ $C = server ]; then set -- server status --json; else set -- $C --json; fi
+          OUT="$(cmcr_t 30 "$LMS" "$@" 2>"$CMCR_LMS_T/err")"; RC=$?
+          if [ $RC = 124 ]; then echo "warn=lms $* nie odpowiedział w 30 s – przerwano."; continue; fi
+          if [ $RC != 0 ] && [ $C != server ]; then
+            echo "warn=lms $*: $(cmcr_lms_clean < "$CMCR_LMS_T/err" | tail -n 2 | tr '\n' ' ' | cut -c1-200)"; continue
+          fi
+          echo "--- cmcr lms $C ---"; printf '%s\n' "$OUT"; echo "--- cmcr end ---"
+        done
+        exit 0
+        """#
+        // The account's part may fail (no admin password for sudo): the hardware above is still reported.
+        return lmStudioScript(studentUser, before: before + "\nCMCR_LMS_ERR=\"$CMCR_TMP/lms-status.err\"", body: body, after: #"""
+         2>"$CMCR_LMS_ERR"
+        RC=$?
+        if [ $RC != 0 ]; then echo "error=$(tail -n 1 "$CMCR_LMS_ERR" | cut -c1-300)"; fi
+        exit 0
+        """#)
+    }
+
+    /// `lms get KEY --yes` for the student account. Skipped when the model is already there; stops before downloading
+    /// when the models folder's volume would keep less than 10% (at least 10 GB) free after `sizeBytes`. Progress is
+    /// shown about every 5 s; no progress for `stallMinutes` or a download longer than `maxHours` stops it.
+    public static func lmStudioGet(_ ref: LMStudioModelRef, sizeBytes: Int64?, studentUser: String,
+                                   stallMinutes: Int = 10, maxHours: Int = 6) -> RemoteScript {
+        let match = ref.quantization == nil ? (ref.huggingFaceRepo ?? ref.baseKey).lowercased() : ""
+        let needKB = max(0, (sizeBytes ?? 0) + 1023) / 1024
+        let body = #"""
+        KEY=\#(shQuote(ref.key)); MATCH=\#(shQuote(match)); NEEDKB=\#(needKB)
+        STALL=\#(max(1, stallMinutes) * 60); MAXT=\#(max(1, maxHours) * 3600)
+        case "${CMCR_LMS_STALL:-}" in [1-9]|[1-9][0-9]) STALL=$CMCR_LMS_STALL ;; esac
+        cmcr_lms_need_cli
+        if [ -n "$MATCH" ]; then
+          L="$(cmcr_t 30 "$LMS" ls --json 2>/dev/null | tr 'A-Z' 'a-z')"
+          case "$L" in
+            *"\"modelkey\":\"$MATCH\""*|*"\"path\":\"$MATCH/"*) echo "✔ $KEY jest już pobrany na koncie $USER – pominięto."; exit 0 ;;
+          esac
+        fi
+        D="$MODELS"; while [ ! -d "$D" ]; do D="$(dirname "$D")"; done
+        set -- $(df -Pk "$D" 2>/dev/null | awk 'NR == 2 {print $2, $4}')
+        TOTAL="${1:-0}"; FREE="${2:-}"
+        if [ -n "$FREE" ]; then
+          RESERVE=$((TOTAL / 10)); [ "$RESERVE" -ge 10485760 ] || RESERVE=10485760
+          if [ "$FREE" -lt $((NEEDKB + RESERVE)) ]; then
+            echo "✘ Za mało miejsca na dysku: wolne $(cmcr_lms_gb "$FREE") GB, potrzeba ok. $(cmcr_lms_gb "$NEEDKB") GB (model) i $(cmcr_lms_gb "$RESERVE") GB zapasu (10% dysku, co najmniej 10 GB). Nic nie pobrano." >&2
+            exit 1
+          fi
+        fi
+        echo "→ lms get $KEY (konto $USER)"
+        LOG="$CMCR_LMS_T/get.log"
+        "$LMS" get "$KEY" --yes </dev/null >"$LOG" 2>&1 &
+        P=$!
+        LASTMARK=""; SHOWN=""; IDLE=0; T=0; PRINTED=0
+        while kill -0 "$P" 2>/dev/null; do
+          sleep 2; T=$((T + 2))
+          LINE="$(tail -c 4000 "$LOG" | cmcr_lms_clean | tail -n 1)"
+          # Progress: the first percentage (or amount) on the last line; without one, any new output.
+          MARK="$(printf '%s\n' "$LINE" | grep -oE '[0-9]+(\.[0-9]+)? ?%' | head -n 1)"
+          [ -n "$MARK" ] || MARK="$(printf '%s\n' "$LINE" | grep -oE '[0-9]+(\.[0-9]+)? ?[KMGT]i?B' | head -n 1)"
+          [ -n "$MARK" ] || MARK="$(wc -c < "$LOG" | tr -d ' ')"
+          if [ "$MARK" != "$LASTMARK" ]; then LASTMARK="$MARK"; IDLE=0; else IDLE=$((IDLE + 2)); fi
+          if [ -n "$LINE" ] && [ "$LINE" != "$SHOWN" ] && [ $((T - PRINTED)) -ge 5 ]; then
+            printf '%s\n' "$LINE"; SHOWN="$LINE"; PRINTED=$T
+          fi
+          if [ $IDLE -ge $STALL ]; then
+            kill -TERM "$P" 2>/dev/null; wait "$P" 2>/dev/null
+            if [ $STALL -ge 120 ]; then W="$((STALL / 60)) min"; else W="$STALL s"; fi
+            echo "✘ Pobieranie stoi od $W – przerwano. Sprawdź internet na tym komputerze i spróbuj ponownie." >&2
+            exit 1
+          fi
+          if [ $T -ge $MAXT ]; then
+            kill -TERM "$P" 2>/dev/null; wait "$P" 2>/dev/null
+            echo "✘ Pobieranie trwa ponad $((MAXT / 3600)) h – przerwano." >&2
+            exit 1
+          fi
+        done
+        wait "$P"; RC=$?
+        cmcr_lms_clean < "$LOG" | tail -n 4
+        if [ $RC != 0 ]; then echo "✘ lms get zakończył się błędem (kod $RC) – model nie został pobrany." >&2; exit 1; fi
+        if grep -qi "already downloaded" "$LOG"; then echo "✔ $KEY jest już pobrany na koncie $USER – pominięto."; exit 0; fi
+        echo "✔ Pobrano $KEY (konto $USER)."
+        """#
+        return lmStudioScript(studentUser, body: body)
+    }
+
+    /// `lms load KEY --context-length N --gpu G --yes` (at most 10 min), then what is loaded.
+    public static func lmStudioLoad(_ ref: LMStudioModelRef, context: Int, gpu: LMStudioGPU, studentUser: String) -> RemoteScript {
+        let body = #"""
+        KEY=\#(shQuote(ref.key)); CTX=\#(min(max(context, LMStudio.contextRange.lowerBound), LMStudio.contextRange.upperBound)); GPU=\#(shQuote(gpu.argument))
+        cmcr_lms_need_cli
+        echo "→ lms load $KEY (kontekst $CTX, GPU $GPU, konto $USER)"
+        OUT="$(cmcr_t 600 "$LMS" load "$KEY" --context-length "$CTX" --gpu "$GPU" --yes 2>&1)"; RC=$?
+        printf '%s\n' "$OUT" | cmcr_lms_clean | tail -n 8
+        if [ $RC = 124 ]; then echo "✘ Ładowanie trwało ponad 10 min – przerwano." >&2; exit 1; fi
+        if [ $RC != 0 ]; then
+          case "$OUT" in
+            *[Ii]nsufficient*|*[Nn]ot\ enough*|*[Oo]ut\ of\ memory*|*guardrail*|*[Mm]emory*)
+              echo "✘ Za mało pamięci na ten model z tym kontekstem – wybierz mniejszy model, krótszy kontekst albo mniejszą akcelerację GPU." >&2 ;;
+            *) echo "✘ lms load zakończył się błędem (kod $RC)." >&2 ;;
+          esac
+          exit 1
+        fi
+        cmcr_t 30 "$LMS" ps 2>&1 | cmcr_lms_clean | tail -n 12
+        echo "✔ Załadowano $KEY."
+        """#
+        return lmStudioScript(studentUser, body: body)
+    }
+
+    /// `lms unload --all`.
+    public static func lmStudioUnload(studentUser: String) -> RemoteScript {
+        lmStudioScript(studentUser, body: #"""
+        cmcr_lms_need_cli
+        OUT="$(cmcr_t 120 "$LMS" unload --all 2>&1)"; RC=$?
+        printf '%s\n' "$OUT" | cmcr_lms_clean | tail -n 6
+        if [ $RC != 0 ]; then
+          case "$OUT" in *[Nn]o\ models*|*[Nn]othing*) echo "✔ Żaden model nie był załadowany."; exit 0 ;; esac
+          echo "✘ lms unload zakończył się błędem (kod $RC)." >&2; exit 1
+        fi
+        echo "✔ Wyładowano modele (konto $USER)."
+        """#)
+    }
+
+    /// The local server of LM Studio: started only on this Mac's loopback (`--bind 127.0.0.1`), never for the network; an
+    /// `lms` that cannot promise that is refused. Stopping a server that does not run is no error.
+    public static func lmStudioServer(start: Bool, port: Int, studentUser: String) -> RemoteScript {
+        let p = min(max(port, LMStudio.portRange.lowerBound), LMStudio.portRange.upperBound)
+        let body = start ? #"""
+        PORT=\#(p)
+        cmcr_lms_need_cli
+        OUT="$(cmcr_t 60 "$LMS" server start --port "$PORT" --bind 127.0.0.1 2>&1)"; RC=$?
+        printf '%s\n' "$OUT" | cmcr_lms_clean | tail -n 6
+        if [ $RC != 0 ]; then
+          case "$OUT" in
+            *[Uu]nknown\ option*|*[Uu]nknown\ argument*)
+              echo "✘ Ta wersja LM Studio nie pozwala ograniczyć serwera do tego komputera (--bind) – zaktualizuj LM Studio. Serwera nie uruchomiono." >&2 ;;
+            *) echo "✘ Nie udało się uruchomić serwera (kod $RC) – może port $PORT jest zajęty." >&2 ;;
+          esac
+          exit 1
+        fi
+        echo "✔ Serwer LM Studio działa na http://127.0.0.1:$PORT (tylko ten komputer)."
+        """# : #"""
+        cmcr_lms_need_cli
+        OUT="$(cmcr_t 60 "$LMS" server stop 2>&1)"; RC=$?
+        printf '%s\n' "$OUT" | cmcr_lms_clean | tail -n 4
+        if [ $RC != 0 ]; then
+          case "$OUT" in *"not running"*) echo "✔ Serwer nie działał."; exit 0 ;; esac
+          echo "✘ Nie udało się zatrzymać serwera (kod $RC)." >&2; exit 1
+        fi
+        echo "✔ Serwer LM Studio zatrzymany."
+        """#
+        return lmStudioScript(studentUser, body: body)
+    }
+
+    /// Removes one model folder (`WYDAWCA/MODEL` under the models folder) of the student account – as that account, with
+    /// the link guards: a link on the way is refused, a loaded model is not removed. `dryRun` only says what and how much.
+    public static func lmStudioDelete(folder: String, dryRun: Bool, studentUser: String) -> RemoteScript {
+        let parts = folder.split(separator: "/", maxSplits: 1).map(String.init)
+        let pub = parts.first ?? "", repo = parts.count > 1 ? parts[1] : ""
+        let body = #"""
+        PUB=\#(shQuote(pub)); REPO=\#(shQuote(repo)); DRY=\#(dryRun ? 1 : 0)
+        F="$PUB/$REPO"; LF="$(printf '%s' "$F" | tr 'A-Z' 'a-z')"
+        case "$PUB/$REPO" in ""/*|*/""|.*|*/.*|*..*) echo "✘ Nieprawidłowy folder modelu: $F" >&2; exit 2 ;; esac
+        if [ ! -d "$MODELS" ]; then echo "✔ Na koncie $USER nie ma folderu modeli – nic do usunięcia."; exit 0; fi
+        cmcr_pin_dir "$MODELS"; RC=$?
+        if [ $RC != 0 ]; then [ $RC = 2 ] || echo "✘ Nie można otworzyć folderu modeli $MODELS." >&2; exit 1; fi
+        if [ ! -e "./$PUB" ] && [ ! -L "./$PUB" ]; then echo "✔ Modelu $F nie ma na koncie $USER – nic do usunięcia."; exit 0; fi
+        cmcr_walk "$PUB"; RC=$?
+        if [ $RC = 2 ]; then cmcr_walk_refusal "$MODELS/$PUB"; exit 1; fi
+        if [ $RC != 0 ]; then echo "✘ $MODELS/$PUB nie jest folderem." >&2; exit 1; fi
+        if [ -L "./$REPO" ]; then cmcr_link_refusal "$MODELS/$F"; exit 1; fi
+        if [ ! -e "./$REPO" ]; then echo "✔ Modelu $F nie ma na koncie $USER – nic do usunięcia."; exit 0; fi
+        if [ ! -d "./$REPO" ]; then echo "✘ $MODELS/$F nie jest folderem modelu." >&2; exit 1; fi
+        if [ -x "$LMS" ]; then
+          PS="$(cmcr_t 30 "$LMS" ps --json 2>/dev/null | tr 'A-Z' 'a-z')"
+          case "$PS" in *"\"path\":\"$LF/"*)
+            echo "✘ Model $F jest załadowany – najpierw „Wyładuj wszystkie”. Nic nie usunięto." >&2; exit 1 ;;
+          esac
+        fi
+        KB="$(du -sk "./$REPO" 2>/dev/null | awk '{print $1}')"
+        if [ $DRY = 1 ]; then echo "Do usunięcia: $MODELS/$F (ok. $(cmcr_lms_gb "${KB:-0}") GB, konto $USER)"; exit 0; fi
+        rm -rf -- "./$REPO"
+        if [ -e "./$REPO" ] || [ -L "./$REPO" ]; then echo "✘ Nie udało się usunąć $MODELS/$F." >&2; exit 1; fi
+        cd .. && rmdir -- "./$PUB" 2>/dev/null
+        echo "✔ Usunięto $F (ok. $(cmcr_lms_gb "${KB:-0}") GB, konto $USER)."
+        """#
+        return lmStudioScript(studentUser, body: body)
+    }
+
+    /// Makes `lms` usable for the student account: `lms bootstrap` from the app (when ~/.lmstudio/bin/lms is missing),
+    /// then `lms daemon up` – LM Studio's service without a window.
+    public static func lmStudioPrepare(studentUser: String) -> RemoteScript {
+        let before = #"""
+        if [ ! -d "$APPS/LM Studio.app" ]; then
+          echo "✘ Brak LM Studio w $APPS – zainstaluj je najpierw (Instalacja › Homebrew: lm-studio, jako aplikacja)." >&2; exit 2
+        fi
+        CMCR_LMS_BUNDLED="$(find "$APPS/LM Studio.app/Contents/Resources" -maxdepth 4 -type f -name lms -perm -u+x 2>/dev/null | head -n 1)"
+        """#
+        let body = #"""
+        if [ ! -x "$LMS" ]; then
+          if [ -z "${CMCR_LMS_BUNDLED:-}" ]; then
+            echo "✘ W LM Studio.app nie ma lms – uruchom raz LM Studio na koncie $USER." >&2; exit 1
+          fi
+          echo "→ lms bootstrap (konto $USER)"
+          cmcr_t 120 "$CMCR_LMS_BUNDLED" bootstrap 2>&1 | cmcr_lms_clean | tail -n 4
+          if [ ! -x "$LMS" ]; then echo "✘ lms bootstrap nie utworzył $LMS – uruchom raz LM Studio na koncie $USER." >&2; exit 1; fi
+        fi
+        echo "→ lms daemon up (konto $USER)"
+        OUT="$(cmcr_t 120 "$LMS" daemon up 2>&1)"; RC=$?
+        printf '%s\n' "$OUT" | cmcr_lms_clean | tail -n 4
+        if [ $RC != 0 ]; then
+          echo "✘ Nie udało się uruchomić usługi LM Studio (lms daemon up, kod $RC). Starsze wersje LM Studio trzeba raz uruchomić na koncie $USER albo zaktualizować." >&2
+          exit 1
+        fi
+        echo "✔ LM Studio gotowe na koncie $USER."
+        """#
+        return lmStudioScript(studentUser, before: before, body: body)
+    }
+}
+
+extension ScriptCatalog {
+    /// LM Studio's scripts for `cmcrctl selftest` (ScriptCatalog.samples).
+    static var lmStudioSamples: [Sample] {
+        let a = awkward
+        let ref = (try? LMStudioModelRef("qwen/qwen3-4b", quantization: "q4_k_m")) ?? (try! LMStudioModelRef("x"))
+        let hf = (try? LMStudioModelRef("https://huggingface.co/lmstudio-community/Qwen3-4B-GGUF")) ?? ref
+        return [
+            Sample(name: "lmStudioStatus", script: Scripts.lmStudioStatus(studentUser: a)),
+            Sample(name: "lmStudioGet", script: Scripts.lmStudioGet(ref, sizeBytes: 2_500_000_000, studentUser: a)),
+            Sample(name: "lmStudioGet(hf)", script: Scripts.lmStudioGet(hf, sizeBytes: nil, studentUser: "student")),
+            Sample(name: "lmStudioLoad", script: Scripts.lmStudioLoad(ref, context: 8192, gpu: .ratio(0.5), studentUser: a)),
+            Sample(name: "lmStudioUnload", script: Scripts.lmStudioUnload(studentUser: a)),
+            Sample(name: "lmStudioServer(start)", script: Scripts.lmStudioServer(start: true, port: 1234, studentUser: a)),
+            Sample(name: "lmStudioServer(stop)", script: Scripts.lmStudioServer(start: false, port: 1234, studentUser: a)),
+            Sample(name: "lmStudioDelete", script: Scripts.lmStudioDelete(folder: "lmstudio-community/Qwen3-4B-GGUF", dryRun: false,
+                                                                          studentUser: a)),
+            Sample(name: "lmStudioDelete(dryRun)", script: Scripts.lmStudioDelete(folder: a, dryRun: true, studentUser: "student")),
+            Sample(name: "lmStudioPrepare", script: Scripts.lmStudioPrepare(studentUser: a)),
+        ]
+    }
+}
