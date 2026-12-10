@@ -22,9 +22,12 @@ enum AppTestEnvironment {
     /// Host keys the tests trust: a file in the test configuration (never ~/.ssh/known_hosts).
     static var knownHostsFile: URL { ConfigStore.directory.appendingPathComponent("test_known_hosts") }
 
-    /// A Mac that refuses every connection at once (nothing listens on port 1).
+    /// A Mac that refuses every connection at once (nothing listens on port 1). Each call gets its own account name,
+    /// so its connections have their own `HostGate` key: with one shared `nikt@127.0.0.1:1` every closedHost test in
+    /// the parallel run queued behind the others' ssh attempts (limit 6) and timed out on a busy CI runner.
     static func closedHost(_ name: String, mac: String = "") -> Machine {
-        Machine(name: name, address: "127.0.0.1", user: "nikt", port: 1, macAddress: mac)
+        let user = "nikt" + UUID().uuidString.prefix(8).lowercased()
+        return Machine(name: name, address: "127.0.0.1", user: user, port: 1, macAddress: mac)
     }
 
     @MainActor
@@ -41,7 +44,10 @@ enum AppTestEnvironment {
 
     /// Polls `condition` on the main actor until it holds or `timeout` passes.
     @MainActor
-    static func wait(_ timeout: TimeInterval = 30, _ condition: () -> Bool) async -> Bool {
+    /// Returns as soon as `condition` holds, so a generous limit costs nothing when the test passes. 120 s (the longest
+    /// operation limit the app tests reach, `AppModel.inventoryTimeout`): the whole suite runs in one parallel
+    /// `swift test`, and on a 4-core CI runner the ssh start and the hop back to the main actor took over 30 s.
+    static func wait(_ timeout: TimeInterval = 120, _ condition: () -> Bool) async -> Bool {
         let end = Date().addingTimeInterval(timeout)
         while Date() < end {
             if condition() { return true }

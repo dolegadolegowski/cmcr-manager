@@ -91,7 +91,7 @@ struct LabSpeedAppTests {
         try? await Task.sleep(nanoseconds: 700_000_000)
         #expect(runner.count == 0)
         model.lessonInProgress = false
-        #expect(await AppTestEnvironment.wait(10) { runner.count == 1 })
+        #expect(await AppTestEnvironment.wait() { runner.count == 1 })
     }
 
     @Test func switchedOffInSettingsNothingIsQueued() {
