@@ -75,6 +75,7 @@ public enum Scripts {
         if ls "/Library/Application Support/com.apple.TCC/" >/dev/null 2>&1; then echo "fda=yes"; else echo "fda=no"; fi
         echo "sshuser=$(id -un)"
         if is_admin_user "$(id -un)"; then echo "admin=yes"; else echo "admin=no"; fi
+        \#(wifiStatusLines)
         if [ \#(checkSudo ? 1 : 0) = 1 ]; then
           if sudo -n true 2>/dev/null; then echo "sudo_nopass=yes"; else echo "sudo_nopass=no"; fi
         fi
