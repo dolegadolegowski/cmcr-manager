@@ -47,8 +47,7 @@ struct LMStudioSection: View {
     var body: some View {
         let machines = model.selectedMachines
         let ref = try? LMStudioModelRef(modelText, quantization: quantization)
-        let rows = Self.rows(machines, panel: panel, ref: ref, sizeBytes: sizeBytes(ref), context: context ?? LMStudio.defaultContext,
-                             allowTight: allowTight)
+        let rows = Self.rows(machines, panel: panel, ref: ref, sizeBytes: sizeBytes(ref), allowTight: allowTight)
         let checked = rows.filter { $0.state != nil }.count
         let loading = rows.filter(\.loading).count
         let failed = rows.compactMap { r in r.error.map { (r.machine.name, $0) } }
@@ -81,8 +80,8 @@ struct LMStudioSection: View {
             }
             modelChooser(ref)
             if let ref, checked > 0 {
-                Text(LMStudioPlan.make(ref, sizeBytes: sizeBytes(ref), context: context ?? LMStudio.defaultContext,
-                                       machines: machines, states: panel.states, download: true, allowTight: allowTight).summary)
+                Text(Self.downloadPlan(ref, sizeBytes: sizeBytes(ref), machines: machines, states: panel.states,
+                                       allowTight: allowTight).summary)
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -130,13 +129,22 @@ struct LMStudioSection: View {
         return ref.flatMap { LMStudioCatalog.find($0.key, in: panel.suggestions)?.sizeBytes }
     }
 
-    static func rows(_ machines: [Machine], panel: LMStudioPanel, ref: LMStudioModelRef?, sizeBytes: Int64?, context: Int,
+    /// Which Macs „Pobierz model” downloads to. A download is judged at LM Studio's default context (as `cmcrctl lms
+    /// get`), the same in the table, the summary under the chooser and the action; the „Długość kontekstu” field is
+    /// for loading only.
+    static func downloadPlan(_ ref: LMStudioModelRef, sizeBytes: Int64?, machines: [Machine], states: [UUID: LMStudioHostState],
+                             allowTight: Bool) -> LMStudioPlan {
+        LMStudioPlan.make(ref, sizeBytes: sizeBytes, context: LMStudio.defaultContext, machines: machines, states: states,
+                          download: true, allowTight: allowTight)
+    }
+
+    /// The table: per Mac its state and the column „Dopasowanie” – the decision of downloadPlan.
+    static func rows(_ machines: [Machine], panel: LMStudioPanel, ref: LMStudioModelRef?, sizeBytes: Int64?,
                      allowTight: Bool) -> [Row] {
-        machines.map { m in
-            let state = panel.states[m.id]
-            let fit = ref.map { LMStudioDecision.decide($0, sizeBytes: sizeBytes, context: context, state: state, download: true,
-                                                        allowTight: allowTight) }
-            return Row(machine: m, state: state, loading: panel.loading.contains(m.id), error: panel.errors[m.id], fit: fit)
+        let plan = ref.map { downloadPlan($0, sizeBytes: sizeBytes, machines: machines, states: panel.states, allowTight: allowTight) }
+        return machines.enumerated().map { i, m in
+            Row(machine: m, state: panel.states[m.id], loading: panel.loading.contains(m.id), error: panel.errors[m.id],
+                fit: plan?.decisions[i].decision)
         }
     }
 
@@ -291,8 +299,7 @@ struct LMStudioSection: View {
     func download() {
         guard let ref = try? LMStudioModelRef(modelText, quantization: quantization) else { return }
         let size = sizeBytes(ref)
-        let plan = LMStudioPlan.make(ref, sizeBytes: size, context: LMStudio.defaultContext, machines: model.actionTargets,
-                                     states: panel.states, download: true, allowTight: allowTight)
+        let plan = Self.downloadPlan(ref, sizeBytes: size, machines: model.actionTargets, states: panel.states, allowTight: allowTight)
         guard !plan.run.isEmpty else {
             model.reportFailure("Nie pobrano modelu \(ref.key)", hint: plan.summary)
             return
