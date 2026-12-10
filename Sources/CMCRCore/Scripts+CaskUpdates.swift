@@ -58,12 +58,13 @@ public extension Scripts {
     }
     # cask_tree PID – the process and all its descendants, children first.
     cask_tree() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do cask_tree "$c"; done; echo "$1"; }
-    # cask_kill_tree PID – stops Homebrew and its curl (never an app of a student): SIGTERM, SIGKILL after 10 s.
+    # cask_kill_tree PID [SECONDS] – stops Homebrew and its curl (never an app of a student): SIGTERM, SIGKILL after
+    # SECONDS (default 10).
     cask_kill_tree() {
       local pids p i alive
       pids="$(cask_tree "$1")"
       kill -TERM $pids 2>/dev/null
-      for i in 1 2 3 4 5 6 7 8 9 10; do
+      for i in $(seq 1 "${2:-10}"); do
         alive=""
         for p in $pids; do ps -p "$p" >/dev/null 2>&1 && alive="$alive $p"; done
         [ -z "$alive" ] && return 0
@@ -230,12 +231,23 @@ public extension Scripts {
         ( umask 077; : > "$CASK_DIR/$TOKEN.log" ) || exit 1
         echo "$CASK_SELF" > "$CASK_DIR/$TOKEN.pid"
         CASK_LOG="$CASK_DIR/$TOKEN.log"
-        BREW_PID=""
+        BREW_PID=""; BREW_KIND=""; PHASE=""
+        # On every exit – also Zatrzymaj in Zadania, Ctrl-C in cmcrctl and the ssh safety net, which signal the job's
+        # process group (brew has its own, step 7): brew is stopped only while it downloads. Once Homebrew installs, it
+        # moves the old app out of /Applications before the new one is in; stopped there, no app would be left.
         cask_finish() {
-          local rc=$?
-          [ -n "$BREW_PID" ] && cask_kill_tree "$BREW_PID"
+          local rc=$? note=""
+          if [ -n "$BREW_PID" ]; then
+            if [ "$BREW_KIND" = fetch ] || [ "$PHASE" = download ]; then
+              cask_kill_tree "$BREW_PID" 2
+            else
+              note="… Homebrew instaluje już $TITLE – nie przerywam go w trakcie kopiowania, dokończy sam. Sprawdź później wersję (Sprawdź wersję)."
+            fi
+          fi
           echo "$rc" > "$CASK_DIR/$TOKEN.rc"
           [ "$(cat "$CASK_DIR/$TOKEN.pid" 2>/dev/null)" = "$CASK_SELF" ] && rm -f "$CASK_DIR/$TOKEN.pid"
+          # The log first: after a cancel nobody may read the job's output any more.
+          [ -z "$note" ] || { printf '%s\n' "$note" >> "$CASK_LOG"; printf '%s\n' "$note" >&2; }
           return $rc
         }
         trap cask_finish EXIT
@@ -334,18 +346,20 @@ public extension Scripts {
 
         # 7. cask_brew KIND ARGS… – one run of brew with progress, the stall watchdog and the overall limit (counted from
         # START, for both runs). KIND fetch: only downloads; install: replaces the app and is never stopped in the middle
-        # of installing (only while it downloads by itself, when the cache missed).
+        # of installing (only while it downloads by itself, when the cache missed). brew runs in a process group of its
+        # own (set -m), so stopping the job signals only this script and cask_finish decides about brew.
         cask_brew() {
           BREW_KIND=$1; shift
           rm -f "$CMCR_TMP/brew.rc"; : > "$CMCR_TMP/brew.start"
+          if [ $BREW_KIND = fetch ]; then PHASE=prep; else PHASE=install; fi
+          set -m
           if [ $BREW_KIND = fetch ]; then
             ( brew "$@" </dev/null >"$CMCR_TMP/brew.out" 2>&1; echo $? > "$CMCR_TMP/brew.rc" ) &
-            PHASE=prep
           else
             ( with_askpass brew "$@" </dev/null >"$CMCR_TMP/brew.out" 2>&1; echo $? > "$CMCR_TMP/brew.rc" ) &
-            PHASE=install
           fi
           BREW_PID=$!
+          set +m
           LAST_SIZE=-1; LAST_CHANGE=$(date +%s); LAST_HB=$LAST_CHANGE; HB_SIZE=0
           while [ ! -s "$CMCR_TMP/brew.rc" ]; do
             sleep 1

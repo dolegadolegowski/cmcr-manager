@@ -339,6 +339,26 @@ else
   kill "$cpid" 2>/dev/null; wait "$cpid" 2>/dev/null
   fail "Ctrl-C: pobieranie nie ruszyło" "$(cat "$LA_OUT/int.out")"
 fi
+# Przegląd LAB-02: Ctrl-C (like Zatrzymaj in Zadania) while Homebrew installs does not stop it half-way – brew runs in
+# its own process group, so the job's group kill reaches only the script, and the script leaves brew alone then.
+la_reset 1.0 2.0
+printf '1\n' > "$LA_B/download.steps"; printf '4\n' > "$LA_B/install.delay"
+CMCR_PASSWORD="$PASSWORD" "$CTL" cask-update install 1 > "$LA_OUT/int2.out" 2>&1 &
+cpid=$!
+la_installing() { grep -q "brew upgrade --cask android-studio" "$WORK/fake.log" 2>/dev/null && la_fetched; }
+if la_wait 20 la_installing; then
+  sleep 0.5
+  kill -INT "$cpid"; wait "$cpid"; code=$?
+  expect_code "Ctrl-C w trakcie instalowania: kod 130" "$code" 130 "$(cat "$LA_OUT/int2.out")"
+  la_both_installed() { [ "$(la_version)" = 2.0 ] && [ "$(cat "$LA_B/installed/android-studio" 2>/dev/null)" = 2.0 ]; }
+  la_wait 15 la_both_installed && pass "Ctrl-C w trakcie instalowania: brew dokończył instalację" \
+    || fail "Ctrl-C w trakcie instalowania: aplikacja" "$(la_version) $(ls -la "$WORK/Applications" 2>&1)"
+  expect "Ctrl-C w trakcie instalowania: komunikat w dzienniku aktualizacji" "$(cat "$WORK/cask-state/android-studio.log" 2>&1)" \
+    "Homebrew instaluje już Android Studio – nie przerywam go w trakcie kopiowania"
+else
+  kill "$cpid" 2>/dev/null; wait "$cpid" 2>/dev/null
+  fail "Ctrl-C w trakcie instalowania: instalowanie nie ruszyło" "$(cat "$LA_OUT/int2.out")"
+fi
 
 # Later suites get the plain fake brew again.
 for p in $LA_PIDS; do kill -KILL "$p" 2>/dev/null; done
