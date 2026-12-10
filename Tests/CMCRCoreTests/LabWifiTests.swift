@@ -3,8 +3,9 @@ import Testing
 @testable import CMCRCore
 
 /// Wi‑Fi of the iMacs (README › Sieć Wi‑Fi): the lab's network in Settings, the `wifi_*` keys of the status, the
-/// comparison and the rules of „Zapomnij inne sieci Wi‑Fi…”.
-@Suite struct LabWifiTests {
+/// comparison and the rules of „Zapomnij inne sieci Wi‑Fi…”. Serialized: each wrapper run starts some 60 processes,
+/// and all at once they starved the time-sensitive tests of the parallel run on a 4-core CI runner.
+@Suite(.serialized) struct LabWifiTests {
     static func info(dev: String = "en1", power: String = "on", link: String = "up", ssid: String? = "Szkoła",
                      src: String = "ipconfig", hidden: Bool = false, preferred: [String] = ["Szkoła"],
                      mgmt: String = "other") -> [String: String] {
