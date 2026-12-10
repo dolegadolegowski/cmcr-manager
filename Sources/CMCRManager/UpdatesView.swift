@@ -190,8 +190,10 @@ struct UpdatesView: View {
 
     var appsSection: some View {
         Section {
+            androidStudioRows
             FormActionRow("Programy z Homebrew",
-                          caption: "Aktualizuje programy zainstalowane przez Homebrew (brew update i brew upgrade).") {
+                          caption: "Aktualizuje programy zainstalowane przez Homebrew (brew update i brew upgrade). Programy, "
+                              + "które aktualizują się same (np. Android Studio, Chrome), są tu pomijane.") {
                 TargetButton(title: "Aktualizuj programy", icon: "mug", prominent: false) {
                     model.runScript("brew update && brew upgrade", on: model.selectedMachines) { _ in
                         Scripts.brew("update && with_askpass brew upgrade")
@@ -199,7 +201,8 @@ struct UpdatesView: View {
                 }
             }
             FormActionRow("Także aplikacje z własnym aktualizatorem",
-                          caption: "Np. przeglądarki zainstalowane z Homebrew, które zwykle aktualizują się same (--greedy).") {
+                          caption: "Np. przeglądarki zainstalowane z Homebrew, które zwykle aktualizują się same (--greedy). "
+                              + "Nie sprawdza, czy program jest otwarty u ucznia – Android Studio aktualizuj osobno, powyżej.") {
                 TargetButton(title: "Aktualizuj wszystkie", icon: "mug.fill", prominent: false) {
                     model.runScript("brew upgrade --cask --greedy", on: model.selectedMachines) { _ in
                         Scripts.brew("upgrade --cask --greedy")
@@ -216,6 +219,118 @@ struct UpdatesView: View {
             Label("Aktualizacje aplikacji", systemImage: "app.badge.checkmark")
         } footer: {
             FormSectionNote("Unity i Android SDK aktualizuje się w dziale Instalacja.")
+        }
+    }
+
+    // MARK: Android Studio (a Homebrew cask with its own action: AppModel+CaskUpdates.swift)
+
+    @ViewBuilder var androidStudioRows: some View {
+        let app = CaskApp.androidStudio
+        FormActionRow("Android Studio",
+                      caption: "Aktualizacja z Homebrew: każdy komputer pobiera ok. \(CaskUpdateText.gigabytes(app.downloadGB)), "
+                          + "postęp i prędkość widać w Zadaniach; naraz pobierają najwyżej \(Polish.computers(CaskUpdateParallel.maximum)). "
+                          + "Komputery, na których ktoś ma otwarte Android Studio, są pomijane.") {
+            TargetButton(title: "Sprawdź wersję", icon: "magnifyingglass", prominent: false) {
+                model.checkCaskApp(app, on: model.selectedMachines)
+            }
+            TargetButton(title: "Aktualizuj Android Studio", icon: "arrow.down.app", prominent: false) {
+                confirmCaskUpdate(app)
+            }
+        }
+        ForEach(model.selectedMachines.filter { model.caskUpdates.checks[$0.id] != nil }) { m in
+            if let check = model.caskUpdates.checks[m.id] { caskRow(m, check, app) }
+        }
+        let open = model.machines.filter { model.caskUpdates.openOn[$0.id] != nil }
+        if !open.isEmpty {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .frame(width: 18)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Pominięto – \(app.title) otwarte u uczniów")
+                    Text(open.map { m in
+                        let users = (model.caskUpdates.openOn[m.id] ?? []).map { TerminalText.escape($0) }
+                        return users.isEmpty ? m.name : "\(m.name) (\(users.joined(separator: ", ")))"
+                    }.joined(separator: ", "))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                }
+                Spacer(minLength: 8)
+                Button {
+                    confirmCaskQuit(app, on: open)
+                } label: {
+                    Label("Zamknij i aktualizuj…", systemImage: "xmark.app").foregroundStyle(.red)
+                }
+                .help("Zamyka \(app.title) u uczniów na tych komputerach („Zakończ”, po 30 s SIGTERM) i aktualizuje je. Pyta o zgodę.")
+            }
+        }
+        FormActionRow("Android Studio zainstalowane bez Homebrew",
+                      caption: "Homebrew takiego nie aktualizuje (np. zainstalowanego z obrazu .dmg). „Przejmij” instaluje w jego "
+                          + "miejsce wersję z Homebrew; potem aktualizuje się je przyciskiem powyżej.") {
+            TargetButton(title: "Przejmij (zainstaluj przez Homebrew)…", icon: "arrow.triangle.swap", prominent: false) {
+                confirmCaskAdopt(app)
+            }
+            .help("brew install --cask --force android-studio – tylko tam, gdzie Android Studio zainstalowano bez Homebrew")
+        }
+    }
+
+    func caskRow(_ m: Machine, _ check: CaskUpdateState.Check, _ app: CaskApp) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Group {
+                if let s = check.status, s.source == .brew, !s.latest.isEmpty, !s.isOutdated {
+                    Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
+                } else if let s = check.status, s.isOutdated || s.source == .manual {
+                    Image(systemName: "arrow.down.circle.fill").foregroundStyle(.orange)
+                } else {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                }
+            }
+            .frame(width: 18)
+            .accessibilityHidden(true)
+            Text(m.name)
+                .fontWeight(.medium)
+                .frame(minWidth: 80, alignment: .leading)
+            Text(check.status.map { $0.summary(title: app.title) } ?? "Nie udało się sprawdzić: \(check.error ?? "")")
+                .foregroundStyle(check.status == nil ? .primary : .secondary)
+                .textSelection(.enabled)
+            Spacer(minLength: 8)
+            Text(check.checkedAt.formatted(date: .omitted, time: .shortened))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .help("Sprawdzono o \(check.checkedAt.formatted(date: .abbreviated, time: .standard))")
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    func confirmCaskUpdate(_ app: CaskApp) {
+        let n = model.actionTargets.count
+        let message = CaskUpdateText.confirmation(app, computers: n,
+                                                  parallel: min(max(1, n), CaskUpdateParallel.limit(maxParallel: model.settings.maxParallel)))
+        confirm = ConfirmRequest(title: "Zaktualizować \(app.title)?", message: message, button: "Aktualizuj", destructive: false) {
+            model.updateCaskApp(app, on: model.selectedMachines, adopt: false)
+        }
+    }
+
+    func confirmCaskAdopt(_ app: CaskApp) {
+        let n = model.actionTargets.count
+        let message = CaskUpdateText.adoptConfirmation(app, computers: n)
+            + " " + CaskUpdateText.confirmation(app, computers: n,
+                                                parallel: min(max(1, n), CaskUpdateParallel.limit(maxParallel: model.settings.maxParallel)))
+        confirm = ConfirmRequest(title: "Przejąć \(app.title) przez Homebrew?", message: message, button: "Przejmij", destructive: true) {
+            model.updateCaskApp(app, on: model.selectedMachines, adopt: true)
+        }
+    }
+
+    /// The separate destructive question of the owner's rule: it names the Macs and the students, and only those Macs
+    /// get the app closed.
+    func confirmCaskQuit(_ app: CaskApp, on open: [Machine]) {
+        let hosts = open.map { m in (m.name, (model.caskUpdates.openOn[m.id] ?? []).map { TerminalText.escape($0) }) }
+        confirm = ConfirmRequest(title: "Zamknąć \(app.title) u uczniów i zaktualizować?",
+                                 message: CaskUpdateText.quitConfirmation(app, hosts: hosts),
+                                 button: "Zamknij i aktualizuj", destructive: true, targets: open) {
+            model.updateCaskApp(app, on: open, quitOn: Set(open.map(\.id)), adopt: false)
         }
     }
 }

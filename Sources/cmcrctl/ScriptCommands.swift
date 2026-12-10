@@ -19,6 +19,7 @@ enum ScriptCommands {
         "install-url": ModuleSpec(flags: ["--root", "--allow-unsigned"], values: ["--sha256"], maxPositional: 2, parallel: true),
         "unity": UnityCLI.spec,
         "lms": LMStudioCLI.spec,
+        "cask-update": CaskUpdateCLI.spec,
     ]
 
     /// Exit status, or nil when `command` is not one of these (`args` without the command word).
@@ -29,6 +30,7 @@ enum ScriptCommands {
         case "install": return await install(a)
         case "unity": return await UnityCLI.run(a)
         case "lms": return await LMStudioCLI.run(a)
+        case "cask-update": return await CaskUpdateCLI.run(a)
         default: return await installURL(a)
         }
     }
@@ -197,6 +199,20 @@ enum ScriptCommands {
         case "unity-install": script = Scripts.unityInstallEditor(version: arg(0), modules: Array(a.dropFirst()))
         case "unity-modules": script = Scripts.unityInstallModules(version: arg(0), modules: Array(a.dropFirst()))
         case "android-sdk": script = Scripts.androidSDK(unityVersion: arg(0), apiLevels: Array(a.dropFirst()))
+        // App updates through Homebrew casks (Scripts+CaskUpdates.swift), with short limits for the tests (seconds).
+        case "cask-status": script = Scripts.caskStatus([.androidStudio], updateSeconds: option("--update-timeout", 90))
+        case "cask-upgrade":
+            var l = CaskUpgradeLimits()
+            l.stallSeconds = option("--stall", l.stallSeconds)
+            l.heartbeatSeconds = option("--heartbeat", l.heartbeatSeconds)
+            l.maxSeconds = option("--max", l.maxSeconds)
+            l.installGraceSeconds = option("--grace", l.installGraceSeconds)
+            l.updateSeconds = option("--update-timeout", l.updateSeconds)
+            l.quitWaitSeconds = option("--quit-wait", l.quitWaitSeconds)
+            l.termWaitSeconds = option("--term-wait", l.termWaitSeconds)
+            l.minFreeGB = option("--min-free", l.minFreeGB)
+            script = Scripts.caskUpgrade(.androidStudio, running: flag("--quit-running") ? .quit : .skip,
+                                         adoptManual: flag("--adopt"), limits: l)
         case "screen-sharing": script = Scripts.enableScreenSharing()
         // CMCR Screen Agent (docs/screen-agent.md): the scripts behind `cmcrctl screen-agent` with their own exit codes.
         case "screen-agent-status": script = Scripts.screenAgentStatus()
