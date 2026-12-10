@@ -11,12 +11,28 @@ struct LMStudioSection: View {
     @ViewState private var modelText = ""
     @ViewState private var quantization = ""
     @ViewState private var sizeText = ""
+    /// The size in the field came from „Proponowane” for this model (it goes when another model is typed).
+    @ViewState private var suggestedSize: SuggestedSize?
     @ViewState private var contextText = String(LMStudio.defaultContext)
     @ViewState private var gpu = "max"
     @ViewState private var allowTight = false
     @ViewState private var portText = String(LMStudio.defaultPort)
     @ViewState private var confirm: ConfirmRequest?
     @ViewState private var editingList = false
+
+    /// A size „Proponowane” wrote into the size field, and for which model.
+    struct SuggestedSize: Equatable {
+        let key: String
+        let text: String
+    }
+
+    /// The size field after the model field changed: a size from „Proponowane” belongs to its model only – another
+    /// model clears it (then the list's size of that model, or unknown, counts). A size the teacher typed stays.
+    static func afterModelChange(model: String, size: String, filled: SuggestedSize?) -> (size: String, filled: SuggestedSize?) {
+        guard let filled, size == filled.text else { return (size, nil) }
+        if model.trimmingCharacters(in: .whitespaces).lowercased() == filled.key.lowercased() { return (size, filled) }
+        return ("", nil)
+    }
 
     /// One row of the table: a checked Mac and what is known about it.
     struct Row: Identifiable {
@@ -214,11 +230,16 @@ struct LMStudioSection: View {
                 HStack(spacing: 8) {
                     TextField("Model", text: $modelText, prompt: Text("qwen/qwen3-4b albo https://huggingface.co/…"))
                         .labelsHidden()
+                        .onChange(of: modelText) { _, new in
+                            (sizeText, suggestedSize) = Self.afterModelChange(model: new, size: sizeText, filled: suggestedSize)
+                        }
                     Menu {
                         ForEach(panel.suggestions) { s in
                             Button(s.title) {
+                                let text = String(format: "%.1f", s.sizeGB).replacingOccurrences(of: ".", with: ",")
+                                suggestedSize = SuggestedSize(key: s.key, text: text)
                                 modelText = s.key
-                                sizeText = String(format: "%.1f", s.sizeGB).replacingOccurrences(of: ".", with: ",")
+                                sizeText = text
                             }
                         }
                         Divider()
@@ -230,7 +251,7 @@ struct LMStudioSection: View {
                     if !downloaded.isEmpty {
                         Menu {
                             ForEach(downloaded, id: \.self) { key in
-                                Button(key) { modelText = key; sizeText = "" }
+                                Button(key) { modelText = key; sizeText = ""; suggestedSize = nil }
                             }
                         } label: {
                             Text("Pobrane")
