@@ -89,6 +89,22 @@ out="$(wfpw status 1 --json)"
 expect "status: okresowy stan nigdy nie używa sudo" "$out" '"wifi_ssid" : "hidden"'
 expect_not "status: bez wdutil" "$(fakelog)" "wdutil"
 
+# sudo without a password (setup --sudo-nopasswd) and no password stored: the name is read as root too (przegląd LAB-08).
+wifi_reset "<redacted>" wifi
+echo "Hotspot Ani" > "$WIFI/ssid.root"
+: > "$WIFI/sudo.nopasswd"
+clear_fakelog
+out="$(wf wifi 1)"
+expect "wifi: sudo bez hasła – nazwa odczytana jako root" "$out" \
+  "⚠ imac01: Wi‑Fi „Hotspot Ani” – inna sieć niż sieć pracowni „Szkoła” (połączenie z aplikacją: Wi‑Fi)"
+expect "wifi: sudo bez hasła – wdutil przez sudo" "$(fakelog)" "sudo(nopasswd) wdutil info"
+out="$(wf wifi forget-others 1 --yes)"; code=$?
+expect_code "forget-others: sudo bez hasła, nazwa odczytana jako root – kod 0" "$code" 0 "$out"
+expect "forget-others: sudo bez hasła – bieżąca sieć zostaje" "$out" "zostaje „Hotspot Ani” – iMac jest z nią teraz połączony"
+[ "$(cat "$WIFI/preferred")" = "$(printf 'Szkoła\nHotspot Ani')" ] && pass "forget-others: sudo bez hasła – zapomniano tylko inną sieć" \
+  || fail "forget-others: sudo bez hasła – zapamiętane sieci" "$(cat "$WIFI/preferred")"
+rm -f "$WIFI/sudo.nopasswd"
+
 # An imacNN.local name over IPv6 link-local: the route back to the app is still found (przegląd LAB-07).
 wifi_reset "<redacted>" other
 echo "fe80::1c2b:3a4d:5e6f:7081%en0" > "$WIFI/ssh-client"

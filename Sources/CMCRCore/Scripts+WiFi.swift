@@ -10,7 +10,8 @@ extension ScriptCode {
 /// networks the teacher confirmed.
 extension Scripts {
     /// Shell functions shared by the status probe, the check and the removal. Read-only, no sudo except
-    /// `cmcr_wifi_ssid_root`, which is used only when the administrator's password came with the script.
+    /// `cmcr_wifi_ssid_root`, which is used only when the administrator's password came with the script or sudo needs
+    /// none (NOPASSWD rule).
     static let wifiFunctions = #"""
     cmcr_hex() { printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n'; }
     # The Wi-Fi device by its hardware port name: an iMac with Ethernet has it on en1, not en0.
@@ -33,10 +34,11 @@ extension Scripts {
       if [ -n "$s" ]; then WIFI_SSID="$s"; WIFI_SRC=networksetup; return 0; fi
       return 1
     }
-    # The same as root (wdutil), only when the administrator's password came with the script.
+    # The same as root (wdutil), only when the administrator's password came with the script or sudo needs none
+    # (a NOPASSWD rule, setup --sudo-nopasswd) – as asroot itself. Never in the periodic status (cmcr_wifi_probe 0).
     cmcr_wifi_ssid_root() {
       local s
-      [ "$(id -u)" -eq 0 ] || [ -n "$CMCR_PW" ] || return 1
+      [ "$(id -u)" -eq 0 ] || [ -n "$CMCR_PW" ] || sudo -n true 2>/dev/null || return 1
       s="$(asroot wdutil info 2>/dev/null | sed -n 's/^ *SSID *: //p' | head -n 1)"
       if [ -n "$s" ] && [ "$s" != "<redacted>" ]; then WIFI_SSID="$s"; WIFI_SRC=wdutil; return 0; fi
       return 1
@@ -85,7 +87,8 @@ extension Scripts {
     static var wifiStatusLines: String { wifiFunctions + "\ncmcr_wifi_probe 0" }
 
     /// Wi‑Fi of one iMac on demand (`cmcrctl wifi`, „Sprawdź Wi‑Fi” in the app): the status keys, and when macOS hides
-    /// the network's name and the administrator's password is stored, the name read as root (wdutil). Changes nothing.
+    /// the network's name and the administrator's password is stored (or sudo needs none), the name read as root
+    /// (wdutil). Changes nothing.
     public static func wifiCheck() -> RemoteScript {
         RemoteScript(wifiFunctions + "\ncmcr_wifi_probe 1\nexit 0\n")
     }

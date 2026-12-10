@@ -180,10 +180,13 @@ import Testing
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let fakes = #"""
             _w_log() { printf '%s\n' "$*" >> "$W/log"; }
+            # sudo -n works only with a NOPASSWD rule (file nopasswd), as on a Mac prepared with --sudo-nopasswd.
             sudo() {
+              local n=0
               while [ $# -gt 0 ]; do
-                case "$1" in -A|-n|-k|-H) shift ;; -u|-g|-p|-C|-h) shift 2 ;; --) shift; break ;; -*) shift ;; *) break ;; esac
+                case "$1" in -n) n=1; shift ;; -A|-k|-H) shift ;; -u|-g|-p|-C|-h) shift 2 ;; --) shift; break ;; -*) shift ;; *) break ;; esac
               done
+              if [ $n = 1 ] && [ ! -e "$W/nopasswd" ]; then echo "sudo: a password is required" >&2; return 1; fi
               [ $# -eq 0 ] && return 0
               _w_log "sudo $*"
               "$@"
@@ -318,6 +321,30 @@ import Testing
         let without = WiFiState(info: Self.keys(await box.run(Scripts.wifiCheck(), password: "")))
         #expect(without.ssidHidden)
         #expect(!box.read("log").contains("sudo"))
+    }
+
+    /// A Mac prepared with --sudo-nopasswd and no password stored in the app: the root read works too, as every
+    /// other use of sudo does (przegląd LAB-08).
+    @Test func hiddenNameIsReadAsRootWithPasswordlessSudo() async throws {
+        let box = try Box()
+        defer { box.remove() }
+        try #require(await box.guardFakes(), "atrapy nieaktywne – test przerwany")
+        try box.touch("up")
+        try box.touch("nopasswd")
+        try box.write("ssid", "<redacted>")
+        try box.write("ssid.root", "Hotspot")
+        try box.write("route", "en1")
+        try box.write("pref", "Szkoła\nHotspot\nDom")
+        let check = WiFiState(info: Self.keys(await box.run(Scripts.wifiCheck(), password: "")))
+        #expect(check.ssid == "Hotspot" && check.ssidSource == "wdutil")
+        #expect(box.read("log").contains("sudo wdutil info"), "\(box.read("log"))")
+        // The removal reads the name the same way: the current network stays, the confirmed other one goes.
+        let r = await box.run(Scripts.wifiForgetOthers(lab: "Szkoła", networks: ["Dom"]), password: "")
+        #expect(r.exitCode == 0 && box.read("pref") == "Szkoła\nHotspot\n", "\(r.stdoutText)\(r.stderrText)")
+        // Still never sudo in the periodic status.
+        try box.write("log", "")
+        let status = WiFiState(info: Self.keys(await box.run(RemoteScript(Scripts.wifiStatusLines), password: "")))
+        #expect(status.ssidHidden && !box.read("log").contains("sudo"), "\(box.read("log"))")
     }
 
     @Test func forgetRemovesOnlyConfirmedOtherNetworks() async throws {

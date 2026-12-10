@@ -1284,7 +1284,8 @@ export -f _e2e_brew_base _e2e_cask_app brew 2>/dev/null
 # shows; default „not associated”, as on macOS 15), ssid.root (what wdutil shows as root), preferred (remembered
 # networks, one per line), mgmt (wifi|other: the interface of the route back to the SSH client), keychain (networks
 # with a password in the System keychain), remove.fail (-removepreferredwirelessnetwork removes nothing), ssh-client
-# (the address SSH_CLIENT starts with, e.g. IPv6 link-local fe80::1%en0 as for an imacNN.local name).
+# (the address SSH_CLIENT starts with, e.g. IPv6 link-local fe80::1%en0 as for an imacNN.local name), sudo.nopasswd
+# (sudo as with a NOPASSWD rule, setup --sudo-nopasswd: CMCR_E2E_NOPASSWD=1).
 _e2e_wifi() { printf '%s/wifi/%s' "${CMCR_E2E_WORK:-/nonexistent}" "$1"; }
 _e2e_wifi_dev() { cat "$(_e2e_wifi device)" 2>/dev/null; }
 eval "_e2e_wifi_base_networksetup() $(declare -f networksetup | tail -n +2)"
@@ -1390,6 +1391,7 @@ export -f _e2e_wifi _e2e_wifi_dev _e2e_wifi_base_networksetup networksetup ipcon
 if [ -n "${SSH_CLIENT:-}" ] && [ -f "$(_e2e_wifi ssh-client)" ]; then
   SSH_CLIENT="$(cat "$(_e2e_wifi ssh-client)") ${SSH_CLIENT#* }"
 fi
+[ -e "$(_e2e_wifi sudo.nopasswd)" ] && CMCR_E2E_NOPASSWD=1
 # --- Speed test (Tests/e2e/suites/lab-speed.sh) -----------------------------------------------------------------------
 # Files in $CMCR_E2E_WORK change what the iMac's side of the speed test (Scripts.speedTest) does; without them the real
 # tools run:
