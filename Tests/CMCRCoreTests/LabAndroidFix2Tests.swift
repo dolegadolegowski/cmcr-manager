@@ -22,8 +22,8 @@ import Testing
         #expect(CaskRunningPolicy.quit(users: []).quits)
     }
 
-    @Test func unconfirmedAccounts() throws {
-        let r = try LabAndroidTests.bash("""
+    @Test func unconfirmedAccounts() async throws {
+        let r = try await LabAndroidTests.bash("""
         USERS="jan, ola, ?"; QUITUSERS="jan"; echo "1:$(cask_unconfirmed)"
         USERS="jan"; QUITUSERS="jan ola"; echo "2:$(cask_unconfirmed)"
         USERS="jan.k"; QUITUSERS="jan"; echo "3:$(cask_unconfirmed)"
@@ -37,7 +37,7 @@ import Testing
     /// Runs step 5 of the update with the policy, then (unless the early check ended the run) the check after the
     /// download. `before` and `after` are the processes from the app's bundle („pid uid user” lines) at the two checks;
     /// a SIGTERM ends the processes it names. Returns the output and the calls to root.
-    static func step5(_ policy: CaskRunningPolicy, before: String, after: String) throws -> (out: String, root: String) {
+    static func step5(_ policy: CaskRunningPolicy, before: String, after: String) async throws -> (out: String, root: String) {
         let body = Scripts.caskUpgrade(.androidStudio, running: policy).body
         let vars = try PlutilMacOS15Tests.fragment(body, from: "TOKEN=", to: "TWAIT=")
         let step = try PlutilMacOS15Tests.fragment(body, from: "# 5. The app open", to: "# 6. The update")
@@ -46,7 +46,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: tmp) }
         try before.write(to: tmp.appendingPathComponent("procs"), atomically: true, encoding: .utf8)
         try after.write(to: tmp.appendingPathComponent("after"), atomically: true, encoding: .utf8)
-        let r = try LabAndroidTests.bash("""
+        let r = try await LabAndroidTests.bash("""
         T='\(tmp.path)'
         \(vars)1
         QWAIT=1; TWAIT=1
@@ -75,15 +75,15 @@ import Testing
 
     /// The scenario of the review: jan was named and confirmed; while the new version downloaded he logged out and ola
     /// opened Android Studio on the same Mac. She is not closed: the Mac is skipped, she is named, nothing is installed.
-    @Test func anAccountOpenedDuringTheDownloadIsNotClosed() throws {
-        let r = try Self.step5(.quit(users: ["jan"]), before: "101 501 jan\n", after: "202 502 ola\n")
+    @Test func anAccountOpenedDuringTheDownloadIsNotClosed() async throws {
+        let r = try await Self.step5(.quit(users: ["jan"]), before: "101 501 jan\n", after: "202 502 ola\n")
         #expect(r.root.isEmpty, "nothing may be closed: \(r.root)")
         #expect(r.out.contains("↷ Android Studio jest otwarte u: ola – pominięto: zamknięcia nie potwierdzono dla: ola"))
         #expect(r.out.contains("pobrane") && r.out.contains("„Zamknij i aktualizuj…”"))
         #expect(r.out.contains("rc=\(ScriptCode.caskAppRunning)") && !r.out.contains("ZAINSTALOWANO"))
         #expect(CaskUpdateText.openUsers(in: r.out) == ["ola"], "the app lists the Mac again, for a new confirmation")
         // jan still at work and ola joined: nobody is closed either – not even jan.
-        let both = try Self.step5(.quit(users: ["jan"]), before: "101 501 jan\n", after: "101 501 jan\n202 502 ola\n")
+        let both = try await Self.step5(.quit(users: ["jan"]), before: "101 501 jan\n", after: "101 501 jan\n202 502 ola\n")
         #expect(both.root.isEmpty, "\(both.root)")
         #expect(both.out.contains("otwarte u: jan, ola – pominięto: zamknięcia nie potwierdzono dla: ola"))
         #expect(CaskUpdateText.openUsers(in: both.out) == ["jan", "ola"])
@@ -91,30 +91,30 @@ import Testing
 
     /// The confirmed account still has the app open after the download: it is closed there („Zakończ”, then SIGTERM
     /// to its own processes only), and the update goes on. Before the download nothing is closed.
-    @Test func theConfirmedAccountIsClosedRightBeforeTheInstall() throws {
-        let r = try Self.step5(.quit(users: ["jan"]), before: "101 501 jan\n", after: "101 501 jan\n102 501 jan\n")
+    @Test func theConfirmedAccountIsClosedRightBeforeTheInstall() async throws {
+        let r = try await Self.step5(.quit(users: ["jan"]), before: "101 501 jan\n", after: "101 501 jan\n102 501 jan\n")
         #expect(r.out.contains("→ Zamykanie Android Studio u: jan") && r.out.contains("✔ Zamknięto Android Studio."))
         #expect(r.out.contains("ZAINSTALOWANO") && r.out.contains("rc=0"), "\(r.out)")
         #expect(r.root.contains("asroot launchctl asuser 501 sudo -H -u jan -- /usr/bin/osascript"))
         #expect(r.root.contains("asroot kill -TERM 101 102"))
         #expect(!r.root.contains("KILL"))
         // Nobody has it open after the download: nothing is closed.
-        let gone = try Self.step5(.quit(users: ["jan"]), before: "101 501 jan\n", after: "")
+        let gone = try await Self.step5(.quit(users: ["jan"]), before: "101 501 jan\n", after: "")
         #expect(gone.root.isEmpty && gone.out.contains("ZAINSTALOWANO"))
     }
 
     /// An account that the confirmation did not name already has the app open when the update starts: the Mac is
     /// skipped before the download (as with the default policy), nothing is closed.
-    @Test func anUnconfirmedAccountBeforeTheDownloadSkipsTheMac() throws {
-        let r = try Self.step5(.quit(users: ["jan"]), before: "101 501 jan\n303 503 kuba\n", after: "")
+    @Test func anUnconfirmedAccountBeforeTheDownloadSkipsTheMac() async throws {
+        let r = try await Self.step5(.quit(users: ["jan"]), before: "101 501 jan\n303 503 kuba\n", after: "")
         #expect(r.root.isEmpty, "\(r.root)")
         #expect(r.out.contains("otwarte u: jan, kuba – pominięto: zamknięcia nie potwierdzono dla: kuba"))
         #expect(r.out.contains("rc=\(ScriptCode.caskAppRunning)") && !r.out.contains("ZAINSTALOWANO"))
         // An account the script shows as „?” is never closed.
-        let odd = try Self.step5(.quit(users: ["jan", "?"]), before: "", after: "404 504 a+b\n")
+        let odd = try await Self.step5(.quit(users: ["jan", "?"]), before: "", after: "404 504 a+b\n")
         #expect(odd.root.isEmpty && odd.out.contains("nie potwierdzono dla: ?"))
         // The default policy is unchanged: skipped as soon as anybody has the app open.
-        let skip = try Self.step5(.skip, before: "101 501 jan\n", after: "")
+        let skip = try await Self.step5(.skip, before: "101 501 jan\n", after: "")
         #expect(skip.root.isEmpty && skip.out.contains("↷ Android Studio jest otwarte u: jan – pominięto (uczeń mógłby stracić"))
     }
 

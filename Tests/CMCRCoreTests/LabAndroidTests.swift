@@ -164,24 +164,18 @@ import Testing
 
     // MARK: - Bash helpers, run locally
 
-    static func bash(_ script: String) throws -> (out: String, err: String) {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/bin/bash")
-        p.arguments = ["--noprofile", "--norc", "-c", RemoteScript.library + "\n" + Scripts.caskLibrary + "\n" + script]
-        var env = ProcessInfo.processInfo.environment
-        env.removeValue(forKey: "BASH_ENV")
-        p.environment = env
-        let out = Pipe(), err = Pipe()
-        p.standardOutput = out
-        p.standardError = err
-        try p.run()
-        let o = out.fileHandleForReading.readDataToEndOfFile(), e = err.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        return (String(decoding: o, as: UTF8.self), String(decoding: e, as: UTF8.self))
+    /// Asynchronous (ProcessRunner), never a blocking `waitUntilExit`: a test thread blocked while bash sleeps holds a
+    /// thread of the cooperative pool, which on a 4-core CI runner starved the time-sensitive tests of the whole run.
+    static func bash(_ script: String) async throws -> (out: String, err: String) {
+        let r = await ProcessRunner.run("/bin/bash", ["--noprofile", "--norc", "-c",
+                                                      RemoteScript.library + "\n" + Scripts.caskLibrary + "\n" + script],
+                                        environment: ["BASH_ENV": ""], timeout: 60)
+        if r.timedOut { throw CocoaError(.executableLoad, userInfo: [NSLocalizedDescriptionKey: "bash: przekroczony czas"]) }
+        return (r.stdoutText, r.stderrText)
     }
 
-    @Test func progressLine() throws {
-        let r = try Self.bash("""
+    @Test func progressLine() async throws {
+        let r = try await Self.bash("""
         cask_progress 412000000 1400000000 6800000
         cask_progress 412000000 0 6800000
         cask_progress 1390000000 1400000000 20000000
@@ -204,7 +198,7 @@ import Testing
     }
 
     /// A process run from the app's bundle – a path with a space – is found with its account; one from another app is not.
-    @Test func appProcessesAreFoundByPath() throws {
+    @Test func appProcessesAreFoundByPath() async throws {
         let dir = URL(fileURLWithPath: "/private/tmp/cmcr-lab-android-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         for name in ["Android Studio.app", "Android Studio Preview.app"] {
@@ -212,7 +206,7 @@ import Testing
                                                     withIntermediateDirectories: true)
             try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: dir.appendingPathComponent("\(name)/Contents/MacOS/studio").path)
         }
-        let r = try Self.bash("""
+        let r = try await Self.bash("""
         D=\(shQuote(dir.path))
         # A copy of a system binary keeps Apple's signature and is killed at start; signed again (ad hoc) it runs.
         for a in "$D"/*.app; do codesign --force --sign - "$a/Contents/MacOS/studio" >/dev/null 2>&1; done
@@ -236,8 +230,8 @@ import Testing
     }
 
     /// The stall watchdog stops Homebrew with everything it started.
-    @Test func killTreeStopsChildren() throws {
-        let r = try Self.bash("""
+    @Test func killTreeStopsChildren() async throws {
+        let r = try await Self.bash("""
         ( sleep 30 & sleep 30; ) & P=$!
         sleep 0.3
         KIDS="$(pgrep -P $P | tr '\\n' ' ')"

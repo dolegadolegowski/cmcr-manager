@@ -49,14 +49,15 @@ import Testing
     /// The same `set -m` … `&` … `set +m` in a non-interactive bash without a terminal (as over ssh): the background
     /// job leads a process group of its own, its children stay in it, a later job is back in the shell's group, and
     /// nothing is printed.
-    @Test func backgroundJobGetsItsOwnProcessGroup() throws {
-        let r = try LabAndroidTests.bash("""
+    @Test func backgroundJobGetsItsOwnProcessGroup() async throws {
+        let r = try await LabAndroidTests.bash("""
         G=$(ps -o pgid= -p $$ | tr -d ' ')
         set -m
         ( sleep 2; : ) &
         P=$!
         set +m
-        ( sleep 2; : ) &
+        # Output elsewhere: its sleep outlives `kill $Q` and would keep the test's output open for 2 s.
+        ( sleep 2; : ) >/dev/null 2>&1 &
         Q=$!
         sleep 0.3
         echo "own=$(ps -o pgid= -p $P | tr -d ' ')/$P kids=$(ps -o pgid= -p $(pgrep -P $P) | tr -d ' ') back=$(ps -o pgid= -p $Q | tr -d ' ')/$G"
