@@ -511,7 +511,7 @@ public enum LMStudioDecision: Equatable, Sendable {
         }
         for verdict in [LMStudioVerdict.tight, .tooBig, .noDisk, .unsupported, .notChecked] {
             guard let names = skipped[verdict] else { continue }
-            let label = verdict == .tight ? "na granicy (pominięte bez przełącznika)" : verdict.label.lowercased()
+            let label = verdict == .tight ? "na granicy (pominięte bez przełącznika)" : verdict.label.prefix(1).lowercased() + verdict.label.dropFirst()
             parts.append("\(label): \(names.joined(separator: ", "))")
         }
         return parts.joined(separator: "; ") + "."

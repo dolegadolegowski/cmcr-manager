@@ -394,6 +394,8 @@ final class AppModel: ObservableObject {
     @Published var runningAppsLoading: Set<UUID> = []
     @Published var installedAppsLoading: Set<UUID> = []
     @Published var installedAppsErrors: [UUID: String] = [:]
+    /// Instalacja › LM Studio (AppModel+LMStudio.swift).
+    let lmStudio = LMStudioPanel()
     @Published var updates: [UUID: UpdateInfo] = [:]
     @Published var hasSharedPassword = false
 

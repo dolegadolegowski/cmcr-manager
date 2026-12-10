@@ -31,6 +31,7 @@ struct InstallView: View {
                 urlSection
                 brewSection
                 unitySection
+                LMStudioSection(panel: model.lmStudio)
                 signatureSection
                 if let batch = model.lastBatch[.install] {
                     Section {
