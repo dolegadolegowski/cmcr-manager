@@ -141,6 +141,8 @@ private func mac(_ ramGB: Int64, arm: Bool? = true, wired: Int? = nil, freeGB: I
         #expect(failed.error?.contains("Brak hasła") == true)
         let empty = LMStudioParser.parse("cli=yes\nservice=running\n--- cmcr lms ls ---\n[]\n--- cmcr end ---\n")
         #expect(empty.models.isEmpty && empty.warnings.isEmpty)
+        #expect(LMStudioParser.failure("CMCR\n✘ Na tym komputerze nie ma konta „x”.\n") == "Na tym komputerze nie ma konta „x”.")
+        #expect(LMStudioParser.failure("ssh: connect refused\n") == nil)
     }
 }
 

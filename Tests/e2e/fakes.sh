@@ -1075,3 +1075,116 @@ _e2e_unity_hub() {
     *) echo "Error: '$cmd' is not a Hub command."; return 1 ;;
   esac
 }
+
+# --- LM Studio (Tests/e2e/suites/lab-lmstudio.sh) ---------------------------------------------------------------
+# The student's home folder is $CMCR_E2E_WORK/lmhome in the harness (Scripts.lmStudioPrelude). The suite puts an
+# executable lms into lmhome/.lmstudio/bin that calls _e2e_lms: the scripts run lms in a clean environment as the
+# student and pass BASH_ENV (these fakes) along only in the harness. State in $CMCR_E2E_WORK/lms/: daemon (LM Studio's
+# service runs), loaded ("KEY CONTEXT" per line), server ("PORT BIND"). Models are folders $HOME/.lmstudio/models/PUB/REPO
+# with a sparse model.gguf of $CMCR_E2E_WORK/lms.size bytes (default 1 MB). Control files $CMCR_E2E_WORK/lms.<flag>:
+#   fail-get (the download fails), cr-progress (get draws its progress with \r and ANSI codes for 8 s), hang (get prints
+#   one percentage, then nothing), oom (load fails for memory), badjson (ls prints broken JSON), nodaemon (the service
+#   does not start), nobind (server start does not know --bind), memsize / arm64 / wired (what sysctl -n hw.memsize /
+#   hw.optional.arm64 / iogpu.wired_limit_mb answer), stall (seconds without progress before a download is stopped).
+# Every call is logged as "lms ARGS (user NAME, euid N)".
+_e2e_lms() {
+  local w="${CMCR_E2E_WORK:-/nonexistent}" m="$HOME/.lmstudio/models" cmd="${1:-}" st first d k a c key ctx port bind i
+  st="$w/lms"; mkdir -p "$st"
+  _e2e_log "lms $* (user $(id -un), euid $EUID)"
+  [ $# -gt 0 ] && shift
+  case "$cmd" in
+    daemon)
+      case "${1:-}" in
+        status)
+          if [ -e "$st/daemon" ]; then echo '{"status":"running","pid":4242,"isDaemon":true}'; else echo '{"status":"not-running"}'; fi ;;
+        up)
+          if [ -e "$w/lms.nodaemon" ]; then echo "Error: llmster could not start (atrapa)" >&2; return 1; fi
+          : > "$st/daemon"; echo '{"status":"running","pid":4242,"isDaemon":true}' ;;
+        down) rm -f "$st/daemon" ;;
+      esac ;;
+    ls)
+      if [ -e "$w/lms.badjson" ]; then echo '[{"modelKey":'; return 0; fi
+      first=1; printf '['
+      for d in "$m"/*/*; do
+        [ -d "$d" ] || continue
+        k="${d#"$m"/}"
+        [ $first = 1 ] || printf ','
+        first=0
+        printf '{"type":"llm","modelKey":"%s","displayName":"%s","path":"%s/model.gguf","sizeBytes":%s,"format":"gguf","paramsString":"4B","architecture":"qwen3","vision":false}' \
+          "$(printf '%s' "$k" | tr 'A-Z' 'a-z')" "${k##*/}" "$k" "$(command stat -f %z "$d/model.gguf" 2>/dev/null || echo 0)"
+      done
+      echo ']' ;;
+    ps)
+      if [ "${1:-}" != --json ]; then
+        [ -s "$st/loaded" ] && while read -r k c; do echo "Identifier: $k  Context: $c"; done < "$st/loaded"
+        return 0
+      fi
+      first=1; printf '['
+      if [ -f "$st/loaded" ]; then
+        while read -r k c; do
+          [ $first = 1 ] || printf ','
+          first=0
+          printf '{"type":"llm","modelKey":"%s","identifier":"%s","path":"%s/model.gguf","contextLength":%s,"sizeBytes":1048576,"status":"idle"}' "$k" "$k" "$k" "$c"
+        done < "$st/loaded"
+      fi
+      echo ']' ;;
+    get)
+      key=""
+      for a in "$@"; do case "$a" in -*) ;; *) key="$a" ;; esac; done
+      key="${key%@*}"
+      case "$key" in https://huggingface.co/*) key="${key#https://huggingface.co/}" ;; */*) ;; *) key="lmstudio-community/$key" ;; esac
+      if [ -d "$m/$key" ]; then echo "Model already downloaded. To use, run: lms load $key"; return 0; fi
+      if [ -e "$w/lms.hang" ]; then
+        printf '\r⠋ Downloading 1.0%% | 0 B/s'
+        for i in $(seq 1 300); do sleep 1; done
+        return 1
+      fi
+      if [ -e "$w/lms.fail-get" ]; then echo "Error: Failed to download model (atrapa)" >&2; return 1; fi
+      if [ -e "$w/lms.cr-progress" ]; then
+        for i in 10 20 30 40 50 60 70 80; do printf '\r\033[2K⠋ Downloading %d.0%% | 25.0 MB/s' "$i"; sleep 1; done
+        printf '\n'
+      fi
+      mkdir -p "$m/$key" && mkfile -n "$(cat "$w/lms.size" 2>/dev/null || echo 1048576)" "$m/$key/model.gguf"
+      echo "Download completed (atrapa)." ;;
+    load)
+      key=""; ctx=4096
+      while [ $# -gt 0 ]; do
+        case "$1" in --context-length) ctx="$2"; shift 2 ;; --gpu|--identifier|--ttl) shift 2 ;; -*) shift ;; *) key="$1"; shift ;; esac
+      done
+      if [ -e "$w/lms.oom" ]; then echo "Error: Model loading aborted due to insufficient system resources (atrapa)." >&2; return 1; fi
+      [ -d "$m/$key" ] || { echo "Error: No model found that matches \"$key\"" >&2; return 1; }
+      echo "$key $ctx" >> "$st/loaded"; echo "Model loaded successfully (atrapa)." ;;
+    unload) rm -f "$st/loaded"; echo "Unloaded all models." ;;
+    server)
+      case "${1:-}" in
+        start)
+          shift; port=1234; bind=""
+          while [ $# -gt 0 ]; do case "$1" in --port|-p) port="$2"; shift 2 ;; --bind) bind="$2"; shift 2 ;; *) shift ;; esac; done
+          if [ -n "$bind" ] && [ -e "$w/lms.nobind" ]; then echo "error: unknown option '--bind'" >&2; return 1; fi
+          echo "$port ${bind:-default}" > "$st/server"; echo "Success! Server is now running on port $port" ;;
+        stop)
+          [ -f "$st/server" ] || { echo "The server is not running."; return 1; }
+          read -r port bind < "$st/server"; rm -f "$st/server"; echo "Stopped the server on port $port." ;;
+        status)
+          if [ -f "$st/server" ]; then read -r port bind < "$st/server"; echo "{\"running\":true,\"port\":$port}"
+          else echo '{"running":false}'; fi ;;
+      esac ;;
+    bootstrap)
+      mkdir -p "$HOME/.lmstudio/bin" && printf '#!/bin/bash\n_e2e_lms "$@"\n' > "$HOME/.lmstudio/bin/lms" \
+        && chmod 755 "$HOME/.lmstudio/bin/lms" && echo "lms bootstrapped (atrapa)" ;;
+    *) echo "Error: unknown command $cmd (atrapa)" >&2; return 1 ;;
+  esac
+}
+# sysctl: memory, Apple silicon and the GPU memory limit from the control files above (an 8 GB Mac, an Intel Mac).
+eval "_e2e_lms_sysctl_base() $(declare -f sysctl | tail -n +2)"
+sysctl() {
+  local w="${CMCR_E2E_WORK:-/nonexistent}"
+  case "$*" in
+    "-n hw.memsize") [ -s "$w/lms.memsize" ] && { cat "$w/lms.memsize"; return 0; } ;;
+    "-n hw.optional.arm64") [ -s "$w/lms.arm64" ] && { cat "$w/lms.arm64"; return 0; } ;;
+    "-n iogpu.wired_limit_mb") [ -s "$w/lms.wired" ] && { cat "$w/lms.wired"; return 0; } ;;
+  esac
+  _e2e_lms_sysctl_base "$@"
+}
+if [ -s "${CMCR_E2E_WORK:-/nonexistent}/lms.stall" ]; then CMCR_LMS_STALL="$(cat "$CMCR_E2E_WORK/lms.stall")"; export CMCR_LMS_STALL; fi
+export -f _e2e_lms _e2e_lms_sysctl_base sysctl 2>/dev/null

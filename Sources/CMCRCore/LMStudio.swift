@@ -365,6 +365,11 @@ public enum LMStudioParser {
         return s
     }
 
+    /// The reason a script gave for stopping (its last „✘ …” line on stderr), without the mark.
+    public static func failure(_ stderr: String) -> String? {
+        stderr.components(separatedBy: "\n").last { $0.hasPrefix("✘ ") }.map { String($0.dropFirst(2)) }
+    }
+
     static func jsonValue(_ text: String) -> Any? {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, let data = t.data(using: .utf8) else { return nil }
