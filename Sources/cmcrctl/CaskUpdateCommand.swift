@@ -12,7 +12,7 @@ enum CaskUpdateCLI {
                                                 android-studio)
       cmcrctl cask-update install KOMP [--cask NAZWA] [--quit-running] [--adopt] [-j N]
                                                 aktualizacja przez Homebrew z postępem pobierania (MB, %, MB/s); naraz
-                                                pobiera najwyżej 3 komputery (-j N: inna liczba); komputer z otwartym
+                                                pobierają najwyżej 3 komputery (-j N: inna liczba); komputer z otwartym
                                                 Android Studio jest pomijany; --quit-running: po osobnym potwierdzeniu, które
                                                 wymienia te komputery, Android Studio dostaje „Zakończ”, a po 30 s SIGTERM
                                                 (niezapisana praca uczniów może przepaść); --adopt: Android Studio
