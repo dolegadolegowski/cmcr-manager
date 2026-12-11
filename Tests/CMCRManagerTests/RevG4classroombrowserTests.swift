@@ -168,14 +168,14 @@ struct RevG4ClassroomBrowserModelTests {
         let round = try #require(classroom.question)
         let batch = try #require(round.batch)
         #expect(round.errors[a.id] == "pominięto – komputer niedostępny")
-        #expect(await AppTestEnvironment.wait(20) { batch.finished })
+        #expect(await AppTestEnvironment.wait() { batch.finished })
 
         let shown = Recorder<String?>()
         let watch = round.$errors.sink { shown.values.append($0[a.id]) }
         defer { watch.cancel() }
         model.retry(batch, on: batch.retryableMachines)
         let again = try #require(model.batches.first { $0.title == "Pytanie: Czy skończyliście? (ponowienie)" })
-        #expect(await AppTestEnvironment.wait(30) { again.finished })
+        #expect(await AppTestEnvironment.wait() { again.finished })
         #expect(shown.values.contains { $0 == nil },
                 "powtórzone pytanie nadal pokazywało „pominięto” zamiast czekać na odpowiedź: \(shown.values)")
         #expect(round.errors[a.id] != "pominięto – komputer niedostępny")
@@ -201,7 +201,7 @@ struct RevG4ClassroomBrowserModelTests {
         browser.setHost(b.id)
         gate.open = true
         let batch = try #require(model.batches.first)
-        #expect(await AppTestEnvironment.wait(20) { batch.finished && browser.notice != nil })
+        #expect(await AppTestEnvironment.wait() { batch.finished && browser.notice != nil })
         #expect(browser.activity == nil)
         let notice = try #require(browser.notice)
         #expect(notice.isError)

@@ -10,9 +10,14 @@ enum BrowseCLI {
       cmcrctl rm KOMP ścieżka… [--dry-run] [--root]   usuń pliki/foldery (foldery systemowe są chronione)
       cmcrctl rename nr ścieżka nowa-nazwa [--root]   zmień nazwę pliku lub folderu
       cmcrctl get nr ścieżka… katalog [--root]  pobierz wybrane elementy (z jednego folderu)
-      cmcrctl collect KOMP [--from folder] [--to katalog] [--no-date] [--clean] [--root]
+      cmcrctl collect KOMP [--from folder] [--to katalog] [--no-date] [--clean] [--root] [--no-compress]
+                   [--skip-unity-cache] [--no-progress]
                                                 zbierz prace do <katalog>/<data godzina>/<host> (z folderów
-                                                prywatnych konta, np. Biurka, zawsze jako root – jak w aplikacji)
+                                                prywatnych konta, np. Biurka, zawsze jako root – jak w aplikacji);
+                                                --no-compress: bez kompresji gzip mimo ustawienia w aplikacji;
+                                                --skip-unity-cache: bez Library, Temp, Logs i obj projektów Unity;
+                                                w terminalu co 5 s postęp (pobieranie, czyszczenie),
+                                                --no-progress go wyłącza
     """
 
     static let specs: [String: ModuleSpec] = [
@@ -22,7 +27,10 @@ enum BrowseCLI {
         "rm": ModuleSpec(flags: ["--dry-run", "--root"], parallel: true),
         "rename": ModuleSpec(flags: ["--root"], maxPositional: 3),
         "get": ModuleSpec(flags: ["--root"]),
-        "collect": ModuleSpec(flags: ["--no-date", "--clean", "--root"], values: ["--from", "--to"], maxPositional: 1,
+        "collect": ModuleSpec(flags: ["--no-date", "--clean", "--root", "--no-compress", "--skip-unity-cache",
+                                      "--no-progress"],
+                              values: ["--from", "--to"],
+                              maxPositional: 1,
                               parallel: true),
     ]
 
@@ -129,7 +137,7 @@ enum BrowseCLI {
 
         case "collect":
             guard a.positional.count == 1 else {
-                use("cmcrctl collect KOMP [--from folder] [--to katalog] [--no-date] [--clean] [--root]")
+                use("cmcrctl collect KOMP [--from folder] [--to katalog] [--no-date] [--clean] [--root] [--no-compress] [--skip-unity-cache] [--no-progress]")
             }
             let list = legacyCLI.targets(a[0])
             let prefs = FilesPreferences.load()
@@ -137,6 +145,8 @@ enum BrowseCLI {
             let folder = Operations.collectionFolder(base: a.value("--to") ?? prefs.collectBase(s),
                                                      timestamped: !a.has("--no-date") && prefs.collectTimestamped)
             let clean = a.has("--clean")
+            let options = CollectOptions(compress: prefs.compressTransfers && !a.has("--no-compress"),
+                                         skipUnityCaches: prefs.collectSkipUnityCaches || a.has("--skip-unity-cache"))
             // As in the app: an account's private folders (Desktop, Documents…) are read as root.
             let collectAsRoot = asRoot || RemotePaths.collectNeedsRoot(source, settings: s)
             if clean {
@@ -149,9 +159,10 @@ enum BrowseCLI {
             return await eachHost(list, a) { io in
                 let (r, _) = await Interruption.shared.job(on: io.host) { handle in
                     await Operations.collect(source: source, from: io.host, into: folder, name: io.host.name,
-                                             asRoot: collectAsRoot, cleanAfter: clean,
+                                             asRoot: collectAsRoot, cleanAfter: clean, options: options,
                                              password: Keychain.password(for: io.host), settings: ssh,
-                                             handle: handle, onOutput: io.stream)
+                                             handle: handle, onOutput: io.stream,
+                                             onProgress: CollectTerminalProgress.reporter(io.host.name))
                 }
                 return report(r, io)
             }
@@ -194,5 +205,26 @@ enum BrowseCLI {
         if hidden > 0 { footer += ", ukryte: \(hidden) (pokaż: --all)" }
         if l.truncated { footer += ", pokazano \(l.entries.count) z \(l.total)" }
         Console.out(footer)
+    }
+}
+
+/// „imac03: Pobieranie: 340 MB (skompresowane) · 11 MB/s” on stderr every 5 s while a folder is collected or
+/// cleaned – under the same rule as the upload status line (StatusLine): only when stderr is a terminal, TERM is not
+/// „dumb” and `--no-progress` was not given (a log or a pipe gets just the summary lines). One flag silences both in
+/// `lesson`, which collects and sends materials in one run (review LAB-21).
+enum CollectTerminalProgress {
+    static func reporter(_ host: String) -> CollectProgressHandler? {
+        guard StatusLine.shared.enabled else { return nil }
+        let throttle = ProgressThrottle(interval: 5) { p in
+            guard p.phase == .downloading || p.phase == .cleaning else { return }
+            Console.err("\(host): \(p.label)")
+        }
+        return { throttle($0) }
+    }
+
+    /// The same for the steps of a lesson routine.
+    static func lessonReporter(_ host: String) -> LessonRunner.ProgressUpdate? {
+        guard let report = reporter(host) else { return nil }
+        return { _, p in if let p { report(p) } }
     }
 }

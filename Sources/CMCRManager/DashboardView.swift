@@ -20,6 +20,8 @@ struct DashboardRow: Identifiable {
     var uptime: Double { status.liveUptime ?? -1 }
     var freeGB: Double { status.freeDiskGB ?? -1 }
     var seen: Date { lastSeen ?? .distantPast }
+    /// The slower direction of the last speed test; -1 without one.
+    var speedRank: Double { status.speed?.slowestMbps ?? -1 }
     var note: String { status.message.isEmpty ? machine.notes : status.message }
 
     /// Online first, then states that need attention, unknown last.
@@ -41,6 +43,7 @@ struct DashboardRow: Identifiable {
 struct DashboardView: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject private var classroom = ClassroomModel.shared
+    @ObservedObject private var wifi = WiFiModel.shared
     @ViewState private var sortOrder = [KeyPathComparator(\DashboardRow.name, comparator: .localizedStandard)]
     @ViewState private var columns = TableColumnCustomization<DashboardRow>()
     @ViewState private var columnsLoaded = false
@@ -81,6 +84,7 @@ struct DashboardView: View {
         }
         .sheet(isPresented: $showRename) { RenameComputersSheet() }
         .sheet(isPresented: $showVersions) { AppVersionsSheet() }
+        .modifier(WiFiDialogs())
         .onAppear(perform: loadColumns)
         .onChange(of: columns) { _, new in saveColumns(new) }
     }
@@ -127,6 +131,20 @@ struct DashboardView: View {
                 } label: {
                     Label("Zmień nazwy komputerów…", systemImage: "pencil")
                 }
+                Button {
+                    wifi.forgetOthers(model, model.selectedMachines)
+                } label: {
+                    Label("Zapomnij inne sieci Wi‑Fi…", systemImage: "wifi.slash")
+                }
+                .disabled(model.settings.labWiFi.isEmpty)
+                .help(model.settings.labWiFi.isEmpty ? "Najpierw ustaw sieć Wi‑Fi pracowni w Ustawieniach"
+                      : "Usuń z zaznaczonych iMaców zapamiętane sieci Wi‑Fi inne niż sieć pracowni – najpierw pokaże listę")
+                Button {
+                    model.runSpeedTest(model.selectedMachines)
+                } label: {
+                    Label("Test prędkości połączenia", systemImage: "speedometer")
+                }
+                .help(SpeedCell.testHelp)
             }
             .disabled(model.selection.isEmpty)
             Section("Raporty") {
@@ -158,6 +176,8 @@ struct DashboardView: View {
         let users = rows.filter { !$0.user.isEmpty && known($0) == .online }
         let problems = rows.filter { [.authFailed, .error].contains(known($0)) }
         let lowDisk = rows.filter(\.lowDisk)
+        let lab = model.settings.labWiFi
+        let otherWiFi = lab.isEmpty ? [] : rows.filter { known($0) == .online && wifi.state(model, $0.machine).isMismatch(lab: lab) }
         let all = Group {
             tile("Włączone", "\(online.count) z \(rows.count)", "checkmark", .green, online,
                  help: "Zaznacz komputery, które są włączone i odpowiadają")
@@ -171,6 +191,10 @@ struct DashboardView: View {
             tile("Mało miejsca na dysku", "\(lowDisk.count)", "externaldrive.fill",
                  lowDisk.isEmpty ? .gray : .orange, lowDisk,
                  help: "Zaznacz komputery, na których zostało mniej niż \(Int(DashboardRow.lowDiskGB)) GB wolnego miejsca")
+            if !lab.isEmpty {
+                tile("Inna sieć Wi‑Fi", "\(otherWiFi.count)", "wifi.exclamationmark", otherWiFi.isEmpty ? .gray : .orange, otherWiFi,
+                     help: "Zaznacz komputery połączone z inną siecią Wi‑Fi niż sieć pracowni „\(lab)”")
+            }
         }
         // One row when there is room; with the inspector open in a small window, two or three rows.
         return ViewThatFits(in: .horizontal) {
@@ -202,6 +226,9 @@ struct DashboardView: View {
             } else if refreshed != nil {
                 Image(systemName: "clock").accessibilityHidden(true)
                 ViewThatFits(in: .horizontal) {
+                    if model.settings.autoSpeedTest {
+                        Text("Stan z godz. \(time) – odświeżany automatycznie co 2 minuty, prędkość połączenia co 30 minut")
+                    }
                     Text("Stan z godz. \(time) – odświeżany automatycznie co 2 minuty")
                     Text("Stan z godz. \(time)")
                 }
@@ -297,6 +324,12 @@ struct DashboardView: View {
         }
         .width(min: 45, ideal: 50)
         .customizationID("os")
+        .defaultVisibility(showInspector ? .hidden : .automatic)
+        TableColumn("Prędkość", value: \.speedRank) { row in
+            SpeedCell(status: row.status, measuring: model.speedInFlight.contains(row.id))
+        }
+        .width(min: 60, ideal: 80)
+        .customizationID("speed")
         .defaultVisibility(showInspector ? .hidden : .automatic)
     }
 
@@ -453,6 +486,52 @@ struct DiskCell: View {
         } else {
             Text("—")
         }
+    }
+}
+
+/// The last speed test of a Mac: „↓412 ↑380 Mb/s” (iMac → this Mac, this Mac → iMac). A slow connection (below
+/// 20 Mb/s either way) is orange with a mark; an old result of a Mac that is off or whose last attempt failed is grey.
+struct SpeedCell: View {
+    let status: HostStatus
+    let measuring: Bool
+
+    static let testHelp = "Zmierz po kolei, z jaką prędkością zaznaczone komputery łączą się z tym Makiem "
+        + "(przez SSH, próbka 32 MB w każdą stronę, po jednym komputerze)"
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if measuring {
+                ProgressView().controlSize(.mini)
+            }
+            if let s = status.speed, let text = s.shortText {
+                let stale = status.reachability != .online || s.error != nil
+                ViewThatFits(in: .horizontal) {
+                    Text(text + " Mb/s")
+                    Text(text)
+                }
+                .monospacedDigit()
+                .lineLimit(1)
+                .foregroundStyle(s.isSlow ? Color.orange : stale ? Color.secondary : Color.primary)
+                // Marked by a shape too, not only the colour (AUDIT UI-19).
+                if s.isSlow {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .accessibilityLabel("Wolne połączenie")
+                }
+            } else if !measuring {
+                Text("—").foregroundStyle(.secondary)
+            }
+        }
+        .help(help)
+    }
+
+    var help: String {
+        var lines = status.speed?.detailLines ?? []
+        if measuring { lines.insert("Trwa pomiar prędkości…", at: 0) }
+        if lines.isEmpty {
+            lines = ["Prędkość połączenia z tym Makiem nie była jeszcze mierzona (Więcej › Test prędkości połączenia)."]
+        }
+        return lines.joined(separator: "\n")
     }
 }
 

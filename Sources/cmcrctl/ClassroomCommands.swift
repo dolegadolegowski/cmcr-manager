@@ -5,8 +5,11 @@ import Foundation
 enum ClassroomCLI {
     static let usage = """
     Zajęcia, zasilanie i raporty
-      cmcrctl lesson start|end KOMP [--no-wait] [--yes]   scenariusz zajęć zapisany w aplikacji (classroom.json);
-                                                      komputery obsługiwane naraz, jak w aplikacji
+      cmcrctl lesson start|end KOMP [--no-wait] [--yes] [--no-progress]
+                                                      scenariusz zajęć zapisany w aplikacji (classroom.json);
+                                                      komputery obsługiwane naraz, jak w aplikacji; w terminalu
+                                                      postęp wysyłania materiałów i zbierania prac, --no-progress
+                                                      go wyłącza
       cmcrctl lock KOMP [--message "…"] [--mode automatic|lockScreen|overlay] [--minutes N]
       cmcrctl unlock KOMP                             zdejmij blokadę ekranu
       cmcrctl ask "pytanie" KOMP [--buttons "Tak,Nie"] [--timeout sekundy]
@@ -28,7 +31,7 @@ enum ClassroomCLI {
     """
 
     static let specs: [String: ModuleSpec] = [
-        "lesson": ModuleSpec(flags: ["--no-wait"], maxPositional: 2),
+        "lesson": ModuleSpec(flags: ["--no-wait", "--no-progress"], maxPositional: 2),
         "lock": ModuleSpec(values: ["--message", "--mode", "--minutes"], maxPositional: 1, parallel: true),
         "unlock": ModuleSpec(maxPositional: 1, parallel: true),
         // All Macs at once: every dialog waits for its student.
@@ -62,7 +65,7 @@ enum ClassroomCLI {
         switch command {
         case "lesson":
             guard let kind = a[0], kind == "start" || kind == "end" else {
-                use("Użycie: cmcrctl lesson start|end KOMP [--no-wait]")
+                use("Użycie: cmcrctl lesson start|end KOMP [--no-wait] [--no-progress]")
             }
             // Read before the hosts: a damaged file is reported before „Wykonać na wszystkich?” (AUDIT REV-46), as
             // in lock, ask and schedule set.
@@ -405,7 +408,10 @@ enum ClassroomCLI {
 
     static func lesson(start: Bool, config: ClassroomConfig, hosts: [Machine], wait: Bool, yes: Bool,
                        settings: AppSettings, ssh: SSHSettings) async -> Int32 {
-        let plan = start ? LessonPlan.start(config.start, settings: settings) : LessonPlan.end(config.end, settings: settings)
+        var routine = start ? LessonPlan.start(config.start, settings: settings) : LessonPlan.end(config.end, settings: settings)
+        // „Kompresuj przesyłanie” of the app (Pliki › Zbierz prace) applies to the lesson's collection too.
+        routine.collectOptions.compress = FilesPreferences.load().compressTransfers
+        let plan = routine
         guard !plan.steps.isEmpty else {
             moduleUsageError("lesson", "Scenariusz nie ma żadnych kroków (ustaw je w aplikacji: Zajęcia).")
         }
@@ -458,7 +464,9 @@ enum ClassroomCLI {
                 // A registered job: Ctrl-C stops the step running on the iMac and skips the rest (AUDIT REV-36).
                 let r = await Interruption.shared.job(on: io.host) { handle in
                     await LessonRunner.run(plan, on: targets[io.index], ssh: ssh, materials: materials, range: range,
-                                           limiter: limiter, handle: handle, onOutput: io.stream)
+                                           limiter: limiter, handle: handle, onOutput: io.stream,
+                                           onProgress: CollectTerminalProgress.lessonReporter(io.host.name),
+                                           onTransfer: io.transfer)
                 }
                 if r.cancelled { return io.report(r) }
                 guard r.succeeded else {

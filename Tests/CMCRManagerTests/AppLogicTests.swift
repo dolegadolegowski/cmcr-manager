@@ -96,6 +96,9 @@ struct AppLogicTests {
         #expect(model.hasRunningWork)
         #expect(model.sleepActivity != nil)
         let delegate = AppDelegate()
+        // The delegate reads AppModel.shared, which every AppModel created by a suite running in parallel takes
+        // over; set it right before each synchronous call (no await in between, all on the main actor).
+        AppModel.shared = model
         #expect(!delegate.applicationShouldTerminateAfterLastWindowClosed(NSApplication.shared),
                 "zamknięcie okna podczas odliczania zakończyłoby aplikację bez wykonania kroków")
         let question = try #require(model.quitQuestion(quittingForUpdate: false))
@@ -105,6 +108,7 @@ struct AppLogicTests {
         #expect(await AppTestEnvironment.wait { run.finished })
         #expect(!model.hasRunningWork)
         #expect(model.sleepActivity == nil)
+        AppModel.shared = model
         #expect(delegate.applicationShouldTerminateAfterLastWindowClosed(NSApplication.shared))
         #expect(model.quitQuestion(quittingForUpdate: false) == nil)
     }
@@ -126,9 +130,9 @@ struct AppLogicTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let updater = Updater(defaults: defaults)
-        #expect(updater.needsJobsConfirmation, "instalacja przy trwających zadaniach musi najpierw zapytać w oknie uaktualnienia")
-        updater.install(jobsConfirmed: true)
-        #expect(!updater.needsJobsConfirmation)
+        #expect(updater.needsJobsConfirmation(pinning: model), "instalacja przy trwających zadaniach musi najpierw zapytać w oknie uaktualnienia")
+        updater.install(jobsConfirmed: true, pinning: model)
+        #expect(!updater.needsJobsConfirmation(pinning: model))
         // Quitting was cancelled after the installer started: nothing may report a failed update at the next start.
         defaults.set("9.9.9", forKey: "update.pendingVersion")
         defaults.set("1.0.0", forKey: "update.pendingFrom")
@@ -166,28 +170,28 @@ struct AppLogicTests {
         defer { cleanup() }
         let first = try #require(longJob(model, "Zadanie A", on: a))
         #expect(await AppTestEnvironment.wait { model.runningJobCount == 1 })
-        #expect(updater.needsJobsConfirmation)
-        updater.install(jobsConfirmed: true)
+        #expect(updater.needsJobsConfirmation(pinning: model))
+        updater.install(jobsConfirmed: true, pinning: model)
         #expect(updater.confirmedWork == [first.id])
-        #expect(!updater.needsJobsConfirmation)
+        #expect(!updater.needsJobsConfirmation(pinning: model))
 
         // The teacher starts another job while the update downloads: the restart must not cancel it unasked.
         let second = try #require(longJob(model, "Zadanie B", on: a))
         #expect(await AppTestEnvironment.wait { model.runningJobCount == 2 })
-        #expect(updater.needsJobsConfirmation, "zadanie rozpoczęte po odpowiedzi przerwano by bez pytania")
+        #expect(updater.needsJobsConfirmation(pinning: model), "zadanie rozpoczęte po odpowiedzi przerwano by bez pytania")
         second.cancel()
         #expect(await AppTestEnvironment.wait { second.finished })
-        #expect(!updater.needsJobsConfirmation, "trwa tylko zadanie, na którego przerwanie nauczyciel się zgodził")
+        #expect(!updater.needsJobsConfirmation(pinning: model), "trwa tylko zadanie, na którego przerwanie nauczyciel się zgodził")
         first.cancel()
         #expect(await AppTestEnvironment.wait { first.finished })
         #expect(!model.hasRunningWork)
-        #expect(!updater.needsJobsConfirmation)
+        #expect(!updater.needsJobsConfirmation(pinning: model))
 
         // A confirmation given with nothing running does not cover work started later either.
-        updater.install(jobsConfirmed: true)
+        updater.install(jobsConfirmed: true, pinning: model)
         let third = try #require(longJob(model, "Zadanie C", on: a))
         #expect(await AppTestEnvironment.wait { model.runningJobCount == 1 })
-        #expect(updater.needsJobsConfirmation)
+        #expect(updater.needsJobsConfirmation(pinning: model))
         third.cancel()
         #expect(await AppTestEnvironment.wait { third.finished })
     }
@@ -203,20 +207,20 @@ struct AppLogicTests {
         // The warning batch belongs to the routine, as do the steps after the countdown.
         #expect(model.runningWorkIDs == [run.id])
         #expect(await AppTestEnvironment.wait { run.phase == "Odliczanie" })
-        #expect(updater.needsJobsConfirmation)
-        updater.install(jobsConfirmed: true)
-        #expect(!updater.needsJobsConfirmation)
+        #expect(updater.needsJobsConfirmation(pinning: model))
+        updater.install(jobsConfirmed: true, pinning: model)
+        #expect(!updater.needsJobsConfirmation(pinning: model))
 
         let other = try #require(longJob(model, "Zadanie spoza zajęć", on: b))
         #expect(await AppTestEnvironment.wait { model.runningJobCount == 1 })
-        #expect(updater.needsJobsConfirmation, "zadanie rozpoczęte w trakcie odliczania przerwano by bez pytania")
+        #expect(updater.needsJobsConfirmation(pinning: model), "zadanie rozpoczęte w trakcie odliczania przerwano by bez pytania")
         other.cancel()
         #expect(await AppTestEnvironment.wait { other.finished })
 
         var asked = false
         run.skipCountdown = true
         #expect(await AppTestEnvironment.wait {
-            asked = asked || updater.needsJobsConfirmation
+            asked = asked || updater.needsJobsConfirmation(pinning: model)
             return run.finished
         })
         #expect(!asked, "kroki zakończenia zajęć po odliczaniu potraktowano jak nowe zadanie")
@@ -471,7 +475,7 @@ struct AppLogicTests {
         let run = try #require(classroom.run)
         let warning = try #require(model.batches.first { $0.title == "Zakończenie zajęć – ostrzeżenie" })
         warning.cancel()
-        #expect(await AppTestEnvironment.wait(20) { run.finished }, "zakończenie zajęć trwa dalej (\(run.phase))")
+        #expect(await AppTestEnvironment.wait() { run.finished }, "zakończenie zajęć trwa dalej (\(run.phase))")
         #expect(run.countdownEnd == nil)
         try await Task.sleep(nanoseconds: 300_000_000)
         #expect(!model.batches.contains { $0.title == "Zakończenie zajęć" }, "po przerwaniu ruszyły kroki zakończenia")
@@ -552,7 +556,7 @@ struct AppLogicTests {
             while !job.handle.isCancelled { try? await Task.sleep(nanoseconds: 20_000_000) }
             return CommandResult(exitCode: 130, cancelled: true)
         })
-        #expect(await AppTestEnvironment.wait(20) { batch.jobs.first?.state == .running })
+        #expect(await AppTestEnvironment.wait() { batch.jobs.first?.state == .running })
         await model.stopAllWorkBeforeQuitting(limit: 10)
         #expect(remoteStop.done, "zakończenie nie poczekało na zatrzymanie polecenia na iMacu")
         #expect(batch.finished)
@@ -578,7 +582,7 @@ extension AppLogicTests {
         st.info = ["console": "jan", "sessions": "jan,ola", "mac": "aa:bb:cc:dd:ee:ff"]
         model.statuses[a.id] = st
         model.refreshStatus([a])
-        #expect(await AppTestEnvironment.wait(30) { ![.online, .checking].contains(model.status(a).reachability) })
+        #expect(await AppTestEnvironment.wait() { ![.online, .checking].contains(model.status(a).reachability) })
         #expect(model.status(a).reachability == .offline)
         #expect(model.status(a).consoleUser == nil)
         #expect(model.status(a).loggedInUsers.isEmpty)
@@ -642,7 +646,7 @@ extension AppLogicTests {
         classroom.nameErrors[a.id] = nil
         classroom.checkFileVault(model, [a])
         classroom.loadNames(model, [a])
-        #expect(await AppTestEnvironment.wait(30) { classroom.fileVaultErrors[a.id] != nil && classroom.nameErrors[a.id] != nil })
+        #expect(await AppTestEnvironment.wait() { classroom.fileVaultErrors[a.id] != nil && classroom.nameErrors[a.id] != nil })
         #expect(classroom.fileVault[a.id] == nil)
     }
 }
@@ -720,9 +724,9 @@ extension AppLogicTests {
             while !job.handle.isCancelled { try? await Task.sleep(nanoseconds: 20_000_000) }
             return CommandResult(exitCode: 255, cancelled: true)
         })
-        #expect(await AppTestEnvironment.wait(20) { stopped.jobs.first?.state == .running })
+        #expect(await AppTestEnvironment.wait() { stopped.jobs.first?.state == .running })
         stopped.cancel()
-        #expect(await AppTestEnvironment.wait(20) { stopped.finished })
+        #expect(await AppTestEnvironment.wait() { stopped.finished })
         let job = try #require(stopped.jobs.first)
         #expect(job.summary == "Przerwano – polecenie może nadal działać na komputerze")
         #expect(job.exitCode == nil)
@@ -734,7 +738,7 @@ extension AppLogicTests {
             sink(.stdout, Data("krok 2\n".utf8))
             return CommandResult(exitCode: 1, stderr: Data("błąd A\n".utf8))
         })
-        #expect(await AppTestEnvironment.wait(20) { failed.finished })
+        #expect(await AppTestEnvironment.wait() { failed.finished })
         let output = try #require(failed.jobs.first?.output)
         #expect(output.components(separatedBy: "błąd A").count == 2, "\(output)")
         #expect(failed.jobs.first?.exitCode == 1)
@@ -778,7 +782,7 @@ extension AppLogicTests {
         store.check([a], model: model)
         store.check([a], model: model)
         #expect(store.isRecheckPending(a.id))
-        #expect(await AppTestEnvironment.wait(30) { !store.isRecheckPending(a.id) && !store.checking.contains(a.id) })
+        #expect(await AppTestEnvironment.wait() { !store.isRecheckPending(a.id) && !store.checking.contains(a.id) })
         #expect(store.reports[a.id] != nil)
     }
 }
@@ -812,7 +816,7 @@ extension AppLogicTests {
         model.refreshRunningApps([a])
         #expect(model.installedAppsLoading.contains(a.id))
         #expect(model.runningAppsLoading.contains(a.id))
-        #expect(await AppTestEnvironment.wait(30) { model.installedAppsErrors[a.id] != nil && model.runningApps[a.id] != nil })
+        #expect(await AppTestEnvironment.wait() { model.installedAppsErrors[a.id] != nil && model.runningApps[a.id] != nil })
         #expect(model.installedAppsLoading.isEmpty)
         #expect(!model.runningAppsLoading.contains(a.id))
     }
@@ -836,4 +840,20 @@ private final class StopRecorder: @unchecked Sendable {
     private var flag = false
     func mark() { lock.withLock { flag = true } }
     var done: Bool { lock.withLock { flag } }
+}
+
+/// Updater reads the process-global `AppModel.shared`, which every AppModel created by a suite running in parallel
+/// replaces – between an `await` and the next check it may be another test's model. The tests pin it to their own
+/// model right before each read (main actor, synchronous: nothing can run in between).
+@MainActor
+extension Updater {
+    func needsJobsConfirmation(pinning model: AppModel) -> Bool {
+        AppModel.shared = model
+        return needsJobsConfirmation
+    }
+
+    func install(jobsConfirmed: Bool, pinning model: AppModel) {
+        AppModel.shared = model
+        install(jobsConfirmed: jobsConfirmed)
+    }
 }

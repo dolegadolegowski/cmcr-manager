@@ -315,8 +315,22 @@ enum TargetUIState {
 /// Archive of local files used by every job of a batch and of its retries: packed on first use, packed again
 /// when a retry needs it after cleanup, and deleted once its batch finished and no job uses it.
 final class SharedPayload: @unchecked Sendable {
+    /// Jobs that wait for the archive and want to show the packing („Pakowanie… 1,2 GB”); one tar serves them all.
+    private final class PackingListeners: @unchecked Sendable {
+        private let lock = NSLock()
+        private var handlers: [UUID: TransferHandler] = [:]
+        func add(_ h: @escaping TransferHandler) -> UUID {
+            let id = UUID()
+            lock.withLock { handlers[id] = h }
+            return id
+        }
+        func remove(_ id: UUID) { lock.withLock { _ = handlers.removeValue(forKey: id) } }
+        func send(_ p: TransferProgress) { lock.withLock { Array(handlers.values) }.forEach { $0(p) } }
+    }
+
     private actor Store {
         let items: [URL]
+        let packing: PackingListeners
         var file: URL?
         var building: Task<Result<URL, PayloadFailure>, Never>?
         /// Stops tar once every job waiting for the archive was interrupted (AUDIT WSP-04).
@@ -326,7 +340,10 @@ final class SharedPayload: @unchecked Sendable {
         var users = 0
         var discardWhenIdle = false
 
-        init(_ items: [URL]) { self.items = items }
+        init(_ items: [URL], packing: PackingListeners) {
+            self.items = items
+            self.packing = packing
+        }
 
         func acquire(_ handle: ProcessHandle?) async -> Result<URL, PayloadFailure> {
             users += 1
@@ -339,8 +356,9 @@ final class SharedPayload: @unchecked Sendable {
             let items = self.items
             if buildHandle.isCancelled { buildHandle = ProcessHandle() }
             let packing = buildHandle
+            let listeners = self.packing
             let task = Task { () -> Result<URL, PayloadFailure> in
-                switch await Payload.make(items, handle: packing) {
+                switch await Payload.make(items, handle: packing, onProgress: { listeners.send($0) }) {
                 case .success(let url): return .success(url)
                 case .failure(let error): return .failure(PayloadFailure(message: error.localizedDescription))
                 }
@@ -378,22 +396,27 @@ final class SharedPayload: @unchecked Sendable {
     struct PayloadFailure: Error { let message: String }
 
     private let store: Store
+    private let packing = PackingListeners()
 
-    init(_ items: [URL]) { store = Store(items) }
+    init(_ items: [URL]) { store = Store(items, packing: packing) }
 
-    /// The archive for one job; an interrupted job does not wait for the packing to finish.
+    /// The archive for one job; an interrupted job does not wait for the packing to finish. `onPacking` follows
+    /// the packing while this job waits for it.
     @MainActor
-    private func acquire(for handle: ProcessHandle?) async -> Result<URL, PayloadFailure> {
+    private func acquire(for handle: ProcessHandle?, onPacking: TransferHandler?) async -> Result<URL, PayloadFailure> {
         let store = self.store
         let token = handle?.addCancelAction { await store.waiterCancelled() }
+        let listener = onPacking.map { packing.add($0) }
         let result = await store.acquire(handle)
+        if let listener { packing.remove(listener) }
         if let token { handle?.removeCancelAction(token) }
         return result
     }
 
     @MainActor
-    func use(handle: ProcessHandle? = nil, _ body: @MainActor (URL) async -> CommandResult) async -> CommandResult {
-        let acquired = await acquire(for: handle)
+    func use(handle: ProcessHandle? = nil, onPacking: TransferHandler? = nil,
+             _ body: @MainActor (URL) async -> CommandResult) async -> CommandResult {
+        let acquired = await acquire(for: handle, onPacking: onPacking)
         if handle?.isCancelled == true {
             await store.release()
             return .cancelledResult
@@ -412,9 +435,9 @@ final class SharedPayload: @unchecked Sendable {
     /// Like `use`, but a packing failure does not stop the job: `body` gets nil and the reason (a lesson then
     /// skips only its materials step and still wakes the Mac, opens apps and greets).
     @MainActor
-    func useIfAvailable(handle: ProcessHandle? = nil,
+    func useIfAvailable(handle: ProcessHandle? = nil, onPacking: TransferHandler? = nil,
                         _ body: @MainActor (URL?, String?) async -> CommandResult) async -> CommandResult {
-        let acquired = await acquire(for: handle)
+        let acquired = await acquire(for: handle, onPacking: onPacking)
         if handle?.isCancelled == true {
             await store.release()
             return .cancelledResult
@@ -427,6 +450,17 @@ final class SharedPayload: @unchecked Sendable {
             let result = await body(url, nil)
             await store.release()
             return result
+        }
+    }
+
+    /// `useIfAvailable` for a job of a lesson: the job shows the packing while it waits for the archive, and nothing
+    /// of it once `body` runs – the steps before the upload (waking the Mac) show their own output, not a frozen
+    /// „Pakowanie… 120 MB”, and so do the steps after materials that could not be packed (przegląd LAB-19).
+    @MainActor
+    func useIfAvailable(for job: Job, _ body: @MainActor (URL?, String?) async -> CommandResult) async -> CommandResult {
+        await useIfAvailable(handle: job.handle, onPacking: job.transferHandler) { url, failure in
+            job.packingEnded()
+            return await body(url, failure)
         }
     }
 

@@ -87,13 +87,14 @@ func runEach(_ list: [Machine], _ a: ModuleArguments, ssh: SSHSettings, timeout:
 enum ExtraCommands {
     static var usage: String {
         // The classroom commands have a heading of their own: a blank line before it, like before every section.
-        [ScriptCommands.usage, UnityCLI.usage, SetupCommands.usage, ScreenAgentCLI.usage, BrowseCLI.usage, "\n" + ClassroomCLI.usage,
-         screenWatchUsage, SelfUpdateCommand.usage].joined(separator: "\n")
+        [ScriptCommands.usage, UnityCLI.usage, LMStudioCLI.usage, CaskUpdateCLI.usage, SetupCommands.usage, ScreenAgentCLI.usage,
+         WiFiCLI.usage, BrowseCLI.usage, "\n" + ClassroomCLI.usage,
+         SpeedTestCLI.usage, screenWatchUsage, SelfUpdateCommand.usage].joined(separator: "\n")
     }
 
     /// Commands parsed with `ModuleArguments` (setup, setup-script and readiness have their own parser and help).
     static let moduleCommands: Set<String> = Set(ScriptCommands.specs.keys).union(BrowseCLI.specs.keys)
-        .union(ClassroomCLI.specs.keys).union(["screen-watch", "screen-agent", "rename"])
+        .union(ClassroomCLI.specs.keys).union(["screen-watch", "screen-agent", "rename", "wifi", "speedtest"])
 
     /// Exit status, or nil when the command is not handled here. `argv` starts with the command word.
     @MainActor
@@ -117,22 +118,37 @@ enum ExtraCommands {
         // Answered before anything else: without a host list most of these commands would otherwise run on
         // every Mac (`lock --help` used to lock the whole lab).
         if ModuleArguments.wantsHelp(args) {
-            Console.out(commandHelp(command, spec: ScriptCommands.specs[command] ?? BrowseCLI.specs[command]
-                                    ?? ClassroomCLI.specs[command] ?? (command == "screen-watch" ? screenWatchSpec : nil)
-                                    ?? (command == "screen-agent" ? ScreenAgentCLI.spec : nil)))
+            Console.out(commandHelp(command, spec: helpSpec(command)))
             return ExitCode.success
         }
         let ssh = sshSettings
         switch command {
-        case "install", "install-url", "unity": return await ScriptCommands.run(command, args)
+        case "install", "install-url", "unity", "lms", "cask-update": return await ScriptCommands.run(command, args)
         case "screen-watch": return await screenWatchCommand(args)
         case "screen-agent": return await ScreenAgentCLI.run(ModuleArguments.parse(command, args, ScreenAgentCLI.spec))
         case "rename": return await rename(args, ssh: ssh)
+        case "wifi": return await WiFiCLI.run(ModuleArguments.parse(command, args, WiFiCLI.spec))
+        case "speedtest": return await SpeedTestCLI.run(ModuleArguments.parse(command, args, SpeedTestCLI.spec), ssh: ssh)
         default:
             if BrowseCLI.specs[command] != nil {
                 return await BrowseCLI.run(command, args, BrowseCLI.Context(settings: settings, ssh: ssh))
             }
             return await ClassroomCLI.run(command, args, settings: settings, ssh: ssh)
+        }
+    }
+
+    /// The option spec shown by `KOMENDA --help`. Kept as plain lookups: one long `??` chain made the Intel
+    /// CI compiler give up type-checking ("unable to type-check this expression in reasonable time").
+    static func helpSpec(_ command: String) -> ModuleSpec? {
+        if let spec = ScriptCommands.specs[command] { return spec }
+        if let spec = BrowseCLI.specs[command] { return spec }
+        if let spec = ClassroomCLI.specs[command] { return spec }
+        switch command {
+        case "screen-watch": return screenWatchSpec
+        case "screen-agent": return ScreenAgentCLI.spec
+        case "wifi": return WiFiCLI.spec
+        case "speedtest": return SpeedTestCLI.spec
+        default: return nil
         }
     }
 

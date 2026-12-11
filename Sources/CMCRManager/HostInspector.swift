@@ -82,6 +82,11 @@ struct HostInspector: View {
                 }
             }
 
+            WiFiInspectorSection(machine: m)
+            Section("Połączenie z tym Makiem") {
+                SpeedRows(sample: st.speed, measuring: model.speedInFlight.contains(m.id))
+            }
+
             Section("Bezpieczeństwo i zasilanie") {
                 LabeledContent("Szyfrowanie dysku") {
                     switch st.fileVaultOn ?? classroom.fileVault[m.id] {
@@ -128,6 +133,11 @@ struct HostInspector: View {
                                 help: "Wyślij sygnał budzenia (Wake-on-LAN) – działa, gdy komputer jest uśpiony") { model.wake([m]) }
                 InspectorAction(title: "Odśwież stan", icon: "arrow.clockwise",
                                 help: "Sprawdź jeszcze raz ten komputer") { model.refreshStatus([m]) }
+                InspectorAction(title: "Test prędkości połączenia", icon: "speedometer",
+                                help: "Zmierz, z jaką prędkością ten komputer łączy się z tym Makiem (przez SSH, próbka 32 MB w każdą stronę)") {
+                    model.runSpeedTest([m])
+                }
+                .disabled(model.speedInFlight.contains(m.id))
                 InspectorAction(title: "Sesja SSH w Terminalu", icon: "terminal",
                                 help: "Sesja SSH w aplikacji Terminal (dla zaawansowanych)") { model.openTerminal(m) }
             }
@@ -164,6 +174,44 @@ struct HostInspector: View {
                     model.machines[i].notes = value
                 }
             })
+    }
+}
+
+/// The last speed test in the details panel (SpeedTest.swift): both directions in Mb/s and MB/s, latency, the iMac's link.
+private struct SpeedRows: View {
+    let sample: SpeedSample?
+    let measuring: Bool
+
+    var body: some View {
+        if measuring {
+            LabeledContent("Pomiar") {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("trwa…")
+                }
+            }
+        }
+        if let s = sample, let down = s.downMbps, let up = s.upMbps {
+            LabeledContent("Z iMaca", value: "\(SpeedFormat.mbps(down)) Mb/s (\(SpeedFormat.megabytes(down)))")
+                .foregroundStyle(down < SpeedTestPolicy.slowMbps ? Color.orange : Color.primary)
+            LabeledContent("Do iMaca", value: "\(SpeedFormat.mbps(up)) Mb/s (\(SpeedFormat.megabytes(up)))")
+                .foregroundStyle(up < SpeedTestPolicy.slowMbps ? Color.orange : Color.primary)
+            if let rtt = s.rttMs { LabeledContent("Opóźnienie", value: SpeedFormat.latency(rtt, max: s.rttMaxMs)) }
+            if let link = s.link { LabeledContent("Łącze iMaca", value: link) }
+            LabeledContent("Zmierzono", value: "\(SpeedFormat.time(s.measuredAt)) (\(s.manual ? "test prędkości" : "automatycznie"), "
+                           + "\(SpeedFormat.size(s.bytes)))")
+            if s.isSlow {
+                Label("Wolne połączenie – poniżej \(Int(SpeedTestPolicy.slowMbps)) Mb/s", systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+            }
+        } else if !measuring {
+            LabeledContent("Prędkość", value: "nie mierzono")
+        }
+        if let error = sample?.error {
+            Label("Ostatni pomiar nieudany: \(error)", systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 

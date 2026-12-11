@@ -447,6 +447,9 @@ fdesetup() {
 }
 # Nobody at the login window when $CMCR_E2E_WORK/fake-no-console exists.
 stat() {
+  # Lab „archive”: with $CMCR_E2E_WORK/stat.count every stat call adds a line there (the cleanup after „Zbierz
+  # prace” must not cost a stat per file and folder level).
+  [ -e "${CMCR_E2E_WORK:-/nonexistent}/stat.count" ] && echo >> "$CMCR_E2E_WORK/stat.count"
   if [ "$*" = "-f%Su /dev/console" ] && [ -e "${CMCR_E2E_WORK:-/nonexistent}/fake-no-console" ]; then echo root; return 0; fi
   # Console user override for screen-preview tests: $CMCR_E2E_WORK/console_user replaces the owner of
   # /dev/console (e.g. "daemon" for a student session that needs root, "root" for the login window).
@@ -562,6 +565,8 @@ tar() {
   # $CMCR_E2E_WORK/tar.mode: log the mode of each unpacked archive (uploads wait in /tmp, AUDIT PLI-02).
   if [ "${1:-}" = -xf ] && [ -e "${CMCR_E2E_WORK:-/nonexistent}/tar.mode" ]; then
     command stat -f 'tar-mode %Lp %N' "$2" >> "$CMCR_E2E_WORK/tar.mode"
+    # lab upload: an upload waits in a private folder /tmp/cmcr-up-XXXXXXXX (0700) – log that folder's mode too.
+    case "$2" in /tmp/cmcr-up-*/payload.tar) command stat -f 'tar-dir-mode %Lp %N' "${2%/*}" >> "$CMCR_E2E_WORK/tar.mode" ;; esac
   fi
   command tar "$@"
   local rc=$?
@@ -1075,3 +1080,421 @@ _e2e_unity_hub() {
     *) echo "Error: '$cmd' is not a Hub command."; return 1 ;;
   esac
 }
+
+# --- LM Studio (Tests/e2e/suites/lab-lmstudio.sh) ---------------------------------------------------------------
+# The student's home folder is $CMCR_E2E_WORK/lmhome in the harness (Scripts.lmStudioPrelude). The suite puts an
+# executable lms into lmhome/.lmstudio/bin that calls _e2e_lms: the scripts run lms in a clean environment as the
+# student and pass BASH_ENV (these fakes) along only in the harness. State in $CMCR_E2E_WORK/lms/: daemon (LM Studio's
+# service runs), loaded ("KEY CONTEXT" per line), server ("PORT BIND"). Models are folders $HOME/.lmstudio/models/PUB/REPO
+# with a sparse model.gguf of $CMCR_E2E_WORK/lms.size bytes (default 1 MB). Control files $CMCR_E2E_WORK/lms.<flag>:
+#   fail-get (the download fails), cr-progress (get draws its progress with \r and ANSI codes for 8 s), hang (get prints
+#   one percentage, then nothing), oom (load fails for memory), badjson (ls prints broken JSON), nodaemon (the service
+#   does not start), nobind (server start does not know --bind), memsize / arm64 / wired (what sysctl -n hw.memsize /
+#   hw.optional.arm64 / iogpu.wired_limit_mb answer), stall (seconds without progress before a download is stopped),
+#   mlx (ls/ps give a model's folder as its path, as LM Studio does for MLX/safetensors models), noexact (load does not
+#   know --exact), nocancel (a hanging get never cancels: as an lms without the question below). Without --exact, load
+#   matches the key like lms does: a subsequence (qwen/qwen3-1b → qwen/qwen3-14b).
+# A hanging get (hang) is, like the real lms, only the client of LM Studio's service, which downloads meanwhile
+# ($CMCR_E2E_WORK/lms/downloading). SIGINT asks „Continue to download in the background? (Y/N)” on stdin: only „N”
+# cancels the download in the service (the marker goes, "lms get: download canceled" in the log); another answer, no
+# answer (stdin closed) or a TERM/KILL ends only the client and the marker stays.
+# Every call is logged as "lms ARGS (user NAME, euid N)".
+_e2e_lms() {
+  local w="${CMCR_E2E_WORK:-/nonexistent}" m="$HOME/.lmstudio/models" cmd="${1:-}" st first d k a c key ctx port bind i
+  local file="/model.gguf" exact pat
+  st="$w/lms"; mkdir -p "$st"
+  [ -e "$w/lms.mlx" ] && file=""
+  _e2e_log "lms $* (user $(id -un), euid $EUID)"
+  [ $# -gt 0 ] && shift
+  case "$cmd" in
+    daemon)
+      case "${1:-}" in
+        status)
+          if [ -e "$st/daemon" ]; then echo '{"status":"running","pid":4242,"isDaemon":true}'; else echo '{"status":"not-running"}'; fi ;;
+        up)
+          if [ -e "$w/lms.nodaemon" ]; then echo "Error: llmster could not start (atrapa)" >&2; return 1; fi
+          : > "$st/daemon"; echo '{"status":"running","pid":4242,"isDaemon":true}' ;;
+        down) rm -f "$st/daemon" ;;
+      esac ;;
+    ls)
+      if [ -e "$w/lms.badjson" ]; then echo '[{"modelKey":'; return 0; fi
+      first=1; printf '['
+      for d in "$m"/*/*; do
+        [ -d "$d" ] || continue
+        k="${d#"$m"/}"
+        [ $first = 1 ] || printf ','
+        first=0
+        printf '{"type":"llm","modelKey":"%s","displayName":"%s","path":"%s%s","sizeBytes":%s,"format":"gguf","paramsString":"4B","architecture":"qwen3","vision":false}' \
+          "$(printf '%s' "$k" | tr 'A-Z' 'a-z')" "${k##*/}" "$k" "$file" "$(command stat -f %z "$d/model.gguf" 2>/dev/null || echo 0)"
+      done
+      echo ']' ;;
+    ps)
+      if [ "${1:-}" != --json ]; then
+        [ -s "$st/loaded" ] && while read -r k c; do echo "Identifier: $k  Context: $c"; done < "$st/loaded"
+        return 0
+      fi
+      first=1; printf '['
+      if [ -f "$st/loaded" ]; then
+        while read -r k c; do
+          [ $first = 1 ] || printf ','
+          first=0
+          printf '{"type":"llm","modelKey":"%s","identifier":"%s","path":"%s%s","contextLength":%s,"sizeBytes":1048576,"status":"idle"}' "$k" "$k" "$k" "$file" "$c"
+        done < "$st/loaded"
+      fi
+      echo ']' ;;
+    get)
+      key=""
+      for a in "$@"; do case "$a" in -*) ;; *) key="$a" ;; esac; done
+      key="${key%@*}"
+      case "$key" in https://huggingface.co/*) key="${key#https://huggingface.co/}" ;; */*) ;; *) key="lmstudio-community/$key" ;; esac
+      if [ -d "$m/$key" ]; then echo "Model already downloaded. To use, run: lms load $key"; return 0; fi
+      if [ -e "$w/lms.hang" ]; then
+        : > "$st/downloading"
+        trap 'printf "\nContinue to download in the background? (Y/N): "
+              if read -r a && [ "$a" = N ] && [ ! -e "$w/lms.nocancel" ]; then
+                echo "Download canceled."; rm -f "$st/downloading"; _e2e_log "lms get: download canceled"
+              else
+                echo "Download will continue in the background."
+              fi
+              exit 1' INT
+        printf '\r⠋ Downloading 1.0%% | 0 B/s'
+        for i in $(seq 1 300); do sleep 1; done
+        rm -f "$st/downloading"
+        return 1
+      fi
+      if [ -e "$w/lms.fail-get" ]; then echo "Error: Failed to download model (atrapa)" >&2; return 1; fi
+      if [ -e "$w/lms.cr-progress" ]; then
+        for i in 10 20 30 40 50 60 70 80; do printf '\r\033[2K⠋ Downloading %d.0%% | 25.0 MB/s' "$i"; sleep 1; done
+        printf '\n'
+      fi
+      mkdir -p "$m/$key" && mkfile -n "$(cat "$w/lms.size" 2>/dev/null || echo 1048576)" "$m/$key/model.gguf"
+      echo "Download completed (atrapa)." ;;
+    load)
+      key=""; ctx=4096; exact=0
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --context-length) ctx="$2"; shift 2 ;;
+          --gpu|--identifier|--ttl) shift 2 ;;
+          --exact) [ -e "$w/lms.noexact" ] && { echo "error: unknown option '--exact'" >&2; return 1; }; exact=1; shift ;;
+          -*) shift ;;
+          *) key="$1"; shift ;;
+        esac
+      done
+      if [ -e "$w/lms.oom" ]; then echo "Error: Model loading aborted due to insufficient system resources (atrapa)." >&2; return 1; fi
+      if [ $exact = 1 ]; then
+        # --exact PATH: exactly the path lms ls gives (PUB/REPO/model.gguf, for MLX the folder PUB/REPO).
+        k="$(printf '%s' "$key" | cut -d/ -f1-2)"
+        if [ ! -d "$m/$k" ] || [ "$key" != "$k$file" ]; then
+          echo "Error: No model found with path being exactly \"$key\"" >&2; return 1
+        fi
+        key="$k"
+      elif [ ! -d "$m/$key" ]; then
+        # Like lms without --exact: the first model whose key has the asked one as a subsequence.
+        pat="*$(printf '%s' "$key" | tr 'A-Z' 'a-z' | sed 's/./&*/g')"
+        for d in "$m"/*/*; do
+          k="${d#"$m"/}"
+          [ -d "$d" ] && case "$(printf '%s' "$k" | tr 'A-Z' 'a-z')" in $pat) key="$k"; break ;; esac
+        done
+      fi
+      [ -d "$m/$key" ] || { echo "Error: No model found that matches \"$key\"" >&2; return 1; }
+      echo "$key $ctx" >> "$st/loaded"; echo "Model loaded successfully (atrapa)." ;;
+    unload) rm -f "$st/loaded"; echo "Unloaded all models." ;;
+    server)
+      case "${1:-}" in
+        start)
+          shift; port=1234; bind=""
+          while [ $# -gt 0 ]; do case "$1" in --port|-p) port="$2"; shift 2 ;; --bind) bind="$2"; shift 2 ;; *) shift ;; esac; done
+          if [ -n "$bind" ] && [ -e "$w/lms.nobind" ]; then echo "error: unknown option '--bind'" >&2; return 1; fi
+          echo "$port ${bind:-default}" > "$st/server"; echo "Success! Server is now running on port $port" ;;
+        stop)
+          [ -f "$st/server" ] || { echo "The server is not running."; return 1; }
+          read -r port bind < "$st/server"; rm -f "$st/server"; echo "Stopped the server on port $port." ;;
+        status)
+          if [ -f "$st/server" ]; then read -r port bind < "$st/server"; echo "{\"running\":true,\"port\":$port}"
+          else echo '{"running":false}'; fi ;;
+      esac ;;
+    bootstrap)
+      mkdir -p "$HOME/.lmstudio/bin" && printf '#!/bin/bash\n_e2e_lms "$@"\n' > "$HOME/.lmstudio/bin/lms" \
+        && chmod 755 "$HOME/.lmstudio/bin/lms" && echo "lms bootstrapped (atrapa)" ;;
+    *) echo "Error: unknown command $cmd (atrapa)" >&2; return 1 ;;
+  esac
+}
+# sysctl: memory, Apple silicon and the GPU memory limit from the control files above (an 8 GB Mac, an Intel Mac).
+eval "_e2e_lms_sysctl_base() $(declare -f sysctl | tail -n +2)"
+sysctl() {
+  local w="${CMCR_E2E_WORK:-/nonexistent}"
+  case "$*" in
+    "-n hw.memsize") [ -s "$w/lms.memsize" ] && { cat "$w/lms.memsize"; return 0; } ;;
+    "-n hw.optional.arm64") [ -s "$w/lms.arm64" ] && { cat "$w/lms.arm64"; return 0; } ;;
+    "-n iogpu.wired_limit_mb") [ -s "$w/lms.wired" ] && { cat "$w/lms.wired"; return 0; } ;;
+  esac
+  _e2e_lms_sysctl_base "$@"
+}
+if [ -s "${CMCR_E2E_WORK:-/nonexistent}/lms.stall" ]; then CMCR_LMS_STALL="$(cat "$CMCR_E2E_WORK/lms.stall")"; export CMCR_LMS_STALL; fi
+export -f _e2e_lms _e2e_lms_sysctl_base sysctl 2>/dev/null
+# --- App updates through Homebrew casks (Tests/e2e/suites/lab-android.sh, Scripts+CaskUpdates.swift) -------------
+# Switched on by the folder $CMCR_E2E_WORK/brew/latest; without it `brew` stays the fake above. One file per cask token:
+#   brew/latest/TOKEN    – the version Homebrew offers (info --json=v2: version, url file://…/brew/dl/TOKEN.dmg);
+#   brew/installed/TOKEN – the version Homebrew has installed (missing: not installed by Homebrew);
+#   brew/app/TOKEN       – the bundle name (default „Android Studio.app”).
+# fetch/upgrade/install grow $CMCR_E2E_WORK/brew-cache/downloads/…--TOKEN-VERSION.dmg.incomplete in brew/download.steps
+# steps (default 3) of brew/download.size bytes in all (default 3000000), brew/download.delay seconds apart (default 1),
+# and rename it – unless that version is in the cache already (fetched before, like Homebrew's own cache). fetch ends
+# there; upgrade/install then wait brew/install.delay seconds, write an ad-hoc signed $CMCR_APPS_DIR/<bundle> with the
+# new version and update brew/installed/TOKEN. Like Homebrew over ssh (Ruby buffers its output) it prints only at the end.
+# Control files in brew/: stall (the download stops growing after its first step and brew waits until killed),
+# fail (a download error, code 1), locked (Homebrew's „has already locked” error), update.slow (brew update waits that
+# many seconds), update.fail (brew update fails). The cask state of the scripts goes to $CMCR_E2E_WORK/cask-state.
+[ -n "${CMCR_E2E_WORK:-}" ] && export CMCR_CASK_STATE_DIR="$CMCR_E2E_WORK/cask-state"
+declare -F _e2e_brew_base >/dev/null || eval "_e2e_brew_base() $(declare -f brew | tail -n +2)"
+_e2e_cask_app() { cat "$CMCR_E2E_WORK/brew/app/$1" 2>/dev/null || echo "Android Studio.app"; }
+brew() {
+  local w="${CMCR_E2E_WORK:-/nonexistent}" b
+  b="$w/brew"
+  if [ ! -d "$b/latest" ]; then _e2e_brew_base "$@"; return; fi
+  local a t="" v
+  for a in "$@"; do case "$a" in -*) ;; *) t="$a" ;; esac; done
+  case "${1:-}" in
+    --version) echo "Homebrew 7.0.15 (atrapa)"; return 0 ;;
+    --cache) echo "$w/brew-cache"; return 0 ;;
+    update)
+      _e2e_log "brew $*"
+      [ -e "$b/update.slow" ] && sleep "$(cat "$b/update.slow")"
+      if [ -e "$b/update.fail" ]; then echo "Error: Failed to download formula metadata (atrapa)" >&2; return 1; fi
+      return 0 ;;
+    info)
+      if [ ! -e "$b/latest/$t" ]; then echo "Error: Cask '$t' is unavailable: No Cask with this name exists." >&2; return 1; fi
+      v="null"; [ -e "$b/installed/$t" ] && v="\"$(cat "$b/installed/$t")\""
+      mkdir -p "$b/dl"
+      [ -e "$b/dl/$t.dmg" ] || dd if=/dev/zero of="$b/dl/$t.dmg" bs=1000 \
+        count="$(( $(cat "$b/download.size" 2>/dev/null || echo 3000000) / 1000 ))" 2>/dev/null
+      printf '{"formulae":[],"casks":[{"token":"%s","version":"%s","installed":%s,"url":"file://%s","auto_updates":true}]}\n' \
+        "$t" "$(cat "$b/latest/$t")" "$v" "$b/dl/$t.dmg"
+      return 0 ;;
+    list)
+      [ -e "$b/installed/$t" ] || return 1
+      echo "$t $(cat "$b/installed/$t")"; return 0 ;;
+    cleanup)
+      _e2e_log "brew $*"
+      rm -f "$w/brew-cache/downloads/"*"--$t-"*.dmg; return 0 ;;
+    fetch|upgrade|install)
+      # The fake above logs the call and checks the askpass, as Homebrew's `sudo -A` would (fetch needs no password).
+      if [ "$1" = fetch ]; then _e2e_log "brew $*"; else _e2e_brew_base "$@" >/dev/null; fi
+      _e2e_log "brew: curlrc ${HOMEBREW_CURLRC:-brak}: $(tr '\n' ' ' < "${HOMEBREW_CURLRC:-/dev/null}" 2>/dev/null)"
+      if [ -e "$b/locked" ]; then
+        echo "Error: A \`brew $1 --cask $t\` process has already locked $w/brew-cache/locks/$t.lock (atrapa)."; return 1
+      fi
+      local size steps delay i chunk inc app
+      size="$(cat "$b/download.size" 2>/dev/null || echo 3000000)"; steps="$(cat "$b/download.steps" 2>/dev/null || echo 3)"
+      delay="$(cat "$b/download.delay" 2>/dev/null || echo 1)"; v="$(cat "$b/latest/$t")"
+      mkdir -p "$w/brew-cache/downloads"
+      inc="$w/brew-cache/downloads/0123abcd--$t-$v.dmg.incomplete"
+      chunk=$((size / steps / 1000))
+      if [ -e "${inc%.incomplete}" ]; then
+        _e2e_log "brew: $t $v z pamięci podręcznej"
+      else
+        for ((i = 1; i <= steps; i++)); do
+          dd if=/dev/zero bs=1000 count="$chunk" 2>/dev/null >> "$inc"
+          if [ -e "$b/stall" ]; then _e2e_log "brew: pobieranie stoi"; sleep 3600; fi
+          if [ -e "$b/fail" ]; then echo "Error: Download failed on Cask '$t' with message: (atrapa)"; return 1; fi
+          sleep "$delay"
+        done
+        mv "$inc" "${inc%.incomplete}"
+      fi
+      if [ "$1" = fetch ]; then
+        echo "==> Downloading file://$b/dl/$t.dmg"; echo "==> Downloaded to: ${inc%.incomplete}"; return 0
+      fi
+      [ -e "$b/install.delay" ] && sleep "$(cat "$b/install.delay")"
+      app="${CMCR_APPS_DIR:-/nonexistent}/$(_e2e_cask_app "$t")"
+      rm -rf "$app"; mkdir -p "$app/Contents/MacOS"
+      cp /bin/sleep "$app/Contents/MacOS/studio"
+      printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleExecutable</key><string>studio</string>
+<key>CFBundleIdentifier</key><string>com.google.android.studio</string><key>CFBundleShortVersionString</key><string>%s</string>
+<key>CFBundlePackageType</key><string>APPL</string></dict></plist>\n' "$v" > "$app/Contents/Info.plist"
+      codesign --force --sign - "$app" >/dev/null 2>&1
+      # Homebrew quarantines what it downloads.
+      xattr -w com.apple.quarantine "0081;00000000;Homebrew Cask;" "$app" 2>/dev/null
+      mkdir -p "$b/installed"; echo "$v" > "$b/installed/$t"
+      echo "==> Downloading file://$b/dl/$t.dmg"
+      echo "==> Upgrading $t (atrapa)"
+      echo "🍺  $t was successfully upgraded!"
+      return 0 ;;
+    *) _e2e_brew_base "$@" ;;
+  esac
+}
+export -f _e2e_brew_base _e2e_cask_app brew 2>/dev/null
+# --- Wi‑Fi (Tests/e2e/suites/lab-wifi.sh) ------------------------------------------------------------------------
+# Fully synthetic: the Wi‑Fi port of this Mac is hidden from `networksetup -listallhardwareports`, so no test ever
+# reads or changes the developer's own networks. The suite turns a fake Wi‑Fi port on with files in
+# $CMCR_E2E_WORK/wifi/: device (e.g. en1; without it there is no Wi‑Fi port), power (off; default on), ssid (what
+# ipconfig getsummary shows, e.g. <redacted>; no file = not connected), ssid.networksetup (what -getairportnetwork
+# shows; default „not associated”, as on macOS 15), ssid.root (what wdutil shows as root), preferred (remembered
+# networks, one per line), mgmt (wifi|other: the interface of the route back to the SSH client), keychain (networks
+# with a password in the System keychain), remove.fail (-removepreferredwirelessnetwork removes nothing), ssh-client
+# (the address SSH_CLIENT starts with, e.g. IPv6 link-local fe80::1%en0 as for an imacNN.local name), sudo.nopasswd
+# (sudo as with a NOPASSWD rule, setup --sudo-nopasswd: CMCR_E2E_NOPASSWD=1).
+_e2e_wifi() { printf '%s/wifi/%s' "${CMCR_E2E_WORK:-/nonexistent}" "$1"; }
+_e2e_wifi_dev() { cat "$(_e2e_wifi device)" 2>/dev/null; }
+eval "_e2e_wifi_base_networksetup() $(declare -f networksetup | tail -n +2)"
+networksetup() {
+  local d l p; d="$(_e2e_wifi_dev)"; p="$(_e2e_wifi preferred)"
+  case "${1:-}" in
+    -listallhardwareports)
+      command networksetup -listallhardwareports | awk '
+        /^Hardware Port: (Wi-Fi|AirPort)$/ {skip = 1; next}
+        /^Hardware Port:/ || /^$/ || /^VLAN/ {skip = 0}
+        !skip'
+      [ -n "$d" ] && printf '\nHardware Port: Wi-Fi\nDevice: %s\nEthernet Address: 02:00:5e:00:00:01\n' "$d"
+      return 0 ;;
+    -getairportpower|-getairportnetwork|-listpreferredwirelessnetworks|-removepreferredwirelessnetwork)
+      if [ -z "$d" ] || [ "${2:-}" != "$d" ]; then echo "${2:-} is not a Wi-Fi interface."; return 1; fi ;;
+    -setairport*|-addpreferred*|-setpreferred*|-removeallpreferred*)
+      _e2e_log "networksetup $*"; return 0 ;;
+    *) _e2e_wifi_base_networksetup "$@"; return ;;
+  esac
+  case "$1" in
+    -getairportpower) printf 'Wi-Fi Power (%s): %s\n' "$d" "$([ "$(cat "$(_e2e_wifi power)" 2>/dev/null)" = off ] && echo Off || echo On)" ;;
+    -getairportnetwork)
+      if [ -f "$(_e2e_wifi ssid.networksetup)" ]; then echo "Current Wi-Fi Network: $(cat "$(_e2e_wifi ssid.networksetup)")"
+      else echo "You are not associated with an AirPort network."; fi ;;
+    -listpreferredwirelessnetworks)
+      echo "Preferred networks on $d:"
+      [ -f "$p" ] && while IFS= read -r l; do [ -n "$l" ] && printf '\t%s\n' "$l"; done < "$p" ;;
+    -removepreferredwirelessnetwork)
+      _e2e_log "networksetup $*"
+      if [ -e "$(_e2e_wifi remove.fail)" ] || ! grep -qxF -- "${3:-}" "$p" 2>/dev/null; then
+        echo "Network ${3:-} not found in the preferred networks list (atrapa)"; return 0
+      fi
+      grep -vxF -- "$3" "$p" > "$p.new"; mv "$p.new" "$p"
+      echo "Removed $3 from the preferred networks list" ;;
+  esac
+  return 0
+}
+ipconfig() {
+  local d; d="$(_e2e_wifi_dev)"
+  if [ "${1:-}" = getsummary ]; then
+    if [ -n "$d" ] && [ "${2:-}" = "$d" ]; then
+      printf '<dictionary> {\n  BSSID : <redacted>\n  InterfaceType : WiFi\n'
+      [ -f "$(_e2e_wifi ssid)" ] && printf '  SSID : %s\n' "$(cat "$(_e2e_wifi ssid)")"
+      echo "}"
+    else
+      printf '<dictionary> {\n  InterfaceType : Ethernet\n}\n'
+    fi
+    return 0
+  fi
+  case "${1:-}" in
+    getifaddr|getoption|getpacket|ifcount) command ipconfig "$@" ;;
+    *) _e2e_log "ipconfig $*"; return 0 ;;
+  esac
+}
+ifconfig() {
+  local d; d="$(_e2e_wifi_dev)"
+  if [ -n "$d" ] && [ "${1:-}" = "$d" ] && [ $# = 1 ]; then
+    printf '%s: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500\n\tether 02:00:5e:00:00:01\n' "$d"
+    if [ -f "$(_e2e_wifi ssid)" ] && [ "$(cat "$(_e2e_wifi power)" 2>/dev/null)" != off ]; then
+      printf '\tstatus: active\n'; else printf '\tstatus: inactive\n'; fi
+    return 0
+  fi
+  case " $* " in
+    *" up "*|*" down "*|*" alias "*|*" delete "*|*" inet "*|*" ether "*|*" lladdr "*|*" mtu "*) _e2e_log "ifconfig $*"; return 0 ;;
+  esac
+  command ifconfig "$@"
+}
+# As macOS route: an IPv6 address only with -inet6, otherwise „bad address”.
+route() {
+  local m a="${3:-}" six=0; m="$(cat "$(_e2e_wifi mgmt)" 2>/dev/null)"
+  [ "$a" = -inet6 ] && { six=1; a="${4:-}"; }
+  if [ "${1:-}" = -n ] && [ "${2:-}" = get ] && [ "$a" != default ] && [ -n "$m" ]; then
+    case "$a" in *:*) [ $six = 1 ] || { echo "route: bad address: $a" >&2; return 68; } ;; esac
+    printf '   route to: %s\ninterface: %s\n' "$a" "$([ "$m" = wifi ] && _e2e_wifi_dev || echo en0)"
+    return 0
+  fi
+  case "${1:-} ${2:-}" in
+    "-n get"|"get "*) command route "$@" ;;
+    *) _e2e_log "route $*"; return 0 ;;
+  esac
+}
+wdutil() {
+  _e2e_log "wdutil $*"
+  [ "${1:-}" = info ] || return 0
+  printf 'WIFI\n    Interface Name       : %s\n    SSID                 : %s\n' "$(_e2e_wifi_dev)" \
+    "$(cat "$(_e2e_wifi ssid.root)" 2>/dev/null || echo '<redacted>')"
+}
+# security: only the deletion of a Wi‑Fi password is simulated (keychain file); nothing reaches a real keychain.
+security() {
+  local a="" prev="" x k; k="$(_e2e_wifi keychain)"
+  _e2e_log "security $*"
+  case "${1:-}" in
+    delete-generic-password)
+      for x in "$@"; do [ "$prev" = -a ] && a="$x"; prev="$x"; done
+      grep -qxF -- "$a" "$k" 2>/dev/null || {
+        echo "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain." >&2; return 44; }
+      grep -vxF -- "$a" "$k" > "$k.new"; mv "$k.new" "$k" ;;
+    *) echo "security (atrapa): $1 – nieobsługiwane" >&2; return 1 ;;
+  esac
+}
+export -f _e2e_wifi _e2e_wifi_dev _e2e_wifi_base_networksetup networksetup ipconfig ifconfig route wdutil security \
+  2>/dev/null
+if [ -n "${SSH_CLIENT:-}" ] && [ -f "$(_e2e_wifi ssh-client)" ]; then
+  SSH_CLIENT="$(cat "$(_e2e_wifi ssh-client)") ${SSH_CLIENT#* }"
+fi
+[ -e "$(_e2e_wifi sudo.nopasswd)" ] && CMCR_E2E_NOPASSWD=1
+# --- Speed test (Tests/e2e/suites/lab-speed.sh) -----------------------------------------------------------------------
+# Files in $CMCR_E2E_WORK change what the iMac's side of the speed test (Scripts.speedTest) does; without them the real
+# tools run:
+#   speed.slow-down (seconds) – the random data for „z iMaca” comes in 4 parts spread over about that long;
+#   speed.short – the random data stops after 1000 bytes and head fails, as if the iMac's side broke off;
+#   speed.slow-up (seconds) – `wc -c` counting the data sent „do iMaca” starts reading only that late;
+#   speed-bin/route, speed-bin/system_profiler, speed-bin/networksetup – the suite's own answers of these tools (a Wi-Fi
+#   link); networksetup only for -listallhardwareports, everything else goes to the fake defined before this one.
+# (RemoteScript's library sets PATH itself, so these are functions, not a folder in PATH.)
+# route chains to the Wi‑Fi fake above (the route back to the app, lab-wifi.sh), as networksetup does below.
+eval "_e2e_speed_route_base() $(declare -f route | sed 1d)"
+route() {
+  if [ -x "${CMCR_E2E_WORK:-/nonexistent}/speed-bin/route" ]; then "$CMCR_E2E_WORK/speed-bin/route" "$@"
+  else _e2e_speed_route_base "$@"; fi
+}
+export -f _e2e_speed_route_base route 2>/dev/null
+system_profiler() {
+  if [ -x "${CMCR_E2E_WORK:-/nonexistent}/speed-bin/system_profiler" ]; then "$CMCR_E2E_WORK/speed-bin/system_profiler" "$@"
+  else command system_profiler "$@"; fi
+}
+if [ -x "${CMCR_E2E_WORK:-/nonexistent}/speed-bin/networksetup" ] && declare -F networksetup >/dev/null; then
+  eval "_e2e_speed_networksetup() $(declare -f networksetup | sed 1d)"
+  networksetup() {
+    if [ "${1:-}" = -listallhardwareports ]; then "$CMCR_E2E_WORK/speed-bin/networksetup" "$@"; else _e2e_speed_networksetup "$@"; fi
+  }
+fi
+head() {
+  local w="${CMCR_E2E_WORK:-/nonexistent}" part i pause
+  if [ "$#" = 3 ] && [ "$1" = -c ] && [ "$3" = /dev/urandom ]; then
+    if [ -e "$w/speed.short" ]; then command head -c 1000 /dev/urandom; return 1; fi
+    if [ -e "$w/speed.slow-down" ]; then
+      part=$(( $2 / 4 ))
+      pause="$(awk -v t="$(cat "$w/speed.slow-down")" 'BEGIN { print t / 4 }')"
+      for i in 1 2 3; do command head -c "$part" /dev/urandom || return 1; sleep "$pause"; done
+      command head -c "$(( $2 - 3 * part ))" /dev/urandom
+      return
+    fi
+  fi
+  command head "$@"
+}
+wc() {
+  [ "$*" = -c ] && [ -e "${CMCR_E2E_WORK:-/nonexistent}/speed.slow-up" ] && sleep "$(cat "$CMCR_E2E_WORK/speed.slow-up")"
+  command wc "$@"
+}
+
+# ---------------------------------------------------------------- lab upload, review fixes (przegląd LAB-11)
+# With $CMCR_E2E_WORK/slow.rm-upload (seconds) when the session starts: removing an upload folder
+# (rm -rf -- /tmp/cmcr-up-…, the cleanup after an interrupted upload) first waits that long, logging „rm-upload:
+# pauza”, so a test can watch cmcrctl's status line while the partial archive is removed. Without the file rm is
+# not touched.
+if [ -e "${CMCR_E2E_WORK:-/nonexistent}/slow.rm-upload" ]; then
+  rm() {
+    if [ "$#" = 3 ] && [ "$1" = -rf ] && [ "$2" = -- ]; then
+      case "$3" in /tmp/cmcr-up-*) _e2e_slow rm-upload ;; esac
+    fi
+    command rm "$@"
+  }
+  export -f rm 2>/dev/null
+fi

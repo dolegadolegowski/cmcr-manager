@@ -9,7 +9,7 @@ Użycie: cmcrctl POLECENIE [argumenty] [opcje]
 KOMP – wybór komputerów: all | numer z nazwy (4 → imac04) | lista (1,3,7) | zakres (1-5)
        | pozycja na liście (@2) | nazwa, adres lub konto (imac04, imac04.local).
 Bez KOMP polecenia, które tylko odczytują (status, readiness, filevault, app-version, schedule show,
-screen-agent status), działają na wszystkich komputerach; polecenia, które coś zmieniają (exec, open-app,
+screen-agent status, speedtest), działają na wszystkich komputerach; polecenia, które coś zmieniają (exec, open-app,
 quit-app, lock, lesson, install, screen-agent install, trust…) – tylko w terminalu, po pytaniu „Wykonać na
 wszystkich?” (--yes na nie nie odpowiada), a w skryptach wymagają podania KOMP, np. all. rename (nazwy
 komputerów) zawsze wymaga KOMP.
@@ -26,8 +26,12 @@ Stan i polecenia
 Pliki
   push KOMP [--root]                       cmcr-push: ~/Public/cmcr/{all,<host>}/* → folder ucznia; bez --root
                                            właścicielem plików jest konto administratora, z --root – uczeń
-                                           (jak „Wyślij” w aplikacji)
-  pull KOMP [--root]                       cmcr-pull: folder ucznia → ~/Public/cmcr/<host>
+                                           (jak „Wyślij” w aplikacji); w terminalu wiersz postępu (bajty,
+                                           MB/s, pozostały czas), --no-progress go wyłącza
+  pull KOMP [--root] [--no-compress] [--no-progress]
+                                           cmcr-pull: folder ucznia → ~/Public/cmcr/<host> (gzip, jeśli
+                                           włączono „Kompresuj przesyłanie”); w terminalu co 5 s postęp
+                                           pobierania, --no-progress go wyłącza
   ls ŚCIEŻKA KOMP [--root]                 zawartość folderu ({student} = konto ucznia, {console} = zalogowany
                                            użytkownik)
   clean ŚCIEŻKA KOMP                       usuń zawartość folderu (/Users/<konto>/…, /tmp, /Volumes)
@@ -443,7 +447,7 @@ struct CLI: Sendable {
     // MARK: - Files
 
     func push() async -> Int32 {
-        args.expect("push", options: Self.parallel.union(["--root"]), positional: 2)
+        args.expect("push", options: Self.parallel.union(["--root", "--no-progress"]), positional: 2)
         guard args[1] != nil else { usageError("Podaj all lub numer komputera.") }
         let list = targets(args[1])
         let ssh = sshSettings()
@@ -456,7 +460,7 @@ struct CLI: Sendable {
             if items.isEmpty { return ExitCode.success }
             // A registered job: Ctrl-C stops the packing, the upload or the unpacking on the iMac (Interruption).
             return await Interruption.shared.job(on: h) { handle in
-                switch await Payload.make(items, handle: handle) {
+                switch await Payload.make(items, handle: handle, onProgress: io.transfer) {
                 case .failure(let e):
                     io.err("✘ \(h.name): \(e.localizedDescription)")
                     return ExitCode.failure
@@ -465,7 +469,7 @@ struct CLI: Sendable {
                     let r = await Operations.push(payload: payload, to: h, destination: s.studentFolder,
                                                   owner: asRoot ? s.studentUser : "", mode: "777", asRoot: asRoot,
                                                   password: Keychain.password(for: h), settings: ssh, handle: handle,
-                                                  onOutput: io.stream)
+                                                  onOutput: io.stream, onProgress: io.transfer)
                     return io.report(r)
                 }
             }
@@ -474,20 +478,21 @@ struct CLI: Sendable {
     }
 
     func pull() async -> Int32 {
-        args.expect("pull", options: Self.parallel.union(["--root"]), positional: 2)
+        args.expect("pull", options: Self.parallel.union(["--root", "--no-compress", "--no-progress"]), positional: 2)
         guard args[1] != nil else { usageError("Podaj all lub numer komputera.") }
         let list = targets(args[1])
         let ssh = sshSettings()
         let s = settings, asRoot = root
+        let options = CollectOptions(compress: FilesPreferences.load().compressTransfers && !args.has("--no-compress"))
         logAction(list)
         let codes = await runHosts(list, jobs: args.jobs ?? 1, prefixLines: prefixLines) { io in
             let h = io.host
             io.out("Pulling from \(h.destination) ...")
             let dest = URL(fileURLWithPath: expandTilde(s.localFolder)).appendingPathComponent(h.folderKey)
             let r = await Interruption.shared.job(on: h) { handle in
-                await Operations.pull(source: s.studentFolder, from: h, into: dest, asRoot: asRoot,
+                await Operations.pull(source: s.studentFolder, from: h, into: dest, asRoot: asRoot, options: options,
                                       password: Keychain.password(for: h), settings: ssh, handle: handle,
-                                      onOutput: io.stream)
+                                      onOutput: io.stream, onProgress: CollectTerminalProgress.reporter(h.name))
             }
             return io.report(r)
         }

@@ -303,6 +303,8 @@ public struct LessonEndConfig: Codable, Equatable, Sendable {
     public var warnText = "Za chwilę koniec zajęć – zapisz pracę w folderze cmcr."
     public var collect = true
     public var collectLabel = ""
+    /// „Pomijaj foldery podręczne Unity” (Library, Temp, Logs, obj of a Unity project): off unless chosen.
+    public var collectSkipUnityCaches = false
     public var quitApps = false
     public var quitAllApps = true
     public var apps = ""
@@ -321,6 +323,8 @@ public struct LessonEndConfig: Codable, Equatable, Sendable {
         warnText = try c.decodeIfPresent(String.self, forKey: .warnText) ?? d.warnText
         collect = try c.decodeIfPresent(Bool.self, forKey: .collect) ?? d.collect
         collectLabel = try c.decodeIfPresent(String.self, forKey: .collectLabel) ?? d.collectLabel
+        collectSkipUnityCaches = try c.decodeIfPresent(Bool.self, forKey: .collectSkipUnityCaches)
+            ?? d.collectSkipUnityCaches
         quitApps = try c.decodeIfPresent(Bool.self, forKey: .quitApps) ?? d.quitApps
         quitAllApps = try c.decodeIfPresent(Bool.self, forKey: .quitAllApps) ?? d.quitAllApps
         apps = try c.decodeIfPresent(String.self, forKey: .apps) ?? d.apps
@@ -408,18 +412,22 @@ public struct HostSnapshot: Codable, Equatable, Sendable {
     public var updatedAt: Date?
     /// Last time the Mac answered over SSH.
     public var lastSeen: Date?
+    /// Last speed test (absent in files from before 1.4).
+    public var speed: SpeedSample?
 
-    public init(reachability: Reachability, message: String, info: [String: String], updatedAt: Date?, lastSeen: Date?) {
+    public init(reachability: Reachability, message: String, info: [String: String], updatedAt: Date?, lastSeen: Date?,
+                speed: SpeedSample? = nil) {
         self.reachability = reachability
         self.message = message
         self.info = info
         self.updatedAt = updatedAt
         self.lastSeen = lastSeen
+        self.speed = speed
     }
 
     public init(_ status: HostStatus, lastSeen: Date?) {
         self.init(reachability: status.reachability, message: status.message, info: status.info,
-                  updatedAt: status.updatedAt, lastSeen: lastSeen)
+                  updatedAt: status.updatedAt, lastSeen: lastSeen, speed: status.speed)
     }
 
     /// Restored status: hardware and network information is kept, the reachability is unknown until the next
@@ -431,6 +439,7 @@ public struct HostSnapshot: Codable, Equatable, Sendable {
         st.info["console"] = nil
         st.info["boot"] = nil
         st.updatedAt = updatedAt
+        st.speed = speed
         return st
     }
 }
@@ -705,6 +714,15 @@ public enum InventoryReport {
         InventoryColumn("diskFree", "Wolne miejsce (GB)") { _, s, _ in s.freeDiskGB.map { String(format: "%.0f", $0) } ?? "" },
         InventoryColumn("diskTotal", "Pojemność dysku (GB)") { _, s, _ in s.totalDiskGB.map { String(format: "%.0f", $0) } ?? "" },
         InventoryColumn("filevault", "FileVault") { _, s, _ in s.info["fv"] ?? s.info["filevault"] ?? "" },
+        InventoryColumn("link", "Połączenie") { _, s, _ in s.speed?.link ?? "" },
+        InventoryColumn("speedDown", "Prędkość z iMaca (Mb/s)") { _, s, _ in s.speed?.downMbps.map(SpeedFormat.mbps) ?? "" },
+        InventoryColumn("speedUp", "Prędkość do iMaca (Mb/s)") { _, s, _ in s.speed?.upMbps.map(SpeedFormat.mbps) ?? "" },
+        InventoryColumn("latency", "Opóźnienie (ms)") { _, s, _ in
+            s.speed?.rttMs.map { SpeedFormat.number($0, decimals: $0 >= 10 ? 0 : 1) } ?? ""
+        },
+        InventoryColumn("speedAt", "Pomiar prędkości") { _, s, _ in
+            s.speed.flatMap { $0.hasNumbers ? dateText($0.measuredAt) : nil } ?? ""
+        },
         InventoryColumn("notes", "Uwagi") { m, s, _ in [m.notes, s.message].filter { !$0.isEmpty }.joined(separator: " | ") },
     ]
 

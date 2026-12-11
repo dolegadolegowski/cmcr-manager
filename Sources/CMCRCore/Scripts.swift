@@ -75,6 +75,7 @@ public enum Scripts {
         if ls "/Library/Application Support/com.apple.TCC/" >/dev/null 2>&1; then echo "fda=yes"; else echo "fda=no"; fi
         echo "sshuser=$(id -un)"
         if is_admin_user "$(id -un)"; then echo "admin=yes"; else echo "admin=no"; fi
+        \#(wifiStatusLines)
         if [ \#(checkSudo ? 1 : 0) = 1 ]; then
           if sudo -n true 2>/dev/null; then echo "sudo_nopass=yes"; else echo "sudo_nopass=no"; fi
         fi
@@ -519,7 +520,7 @@ public enum Scripts {
         TAR=\#(shQuote(remoteTar))
         STAGE="$CMCR_TMP/payload"; mkdir -p "$STAGE"
         tar -xf "$TAR" --no-same-owner -C "$STAGE"; X=$?
-        rm -f "$TAR"
+        \#(dropUpload)
         [ $X = 0 ] || { echo "✘ Nie udało się rozpakować przesłanych plików" >&2; exit 2; }
         RC=0
         for item in "$STAGE"/*; do
@@ -858,6 +859,29 @@ public enum Scripts {
         }.joined(separator: ",")
     }
 
+    /// Receives an upload (`SSH.upload`): the rest of stdin after the password line goes into `<dir>/payload.tar`.
+    /// `mkdir` is atomic and refuses a name that exists (a planted link too); umask 077 makes the folder 0700 and the
+    /// archive 0600. A file shorter or longer than `expectedBytes` (connection lost, upload cancelled) is deleted with
+    /// its folder before anything else is printed, so no partial archive stays in /tmp (exit 4).
+    public static func receiveUpload(dir: String, expectedBytes: Int64) -> RemoteScript {
+        RemoteScript(#"""
+        D=\#(shQuote(dir)); N=\#(max(0, expectedBytes))
+        trap '' PIPE
+        umask 077
+        mkdir -- "$D" 2>/dev/null || { echo "✘ Nie można przygotować folderu tymczasowego $D na tym komputerze." >&2; exit 2; }
+        cat > "$D/payload.tar"
+        GOT="$(/usr/bin/stat -f %z "$D/payload.tar" 2>/dev/null)"
+        if [ "${GOT:-0}" != "$N" ]; then
+          rm -rf -- "$D"
+          echo "✘ Przesłano ${GOT:-0} z $N bajtów – połączenie przerwane, niepełny plik usunięty." >&2
+          exit 4
+        fi
+        """#)
+    }
+
+    /// Removes the uploaded archive and its private folder (`UploadTarget`) once it was unpacked, also on exit.
+    static let dropUpload = #"rm -f "$TAR"; case "$TAR" in /tmp/cmcr-up-*/payload.tar) rmdir "${TAR%/*}" 2>/dev/null ;; esac"#
+
     /// Moves an uploaded archive into its destination and fixes owner and permissions (cmcr-push).
     ///
     /// - The archive is unpacked into the private temporary folder (`$CMCR_TMP`, out of the students' reach),
@@ -876,7 +900,7 @@ public enum Scripts {
                                     asRoot: Bool) -> RemoteScript {
         RemoteScript(#"""
         TAR=\#(shQuote(remoteTar)); DEST=\#(shQuote(destination)); OWNER=\#(shQuote(owner)); MODE=\#(shQuote(dirSafeMode(mode)))
-        cmcr_on_exit 'rm -f "$TAR"'
+        cmcr_on_exit '\#(dropUpload)'
         cmcr_require_console "$DEST" "$OWNER"
         DEST="${DEST//\{console\}/$CONSOLE_USER}"; OWNER="${OWNER//\{console\}/$CONSOLE_USER}"
         # Before anything is written: an account that does not exist (a typo in „Inny…”) would leave the files root's,
@@ -945,7 +969,7 @@ public enum Scripts {
         cmcr_on_exit 'rm -rf "$STAGE"'
         mkdir "$STAGE/new" "$STAGE/old"
         tar -xf "$TAR" --no-same-owner -C "$STAGE/new"; X=$?
-        rm -f "$TAR"
+        \#(dropUpload)
         [ $X = 0 ] || { echo "✘ Nie udało się rozpakować przesłanych plików" >&2; exit 2; }
         RC=0; DONE=()
         for item in "$STAGE/new"/* "$STAGE/new"/.[!.]* "$STAGE/new"/..?*; do
@@ -998,7 +1022,8 @@ public enum Scripts {
 
     /// Streams a remote folder as tar to stdout (cmcr-pull transport). A folder reached through a link a user
     /// planted is refused: as root that would copy another account's files to the teacher (lesson "Zbierz prace").
-    public static func pullArchive(source: String, asRoot: Bool) -> RemoteScript {
+    /// With `options.compress` the stream is gzip -1 (the exit code stays tar's when tar fails).
+    public static func pullArchive(source: String, asRoot: Bool, options: CollectOptions = CollectOptions()) -> RemoteScript {
         RemoteScript(#"""
         SRC=\#(shQuote(source))
         cmcr_require_console "$SRC"
@@ -1012,7 +1037,41 @@ public enum Scripts {
         esac
         echo "remote: ls -l $SRC" >&2
         ls -l . >&2
-        COPYFILE_DISABLE=1 tar -cf - .
+        # Unity projects (Assets + ProjectSettings side by side): their rebuildable folders are left out. Patterns
+        # for tar --exclude with the wildcard characters of the names escaped and a leading "^": without it bsdtar
+        # matches a pattern at the start of any path component, so "./Library" of a project in the collected folder
+        # itself would also leave out Assets/Library or Kopie/Library (review LAB-09).
+        CMCR_EXCL=()
+        if [ \#(options.skipUnityCaches ? 1 : 0) = 1 ]; then
+          cmcr_glob_escape() {
+            local s="$1" o="" c i=0
+            while [ "$i" -lt ${#s} ]; do
+              c="${s:$i:1}"; i=$((i + 1))
+              case "$c" in '*'|'?'|'['|']'|'\') o="$o\\$c" ;; *) o="$o$c" ;; esac
+            done
+            printf '%s' "$o"
+          }
+          while IFS= read -r -d '' ps; do
+            p="${ps%/ProjectSettings}"
+            [ -d "$p/Assets" ] && [ ! -L "$p/Assets" ] || continue
+            skipped=""
+            for c in \#(CollectOptions.unityCacheFolders.joined(separator: " ")); do
+              if [ -e "$p/$c" ] || [ -L "$p/$c" ]; then
+                CMCR_EXCL[${#CMCR_EXCL[@]}]="--exclude"
+                CMCR_EXCL[${#CMCR_EXCL[@]}]="^$(cmcr_glob_escape "$p/$c")"
+                skipped="$skipped${skipped:+, }$c"
+              fi
+            done
+            [ -z "$skipped" ] || echo "Pominięto foldery podręczne Unity ($skipped) w: ${p#./}" >&2
+          done < <(find . -type d -name ProjectSettings -print0 2>/dev/null)
+        fi
+        if [ \#(options.compress ? 1 : 0) = 1 ]; then
+          COPYFILE_DISABLE=1 tar -cf - ${CMCR_EXCL[@]+"${CMCR_EXCL[@]}"} . | gzip -1
+          CMCR_RCS=("${PIPESTATUS[@]}")
+          [ "${CMCR_RCS[0]}" = 0 ] || exit "${CMCR_RCS[0]}"
+          exit "${CMCR_RCS[1]}"
+        fi
+        COPYFILE_DISABLE=1 tar -cf - ${CMCR_EXCL[@]+"${CMCR_EXCL[@]}"} .
         """#, asRoot: asRoot)
     }
 

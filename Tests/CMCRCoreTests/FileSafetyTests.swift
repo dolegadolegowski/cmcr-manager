@@ -248,7 +248,9 @@ import Testing
         #expect(Scripts.pullArchive(source: "/Users/student/Public/cmcr", asRoot: true).body.contains(#"cmcr_pin_dir "$SRC""#))
         let remove = Scripts.removeCollected(in: "/Users/student/Public/cmcr", files: [], folders: [], asRoot: true).body
         #expect(remove.contains(#"CMCR_JAIL="$CMCR_PINNED"; CMCR_JAIL_ID="$CMCR_PINNED_ID""#))
-        #expect(remove.contains(#"cmcr_guard_item "$rel""#))
+        // Each folder is entered from the pinned one (cmcr_walk, /bin/pwd -P inside it); each item gets the verdict.
+        #expect(remove.contains(#"cmcr_enter_collected "$REL" ||"#)
+                && remove.contains(#"cmcr_item_verdict "$CMCR_DIR_REAL/$b""#))
         // Missing folders are created one at a time (never `mkdir -p` as root through the student's folders).
         #expect(push.contains(#"cmcr_walk "$REST" create "$OWNER""#))
         #expect(Scripts.prepareSharedFolder("/Users/student/Public/cmcr", owner: "student").body.contains(#"cmcr_pin_create "$DIR""#))

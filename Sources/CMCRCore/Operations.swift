@@ -4,28 +4,49 @@ import Foundation
 public enum Operations {
     public typealias Output = @Sendable (OutputChannel, Data) -> Void
 
-    static func remoteTempPath() -> String {
-        "/tmp/cmcr-up-\(UUID().uuidString.prefix(8).lowercased()).tar"
-    }
-
-    /// cmcr-push: upload a payload archive and unpack it into `destination`.
+    /// cmcr-push: upload a payload archive and unpack it into `destination`. `onProgress` follows the upload
+    /// (bytes, speed, time left); the job's output gets „✔ Wysłano … w … (… MB/s)” when it is done.
     public static func push(payload: URL, to host: Machine, destination: String, owner: String, mode: String,
                             asRoot: Bool, password: String?, settings: SSHSettings,
-                            handle: ProcessHandle? = nil, onOutput: Output? = nil) async -> CommandResult {
-        let remoteTar = remoteTempPath()
-        onOutput?(.stdout, Data("→ Wysyłanie \(ByteCountFormatter.string(fromByteCount: Payload.size(of: payload), countStyle: .file))…\n".utf8))
-        let up = await SSH.upload([payload], to: remoteTar, on: host, password: password, settings: settings, handle: handle)
-        guard up.succeeded else {
-            if uploadMayHaveStarted(up) {
-                await discardUpload(remoteTar, on: host, password: password, settings: settings)
-            }
-            return up
-        }
-        let r = await SSH.run(Scripts.pushFinalize(remoteTar: remoteTar, destination: destination, owner: owner,
+                            handle: ProcessHandle? = nil, onOutput: Output? = nil,
+                            onProgress: TransferHandler? = nil) async -> CommandResult {
+        let (target, up) = await send(payload, what: "→ Wysyłanie", to: host, password: password, settings: settings,
+                                      handle: handle, onOutput: onOutput, onProgress: onProgress)
+        guard up.succeeded else { return up }
+        onOutput?(.stdout, Data("→ Rozpakowywanie na komputerze…\n".utf8))
+        let r = await SSH.run(Scripts.pushFinalize(remoteTar: target.tar, destination: destination, owner: owner,
                                                    mode: mode, asRoot: asRoot),
                               on: host, password: password, settings: settings, handle: handle, onOutput: onOutput)
-        if !r.succeeded { await discardUpload(remoteTar, on: host, password: password, settings: settings) }
+        if !r.succeeded { await discardUpload(target, on: host, password: password, settings: settings) }
         return r
+    }
+
+    /// Sends `payload` into a fresh `UploadTarget` on the Mac: „<what> <size>…” first, „✔ Wysłano …” after. A failed
+    /// upload that may have left something behind is cleaned up here.
+    static func send(_ payload: URL, what: String, to host: Machine, password: String?, settings: SSHSettings,
+                     handle: ProcessHandle?, onOutput: Output?,
+                     onProgress: TransferHandler?) async -> (UploadTarget, CommandResult) {
+        let target = UploadTarget.make()
+        onOutput?(.stdout, Data("\(what) \(TransferText.bytes(Payload.size(of: payload)))…\n".utf8))
+        // Interrupted or failed: the progress ends with `.stopped` – at once on „Przerwij”/Ctrl-C, not only after ssh
+        // and its shared connection let go and the partial archive was removed – so the app and cmcrctl stop showing
+        // the last speed and time left (przegląd LAB-11, LAB-12).
+        let relay = UploadProgressRelay(onProgress)
+        let stopOnCancel = handle?.addCancelAction { relay.stop() }
+        let up = await SSH.upload(payload, to: target, on: host, password: password, settings: settings,
+                                  handle: handle, onProgress: { relay.report($0) }, onOutput: onOutput)
+        if let stopOnCancel { handle?.removeCancelAction(stopOnCancel) }
+        guard up.succeeded else {
+            relay.stop()
+            if uploadMayHaveStarted(up) {
+                await discardUpload(target, on: host, password: password, settings: settings)
+            }
+            return (target, up)
+        }
+        if let done = relay.latest, done.isDone {
+            onOutput?(.stdout, Data((done.finishedLine + "\n").utf8))
+        }
+        return (target, up)
     }
 
     /// Whether a failed upload may have left part of the archive in the Mac's /tmp: not when the Mac could not be
@@ -38,10 +59,12 @@ public enum Operations {
         }
     }
 
-    /// Removes an archive left in the Mac's /tmp (AUDIT PLI-02): after an interrupted upload, or when the script
-    /// that unpacks and removes it failed or never ran (sudo refused, connection dropped). Best effort.
-    static func discardUpload(_ remoteTar: String, on host: Machine, password: String?, settings: SSHSettings) async {
-        _ = await SSH.run(RemoteScript("rm -f -- \(shQuote(remoteTar))"), on: host, password: password,
+    /// Removes an upload left in the Mac's /tmp (AUDIT PLI-02): after an interrupted upload, or when the script
+    /// that unpacks and removes it failed or never ran (sudo refused, connection dropped). Best effort; only a folder
+    /// named the way `UploadTarget.make` names them.
+    static func discardUpload(_ target: UploadTarget, on host: Machine, password: String?, settings: SSHSettings) async {
+        guard UploadTarget.isValid(target.dir) else { return }
+        _ = await SSH.run(RemoteScript("rm -rf -- \(shQuote(target.dir))"), on: host, password: password,
                           settings: settings, timeout: 20)
     }
 
@@ -49,30 +72,28 @@ public enum Operations {
     /// lacking a valid Apple signature and notarization are refused (see `Scripts.installLibrary`).
     public static func install(payload: URL, on host: Machine, allowUnsigned: Bool = false, password: String?,
                                settings: SSHSettings, handle: ProcessHandle? = nil,
-                               onOutput: Output? = nil) async -> CommandResult {
-        let remoteTar = remoteTempPath()
-        onOutput?(.stdout, Data("→ Wysyłanie instalatorów (\(ByteCountFormatter.string(fromByteCount: Payload.size(of: payload), countStyle: .file)))…\n".utf8))
-        let up = await SSH.upload([payload], to: remoteTar, on: host, password: password, settings: settings, handle: handle)
-        guard up.succeeded else {
-            if uploadMayHaveStarted(up) {
-                await discardUpload(remoteTar, on: host, password: password, settings: settings)
-            }
-            return up
-        }
-        let r = await SSH.run(Scripts.installPayload(remoteTar: remoteTar, allowUnsigned: allowUnsigned), on: host,
+                               onOutput: Output? = nil, onProgress: TransferHandler? = nil) async -> CommandResult {
+        let (target, up) = await send(payload, what: "→ Wysyłanie instalatorów", to: host, password: password,
+                                      settings: settings, handle: handle, onOutput: onOutput, onProgress: onProgress)
+        guard up.succeeded else { return up }
+        onOutput?(.stdout, Data("→ Instalowanie…\n".utf8))
+        let r = await SSH.run(Scripts.installPayload(remoteTar: target.tar, allowUnsigned: allowUnsigned), on: host,
                               password: password, settings: settings, handle: handle, onOutput: onOutput)
-        if !r.succeeded { await discardUpload(remoteTar, on: host, password: password, settings: settings) }
+        if !r.succeeded { await discardUpload(target, on: host, password: password, settings: settings) }
         return r
     }
 
     /// cmcr-pull: fetch the contents of a remote folder into `localDirectory`.
     public static func pull(source: String, from host: Machine, into localDirectory: URL, asRoot: Bool,
-                            password: String?, settings: SSHSettings,
-                            handle: ProcessHandle? = nil, onOutput: Output? = nil) async -> CommandResult {
+                            options: CollectOptions = CollectOptions(), password: String?, settings: SSHSettings,
+                            handle: ProcessHandle? = nil, onOutput: Output? = nil,
+                            onProgress: CollectProgressHandler? = nil) async -> CommandResult {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cmcr-pull-\(UUID().uuidString).tar")
         defer { try? FileManager.default.removeItem(at: tmp) }
-        let r = await SSH.run(Scripts.pullArchive(source: source, asRoot: asRoot), on: host, password: password,
-                              settings: settings, stdoutFile: tmp, handle: handle, onOutput: onOutput)
+        let r = await downloadWatched(tmp, compressed: options.compress, onProgress: onProgress) {
+            await SSH.run(Scripts.pullArchive(source: source, asRoot: asRoot, options: options), on: host,
+                          password: password, settings: settings, stdoutFile: tmp, handle: handle, onOutput: onOutput)
+        }
         guard r.succeeded else { return r }
         if let x = await unpackUntrusted(tmp, into: localDirectory) { return x }
         let ls = await ProcessRunner.run("/bin/ls", ["-l", localDirectory.path])

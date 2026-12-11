@@ -7,15 +7,15 @@ import Foundation
 ///
 /// Every command that changes something on the iMacs runs its remote work as a registered job (AUDIT REV-36) – `run`
 /// for one script, `job` for the file, install and lesson operations that take a ProcessHandle: exec, push, pull,
-/// clean, open-app, quit-app, open-url, kill, uninstall, brew, updates install, message, logout, power, install,
-/// install-url, mkdir, rm, rename, get, collect, lock, unlock, ask, schedule set/clear, power-later, power-cancel,
-/// rename-computer, lesson, screen-agent install|permission|remove and setup (and `ls ŚCIEŻKA KOMP` and updates
+/// clean, open-app, quit-app, open-url, kill, uninstall, brew, updates install, cask-update install, message, logout,
+/// power, install, install-url, mkdir, rm, rename, get, collect, lock, unlock, ask, schedule set/clear, power-later,
+/// power-cancel, rename-computer, lesson, screen-agent install|permission|remove and setup (and `ls ŚCIEŻKA KOMP` and updates
 /// history, which share runScript; updates status too, where an interruption stops only the watching – the update
 /// goes on). Their
 /// scripts get a job id and output relays, so a connection lost to a sleeping MacBook no longer kills them either –
 /// as in the app. Commands that only read (status, updates list, readiness, filevault, app-version, schedule show,
-/// exists, `ls nr`, apps, screenshot, screen-watch, screen-agent status, report, wake) are not jobs: Ctrl-C ends them
-/// at once.
+/// exists, `ls nr`, apps, screenshot, screen-watch, screen-agent status, report, speedtest, wake, cask-update check) are not
+/// jobs: Ctrl-C ends them at once.
 ///
 /// Nothing exits from inside a job (AUDIT REV-35): the interrupted jobs return their cancelled results, so every
 /// host's output – with how the stop went („▸ Zatrzymano polecenie na komputerze.”, or why it may still run there)
@@ -81,7 +81,11 @@ final class Interruption: @unchecked Sendable {
     /// until `discard`, so a later immediate end (a second Ctrl-C, Ctrl-C between jobs) removes it too.
     func pack(_ items: [URL]) async -> Result<URL, Error> {
         let job = begin(nil)
-        let result = await Payload.make(items, handle: job.handle)
+        // On a terminal: „↑ archiwum  Pakowanie… 1,2 GB” while tar writes (StatusLine).
+        StatusLine.shared.begin(hosts: 1)
+        let result = await Payload.make(items, handle: job.handle,
+                                        onProgress: StatusLine.shared.handler(index: 0, host: "archiwum"))
+        StatusLine.shared.end()
         let interrupted: Bool = lock.withLock {
             active.removeValue(forKey: ObjectIdentifier(job))
             if signalNumber == nil, case .success(let url) = result { archives.insert(url) }

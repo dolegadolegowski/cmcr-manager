@@ -13,6 +13,8 @@ final class LessonRun: ObservableObject, Identifiable, @unchecked Sendable {
     @Published var countdownEnd: Date?
     @Published var finished = false
     @Published var phase = ""
+    /// Upload of the materials per Mac (the lesson table shows it in the „Wyślij materiały” column).
+    @Published var transfers: [UUID: TransferProgress] = [:]
     var batches: [Batch] = []
     private(set) var cancelled = false
     var skipCountdown = false
@@ -36,6 +38,28 @@ final class LessonRun: ObservableObject, Identifiable, @unchecked Sendable {
         states[host] = row
     }
 
+    /// Progress of a Mac's long step (collecting, cleaning) as the lesson table shows it: the step and the text.
+    @Published private(set) var stepProgress: [UUID: (step: Int, text: String)] = [:]
+
+    func setProgress(_ host: UUID, _ step: Int, _ p: CollectProgress?) {
+        if let p {
+            stepProgress[host] = (step, p.label)
+        } else if stepProgress[host]?.step == step {
+            stepProgress[host] = nil
+        }
+    }
+
+    /// The step of `host` that is running now.
+    func runningStep(_ host: UUID) -> Int? {
+        states[host]?.firstIndex { if case .running = $0 { return true } else { return false } }
+    }
+
+    /// The progress text of a step that is running now, if it reports any.
+    func progressText(_ host: UUID, _ step: Int) -> String? {
+        guard case .running = state(host, step), let p = stepProgress[host], p.step == step else { return nil }
+        return p.text
+    }
+
     func cancel() {
         guard !cancelled else { return }
         cancelled = true
@@ -44,6 +68,13 @@ final class LessonRun: ObservableObject, Identifiable, @unchecked Sendable {
     }
 
     func state(_ host: UUID, _ index: Int) -> StepState { states[host]?[index] ?? .pending }
+
+    /// The upload of the materials to `host` while step `index` runs and bytes are being sent (nil otherwise: the
+    /// step's own icon is shown).
+    func materialsTransfer(_ host: UUID, _ index: Int) -> TransferProgress? {
+        guard state(host, index) == .running, let t = transfers[host], t.isSending else { return nil }
+        return t
+    }
 
     /// The time left in the end-of-lesson countdown for `Text(timerInterval:)`. The countdown loop clears
     /// `countdownEnd` up to half a second after the end, and a view drawn in between must not build `now...end`
@@ -355,7 +386,9 @@ final class ClassroomModel: ObservableObject {
     }
 
     func endLesson(_ model: AppModel, targets: [Machine]) {
-        let plan = LessonPlan.end(config.end, settings: model.settings)
+        var routine = LessonPlan.end(config.end, settings: model.settings)
+        routine.collectOptions.compress = model.files.prefs.compressTransfers
+        let plan = routine
         guard !plan.steps.isEmpty, !targets.isEmpty else { NSSound.beep(); return }
         if let folder = plan.collectFolder {
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -402,6 +435,28 @@ final class ClassroomModel: ObservableObject {
         }
     }
 
+    /// Collecting and cleaning report their progress to the lesson table and to Zadania (job `job`): at most two
+    /// updates a second, on the main thread; the end of a step clears it.
+    static func progressReporter(run: LessonRun, host: UUID, job: UUID) -> LessonRunner.ProgressUpdate {
+        // One Mac runs one step at a time, and a new step starts with a new phase, which the throttle lets through.
+        let throttle = ProgressThrottle { p in
+            DispatchQueue.main.async {
+                CollectProgressBoard.shared.set(job, p)
+                if let step = run.runningStep(host) { run.setProgress(host, step, p) }
+            }
+        }
+        return { step, p in
+            guard let p else {
+                DispatchQueue.main.async {
+                    run.setProgress(host, step, nil)
+                    CollectProgressBoard.shared.set(job, nil)
+                }
+                return
+            }
+            throttle(p)
+        }
+    }
+
     private func launch(_ plan: LessonPlan, run: LessonRun, title: String, range: Range<Int>?, model: AppModel,
                         payload: SharedPayload? = nil, materialsProblem: String? = nil,
                         limiter: ConcurrencyLimiter? = nil, completion: @escaping @MainActor () -> Void) {
@@ -413,14 +468,21 @@ final class ClassroomModel: ObservableObject {
             // A retry passes the batch's copy of the Mac; the host list entry may have changed since.
             let host = self.lessonHost(model.machine(m.id) ?? m, model)
             let steps: @MainActor (URL?, String?) async -> CommandResult = { materials, problem in
-                await LessonRunner.run(plan, on: host, ssh: ss, materials: materials, materialsProblem: problem,
-                                       range: range, limiter: limiter,
-                                       handle: job.handle, onOutput: OutputSink(job).callback) { index, state in
+                let r = await LessonRunner.run(plan, on: host, ssh: ss, materials: materials, materialsProblem: problem,
+                                               range: range, limiter: limiter,
+                                               handle: job.handle, onOutput: OutputSink(job).callback,
+                                               onProgress: Self.progressReporter(run: run, host: m.id, job: job.id),
+                                               onStep: { index, state in
                     DispatchQueue.main.async { run.update(m.id, index, state) }
-                }
+                }, onTransfer: { p in
+                    job.receiveTransfer(p)
+                    DispatchQueue.main.async { run.transfers[m.id] = p }
+                })
+                CollectProgressBoard.clear(job.id)
+                return r
             }
             guard let payload else { return await steps(nil, materialsProblem) }
-            return await payload.useIfAvailable(handle: job.handle) { materials, failure in
+            return await payload.useIfAvailable(for: job) { materials, failure in
                 await steps(materials, failure.map { "nie udało się spakować materiałów: \($0)" })
             }
         }, completion: { _ in

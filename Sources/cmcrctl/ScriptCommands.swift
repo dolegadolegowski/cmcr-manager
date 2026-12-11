@@ -6,18 +6,21 @@ import Foundation
 @MainActor
 enum ScriptCommands {
     nonisolated static let usage = """
-      cmcrctl install plik… KOMP [--allow-unsigned]
+      cmcrctl install plik… KOMP [--allow-unsigned] [--no-progress]
                                                 zainstaluj programy (.pkg/.dmg/.zip/.app) jako root; bez
-                                                --allow-unsigned tylko z ważnym podpisem i notaryzacją Apple
+                                                --allow-unsigned tylko z ważnym podpisem i notaryzacją Apple;
+                                                --no-progress: bez wiersza postępu wysyłania w terminalu
       cmcrctl install-url https://… KOMP [--sha256 SUMA] [--allow-unsigned]
                                                 pobierz instalator na iMacu (tylko https) i zainstaluj
     """
 
     /// `--root` is accepted for compatibility: installing always runs as root.
     nonisolated static let specs: [String: ModuleSpec] = [
-        "install": ModuleSpec(flags: ["--root", "--allow-unsigned"], parallel: true),
+        "install": ModuleSpec(flags: ["--root", "--allow-unsigned", "--no-progress"], parallel: true),
         "install-url": ModuleSpec(flags: ["--root", "--allow-unsigned"], values: ["--sha256"], maxPositional: 2, parallel: true),
         "unity": UnityCLI.spec,
+        "lms": LMStudioCLI.spec,
+        "cask-update": CaskUpdateCLI.spec,
     ]
 
     /// Exit status, or nil when `command` is not one of these (`args` without the command word).
@@ -27,6 +30,8 @@ enum ScriptCommands {
         switch command {
         case "install": return await install(a)
         case "unity": return await UnityCLI.run(a)
+        case "lms": return await LMStudioCLI.run(a)
+        case "cask-update": return await CaskUpdateCLI.run(a)
         default: return await installURL(a)
         }
     }
@@ -78,7 +83,7 @@ enum ScriptCommands {
             let r = await Interruption.shared.job(on: io.host) { handle in
                 await Operations.install(payload: payload, on: io.host, allowUnsigned: allowUnsigned,
                                          password: Keychain.password(for: io.host), settings: ssh, handle: handle,
-                                         onOutput: io.stream)
+                                         onOutput: io.stream, onProgress: io.transfer)
             }
             return io.report(r)
         }
@@ -195,6 +200,26 @@ enum ScriptCommands {
         case "unity-install": script = Scripts.unityInstallEditor(version: arg(0), modules: Array(a.dropFirst()))
         case "unity-modules": script = Scripts.unityInstallModules(version: arg(0), modules: Array(a.dropFirst()))
         case "android-sdk": script = Scripts.androidSDK(unityVersion: arg(0), apiLevels: Array(a.dropFirst()))
+        // App updates through Homebrew casks (Scripts+CaskUpdates.swift), with short limits for the tests (seconds).
+        case "cask-status": script = Scripts.caskStatus([.androidStudio], updateSeconds: option("--update-timeout", 90))
+        case "cask-upgrade":
+            var l = CaskUpgradeLimits()
+            l.stallSeconds = option("--stall", l.stallSeconds)
+            l.heartbeatSeconds = option("--heartbeat", l.heartbeatSeconds)
+            l.maxSeconds = option("--max", l.maxSeconds)
+            l.installGraceSeconds = option("--grace", l.installGraceSeconds)
+            l.updateSeconds = option("--update-timeout", l.updateSeconds)
+            l.quitWaitSeconds = option("--quit-wait", l.quitWaitSeconds)
+            l.termWaitSeconds = option("--term-wait", l.termWaitSeconds)
+            l.minFreeGB = option("--min-free", l.minFreeGB)
+            // --quit-running closes the app only for the accounts of --quit-users A,B (przegląd LAB-22).
+            var users: [String] = []
+            if let i = a.firstIndex(of: "--quit-users"), i + 1 < a.count {
+                users = a[i + 1].split(separator: ",").map(String.init)
+                a.removeSubrange(i...(i + 1))
+            }
+            script = Scripts.caskUpgrade(.androidStudio, running: flag("--quit-running") ? .quit(users: users) : .skip,
+                                         adoptManual: flag("--adopt"), limits: l)
         case "screen-sharing": script = Scripts.enableScreenSharing()
         // CMCR Screen Agent (docs/screen-agent.md): the scripts behind `cmcrctl screen-agent` with their own exit codes.
         case "screen-agent-status": script = Scripts.screenAgentStatus()

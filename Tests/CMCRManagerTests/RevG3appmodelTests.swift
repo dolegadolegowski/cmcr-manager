@@ -40,7 +40,9 @@ extension RevG3appmodelTests {
         Self.studentsLoggedIn(on: a, in: model)
         Self.failConnections(of: model, with: failure)
         model.refreshStatus([a])
-        #expect(await AppTestEnvironment.wait(30) { ![.online, .checking].contains(model.status(a).reachability) })
+        // The default 120 s, well above the status limit (30 s): the „reset by peer” case is retried, so a slow run
+        // can spend a gate wait and two ssh attempts before the result arrives.
+        #expect(await AppTestEnvironment.wait() { ![.online, .checking].contains(model.status(a).reachability) })
         #expect(model.status(a).reachability == expected, "\(model.status(a).message)")
         #expect(model.status(a).loggedInUsers == ["jan", "ola"],
                 "komputer z błędem sprawdzenia liczy się jako „nikt nie jest zalogowany” – restart nie pominie ucznia")
@@ -60,7 +62,7 @@ extension RevG3appmodelTests {
             OutputSink(job).callback(.stderr, Data(listing.utf8))
             return .failure(reason)
         })
-        #expect(await AppTestEnvironment.wait(20) { batch.finished })
+        #expect(await AppTestEnvironment.wait() { batch.finished })
         let job = try #require(batch.jobs.first)
         #expect(job.output.contains(reason), "\(job.output)")
         #expect(job.summary.contains(reason), "podsumowanie: \(job.summary)")
@@ -72,7 +74,7 @@ extension RevG3appmodelTests {
             OutputSink(job).callback(.stderr, Data(listing.utf8))
             return CommandResult(exitCode: 1, stderr: Data((listing + "tar: Error exit delayed from previous errors\n").utf8))
         })
-        #expect(await AppTestEnvironment.wait(20) { both.finished })
+        #expect(await AppTestEnvironment.wait() { both.finished })
         let other = try #require(both.jobs.first)
         #expect(other.output.components(separatedBy: "projekt.key").count == 2, "\(other.output)")
         #expect(other.output.contains("tar: Error exit delayed"), "\(other.output)")

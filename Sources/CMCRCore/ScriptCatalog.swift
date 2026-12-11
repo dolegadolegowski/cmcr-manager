@@ -23,6 +23,10 @@ public enum ScriptCatalog {
         let a = awkward
         var s: [Sample] = [
             Sample(name: "status", script: Scripts.status()),
+            Sample(name: "wifiCheck", script: Scripts.wifiCheck()),
+            Sample(name: "wifiForgetOthers", script: Scripts.wifiForgetOthers(lab: a, networks: [a, "Dom", "'; rm -rf / $(x)"])),
+            Sample(name: "wifiForgetOthers(none)", script: Scripts.wifiForgetOthers(lab: "Szkoła", networks: [])),
+            Sample(name: "speedTest", script: Scripts.speedTest(bytes: SpeedTestPolicy.autoBytes)),
             Sample(name: "sudoTest", script: Scripts.sudoTest()),
             Sample(name: "distributeKey", script: Scripts.distributeKey("ssh-ed25519 AAAAC3Nz \(a)")),
             Sample(name: "screenshot", script: Scripts.screenshot(maxSize: 1280, quality: 60, notify: true,
@@ -71,7 +75,13 @@ public enum ScriptCatalog {
                                                                       owner: a, mode: "777", asRoot: true)),
             Sample(name: "pushFinalize(empty)", script: Scripts.pushFinalize(remoteTar: "/tmp/x.tar", destination: "~/Public",
                                                                              owner: "", mode: "", asRoot: false)),
+            Sample(name: "pushFinalize(upload)", script: Scripts.pushFinalize(remoteTar: UploadTarget.make().tar,
+                                                                              destination: "~/Public", owner: "", mode: "",
+                                                                              asRoot: false)),
+            Sample(name: "receiveUpload", script: Scripts.receiveUpload(dir: UploadTarget.make().dir, expectedBytes: 123_456)),
             Sample(name: "pullArchive", script: Scripts.pullArchive(source: "/Users/{console}/\(a)", asRoot: false)),
+            Sample(name: "pullArchive(unity,plain)", script: Scripts.pullArchive(
+                source: "/Users/{console}/\(a)", asRoot: true, options: CollectOptions(compress: false, skipUnityCaches: true))),
             Sample(name: "cleanFolder", script: Scripts.cleanFolder("/Users/student/\(a)/")),
             Sample(name: "listFolder", script: Scripts.listFolder("/Users/{console}/\(a)", asRoot: false)),
             Sample(name: "prepareSharedFolder", script: Scripts.prepareSharedFolder("/Users/student/\(a)", owner: a)),
@@ -147,8 +157,20 @@ public enum ScriptCatalog {
             Sample(name: "appVersion", script: Scripts.appVersion(a)),
             Sample(name: "quitAllApps", script: Scripts.quitAllApps()),
             Sample(name: "ping", script: Scripts.ping()),
+            // App updates through Homebrew casks (Scripts+CaskUpdates.swift)
+            Sample(name: "caskStatus", script: Scripts.caskStatus([.androidStudio, CaskApp(token: "visual-studio-code",
+                                                                  appName: "Visual Studio Code.app", bundleID: "com.microsoft.VSCode",
+                                                                  title: a, downloadGB: 0.2)])),
+            Sample(name: "caskUpgrade", script: Scripts.caskUpgrade(.androidStudio)),
+            Sample(name: "caskUpgrade(quit,adopt)", script: Scripts.caskUpgrade(CaskApp(token: "android-studio", appName: "A 'b' $c ąę.app",
+                                                                                        bundleID: "com.google.android.studio", title: a,
+                                                                                        downloadGB: 1.5),
+                                                                                running: .quit(users: ["jan", "o'la"]), adoptManual: true)),
+            Sample(name: "caskUpgrade(invalid)", script: Scripts.caskUpgrade(CaskApp(token: a, appName: a, bundleID: a, title: a,
+                                                                                     downloadGB: 1))),
 
         ]
+        s += lmStudioSamples      // LM Studio (LMStudioScripts.swift)
         for restart in [false, true] {
             for recommended in [false, true] {
                 for download in [false, true] {

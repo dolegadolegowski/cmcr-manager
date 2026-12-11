@@ -58,7 +58,9 @@ struct UninstallPreviewTests {
         let preview = UninstallPreview(apps: [InstalledAppsTests.app("/Applications/Gra.app")], targets: [a], model: model)
         preview.load()
         #expect(preview.isLoading)
-        #expect(await AppTestEnvironment.wait(30) { !preview.isLoading })
+        // The operation's own limit, not a shorter one: on a busy CI run the ssh start and the hop back to the main
+        // actor alone took over 30 s, although the Mac refuses at once.
+        #expect(await AppTestEnvironment.wait(AppModel.inventoryTimeout) { !preview.isLoading })
         guard case .error(let message)? = preview.results[a.id] else {
             Issue.record("brak błędu połączenia: \(String(describing: preview.results[a.id]))")
             return
