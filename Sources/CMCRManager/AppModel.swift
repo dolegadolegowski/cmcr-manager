@@ -839,6 +839,14 @@ final class AppModel: ObservableObject {
     /// Macs waiting for their automatic sample, and the loop that measures them one at a time.
     var speedQueue: [UUID] = []
     var speedDrain: Task<Void, Never>?
+    // Checks before collecting work (CollectPreflight); the app's tests replace them.
+    var portProbe: @Sendable (Machine, SSHSettings) async -> Bool? = { await SSH.portAnswers($0, settings: $1) }
+    var diskSpace = DiskSpace.live
+    lazy var folderSizes: @MainActor (_ source: String, _ hosts: [Machine], _ asRoot: Bool, _ skipUnityCaches: Bool,
+                                      _ handle: ProcessHandle) async -> [UUID: Int64] = { [unowned self] source, hosts, asRoot, skip, handle in
+        await CollectSpace.measure(source, on: hosts.map { ($0, self.password(for: $0)) }, asRoot: asRoot,
+                                   skipUnityCaches: skip, settings: self.sshSettings, handle: handle)
+    }
     /// Replaces the measurement in the app's tests.
     var speedRunnerOverride: ((Machine, Int, Bool, ProcessHandle?) async -> SpeedTestOutcome)?
     /// A status check is running: the automatic speed test waits for the round to end.
@@ -961,6 +969,7 @@ final class AppModel: ObservableObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.syncWithOtherPrograms()
+                ClassroomModel.shared.reloadOutstanding()
                 guard let self, Date().timeIntervalSince(self.lastQuietRefresh) > 120 else { return }
                 self.nextQuietProbe = [:]
                 self.refreshStatus(quietly: true)

@@ -122,6 +122,22 @@ final class FilesState: ObservableObject {
         set { prefs.collectFolder = newValue == RemotePaths.join(app.settings.localFolder, "zebrane") ? "" : newValue }
     }
 
+    func chooseCollectFolder() {
+        if let url = Pickers.folder() { collectBase = (url.path as NSString).abbreviatingWithTildeInPath }
+    }
+
+    /// The checks before „Zbierz prace”: Macs thought to be off, free space on this Mac.
+    let preflight = CollectPreflight()
+
+    func checkBeforeCollecting(from targets: [Machine], then proceed: @escaping ([Machine]) -> Void) {
+        preflight.start(app, CollectPreflight.Request(
+            targets: targets, source: app.settings.resolve(collectSource), asRoot: collectAsRoot,
+            folder: { Operations.collectionFolder(base: self.collectBase, timestamped: self.prefs.collectTimestamped) },
+            skipsUnityCaches: { self.prefs.collectSkipUnityCaches },
+            skipUnityCaches: { self.prefs.collectSkipUnityCaches = true },
+            chooseFolder: { self.chooseCollectFolder() }, proceed: proceed))
+    }
+
     /// Where the next "Zbierz prace" run would write (shown as an example to the teacher).
     var nextCollectionExample: String {
         let folder = Operations.collectionFolder(base: collectBase, timestamped: prefs.collectTimestamped)
@@ -169,6 +185,11 @@ final class FilesState: ObservableObject {
                                                   onOutput: OutputSink(job).callback,
                                                   onProgress: CollectProgressBoard.reporter(for: job.id))
             CollectProgressBoard.clear(job.id)
+            if r.succeeded {
+                let earlier = OutstandingStore.shared.collected(m.id, source: source)
+                if !earlier.isEmpty { job.note("Z listy niezebranych prac zdjęto: \(OutstandingWork.list(earlier)).") }
+                ClassroomModel.shared.reloadOutstanding()
+            }
             return r
         }
     }
