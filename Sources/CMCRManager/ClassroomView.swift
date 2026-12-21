@@ -325,6 +325,46 @@ private struct CompressTransfersToggle: View {
     }
 }
 
+/// Where the end of the lesson puts the work: the folder chosen in Pliki › Zbierz prace, with a new one per lesson.
+private struct CollectDestinationRow: View {
+    @EnvironmentObject var model: AppModel
+    @ObservedObject var files: FilesState
+    let label: String
+
+    var body: some View {
+        LabeledContent {
+            HStack {
+                Text(preview)
+                    .font(.callout.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(preview)
+                Button {
+                    model.openLocalFolder(files.collectBase)
+                } label: {
+                    Label("Pokaż w Finderze", systemImage: "folder")
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .help("Otwórz folder z zebranymi pracami")
+                Button("Zmień…") {
+                    if let url = Pickers.folder() { files.collectBase = (url.path as NSString).abbreviatingWithTildeInPath }
+                }
+                .help("Wybierz folder na tym Macu, do którego trafią zebrane prace")
+            }
+        } label: {
+            Text("Zapisz w")
+            Text("Ten sam folder co w Pliki › Zbierz prace.")
+        }
+    }
+
+    private var preview: String {
+        let url = LessonPlan.collectFolder(in: files.collectBase, label: label, date: Date())
+        return (url.appendingPathComponent("<komputer>").path as NSString).abbreviatingWithTildeInPath
+    }
+}
+
 private struct EndLessonSection: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject private var classroom = ClassroomModel.shared
@@ -385,24 +425,8 @@ private struct EndLessonSection: View {
                 .padding(.leading, 28)
                 CompressTransfersToggle(files: model.files)
                     .padding(.leading, 28)
-                LabeledContent("Zapisz w") {
-                    HStack {
-                        Text(collectPreview)
-                            .font(.callout.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Button {
-                            model.openLocalFolder((model.settings.localFolder as NSString).appendingPathComponent("zebrane"))
-                        } label: {
-                            Label("Pokaż w Finderze", systemImage: "folder")
-                        }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .help("Otwórz folder z zebranymi pracami")
-                    }
-                }
-                .padding(.leading, 28)
+                CollectDestinationRow(files: model.files, label: c.wrappedValue.collectLabel)
+                    .padding(.leading, 28)
             }
 
             Toggle(isOn: Binding(get: { c.wrappedValue.collect && c.wrappedValue.cleanShared },
@@ -475,11 +499,6 @@ private struct EndLessonSection: View {
         if n == 0 { return "Wszystkie zaznaczone komputery są niedostępne – odśwież stan komputerów." }
         return "Wykona zaznaczone kroki \(Polish.onComputers(n))"
             + (c.wrappedValue.isDisruptive ? " – najpierw poprosi o potwierdzenie." : ".")
-    }
-
-    var collectPreview: String {
-        let url = LessonPlan.collectFolder(base: model.settings.localFolder, label: c.wrappedValue.collectLabel, date: Date())
-        return (url.appendingPathComponent("<komputer>").path as NSString).abbreviatingWithTildeInPath
     }
 
     var summary: String {

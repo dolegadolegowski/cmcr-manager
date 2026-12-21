@@ -403,7 +403,7 @@ final class ClassroomModel: ObservableObject {
     }
 
     func endLesson(_ model: AppModel, targets: [Machine]) {
-        var routine = LessonPlan.end(config.end, settings: model.settings)
+        var routine = LessonPlan.end(config.end, settings: model.settings, collectBase: model.files.collectBase)
         routine.collectOptions.compress = model.files.prefs.compressTransfers
         let plan = routine
         guard !plan.steps.isEmpty, !targets.isEmpty else { NSSound.beep(); return }

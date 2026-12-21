@@ -95,7 +95,10 @@ public struct LessonPlan: Sendable {
                           startedAt: date)
     }
 
-    public static func end(_ c: LessonEndConfig, settings: AppSettings, date: Date = Date()) -> LessonPlan {
+    /// `collectBase`: the folder for collected work chosen in Pliki (`FilesPreferences.collectBase`); nil means
+    /// `<local folder>/zebrane`, which is also what an unchanged setting gives.
+    public static func end(_ c: LessonEndConfig, settings: AppSettings, collectBase: String? = nil,
+                           date: Date = Date()) -> LessonPlan {
         var steps: [LessonStepKind] = []
         if c.warn { steps.append(.warn) }
         // Apps are closed before collecting, so a graceful quit (autosave) lands in the collected copy.
@@ -110,14 +113,15 @@ public struct LessonPlan: Sendable {
         case .shutdown: steps.append(.shutdown)
         case .none: break
         }
-        let folder = c.collect ? collectFolder(base: settings.localFolder, label: c.collectLabel, date: date) : nil
+        let base = collectBase ?? FilesPreferences().collectBase(settings)
+        let folder = c.collect ? collectFolder(in: base, label: c.collectLabel, date: date) : nil
         return LessonPlan(kind: .end, steps: steps, start: LessonStartConfig(), end: c, settings: settings, collectFolder: folder,
                           collectOptions: CollectOptions(skipUnityCaches: c.collectSkipUnityCaches))
     }
 
-    /// `<local>/zebrane/<yyyy-MM-dd_HH-mm>[ <label>]` – a new folder per lesson, so earlier work is never
-    /// merged or overwritten and nothing lands in the cmcr-push source folders.
-    public static func collectFolder(base: String, label: String, date: Date) -> URL {
+    /// `<folder for collected work>/<yyyy-MM-dd_HH-mm>[ <label>]` – a new folder per lesson, so earlier work is
+    /// never merged or overwritten and nothing lands in the cmcr-push source folders.
+    public static func collectFolder(in base: String, label: String, date: Date) -> URL {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd_HH-mm"
@@ -126,7 +130,6 @@ public struct LessonPlan: Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if !clean.isEmpty { name += " " + clean }
         return URL(fileURLWithPath: expandTilde(base), isDirectory: true)
-            .appendingPathComponent("zebrane", isDirectory: true)
             .appendingPathComponent(name, isDirectory: true)
     }
 
