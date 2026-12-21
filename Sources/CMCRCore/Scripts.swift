@@ -311,8 +311,40 @@ public enum Scripts {
     /// identified developer and Apple's notarization, or Apple / App Store software) and refused otherwise,
     /// unless the script sets `CMCR_ALLOW_UNSIGNED=1` (the teacher's explicit choice for in-house installers;
     /// see `installPrelude`). `installer` itself still refuses broken or untrusted signatures (no `-allowUntrusted`).
-    static let installLibrary = #"""
+    ///
+    /// An application somebody has open is never replaced and never closed: the item is skipped with the account named
+    /// and the script ends with `ScriptCode.caskAppRunning` (unless something else failed: 1). For a package the
+    /// applications in its payload are checked (`pkgutil --payload-files`); what its own scripts do is not known.
+    static let installLibrary = openAppsLibrary + "\n" + #"""
     CMCR_APPS="${CMCR_APPS_DIR:-/Applications}"
+    # cmcr_worse CODE – the code of a failed item into the caller's `rc`: 10 (skipped, open at a student's) only while
+    # nothing really failed.
+    cmcr_worse() { if [ "$1" = 10 ] && [ "$rc" != 1 ]; then rc=10; else rc=1; fi; }
+    # cmcr_skip_open NAME.app – somebody has the application open: says who and succeeds (the caller skips it).
+    cmcr_skip_open() {
+      local users; users="$(cmcr_open_procs "$CMCR_APPS" "$1" | cmcr_users_of)"
+      [ -n "$users" ] || return 1
+      echo "↷ Program ${1%.app} jest otwarty u: $users – pominięto, nic nie zmieniono (uczeń mógłby stracić niezapisaną pracę). Zainstaluj ponownie, gdy program będzie zamknięty."
+    }
+    # cmcr_pkg_skip_open PKG – the package would replace an application somebody has open: says which and who.
+    cmcr_pkg_skip_open() {
+      local open name rc=1
+      open="$(cmcr_open_bundles "$CMCR_APPS" | cut -f 2 | sort -u)"
+      [ -n "$open" ] || return 1
+      pkgutil --payload-files "$1" 2>/dev/null | iconv -c -f UTF-8-MAC -t UTF-8 | O="$open" awk '
+        BEGIN { n = split(ENVIRON["O"], o, "\n") }
+        {
+          p = tolower($0) "/"; sub(/^\.\//, "", p)
+          if ((e = index(p, ".app/")) == 0) next
+          p = substr(p, 1, e + 3); if (p in seen) next; seen[p] = 1
+          for (i = 1; i <= n; i++) {
+            w = tolower(o[i]); d = length(p) - length(w)
+            if (d >= 0 && substr(p, d + 1) == w && (d == 0 || substr(p, d, 1) == "/")) print o[i]
+          }
+        }' | sort -u > "$CMCR_TMP/pkg-open"
+      while IFS= read -r name; do cmcr_skip_open "$name" && rc=0; done < "$CMCR_TMP/pkg-open"
+      return $rc
+    }
     cmcr_fda_hint() {
       echo "  Wskazówka: jeśli aplikacja nie jest uruchomiona, włącz „Daj użytkownikom zdalnym pełny dostęp do dysku” (Ustawienia systemowe › Ogólne › Udostępnianie › ⓘ przy „Zdalne logowanie”) – bez tego macOS nie pozwala podmieniać aplikacji." >&2
     }
@@ -380,11 +412,14 @@ public enum Scripts {
       local src="$1" name; name="$(basename "$src")"
       local dst="$CMCR_APPS/$name" new="$CMCR_APPS/.$name.cmcr-new" old="$CMCR_APPS/.$name.cmcr-old"
       cmcr_verify_signature "$src" execute || return 1
+      if [ -e "$dst" ] && cmcr_skip_open "$name"; then return 10; fi
       echo "→ Kopiowanie $name do $CMCR_APPS"
       rm -rf "$new" "$old" 2>/dev/null
       if ! ditto "$src" "$new"; then rm -rf "$new"; echo "✘ Nie udało się skopiować $name" >&2; return 1; fi
       xattr -dr com.apple.quarantine "$new" 2>/dev/null
       chown -R root:admin "$new" 2>/dev/null
+      # Copying takes a while: asked again right before the swap.
+      if [ -e "$dst" ] && cmcr_skip_open "$name"; then rm -rf "$new"; return 10; fi
       if [ -e "$dst" ] || [ -L "$dst" ]; then
         if ! mv "$dst" "$old" 2>/dev/null; then
           rm -rf "$new"; echo "✘ Nie można zastąpić $dst" >&2; cmcr_fda_hint; return 1
@@ -401,6 +436,7 @@ public enum Scripts {
     }
     cmcr_install_pkg() {
       cmcr_verify_signature "$1" install || return 1
+      if cmcr_pkg_skip_open "$1"; then return 10; fi
       echo "→ installer -pkg $(basename "$1")"
       installer -pkg "$1" -target / && echo "✔ Zainstalowano pakiet $(basename "$1")"
     }
@@ -438,7 +474,7 @@ public enum Scripts {
         for p in "$mnt"/*.pkg "$mnt"/*.mpkg; do
           [ -e "$p" ] || continue
           cmcr_skip_uninstaller "$p" && continue
-          found=1; cmcr_install_pkg "$p" || rc=1
+          found=1; cmcr_install_pkg "$p" || cmcr_worse $?
         done
       done
       if [ $found = 0 ]; then
@@ -446,7 +482,7 @@ public enum Scripts {
           for p in "$mnt"/*.app; do
             [ -e "$p" ] || continue
             cmcr_skip_uninstaller "$p" && continue
-            found=1; cmcr_install_app_bundle "$p" || rc=1
+            found=1; cmcr_install_app_bundle "$p" || cmcr_worse $?
           done
         done
       fi
@@ -465,7 +501,7 @@ public enum Scripts {
       local found=0 rc=0 item
       while IFS= read -r -d '' item; do
         cmcr_skip_uninstaller "$item" && continue
-        found=1; cmcr_install_item "$item" || rc=1
+        found=1; cmcr_install_item "$item" || cmcr_worse $?
       done < <(find "$1" -mindepth 1 -maxdepth 2 -name '__MACOSX' -prune -o \( -name '*.app' -o -name '*.pkg' -o -name '*.mpkg' -o -name '*.dmg' \) -prune -print0)
       if [ $found = 0 ]; then echo "✘ Nie znaleziono instalatora (.pkg/.dmg/.app) w $(basename "$1")" >&2; return 1; fi
       return $rc
@@ -522,12 +558,12 @@ public enum Scripts {
         tar -xf "$TAR" --no-same-owner -C "$STAGE"; X=$?
         \#(dropUpload)
         [ $X = 0 ] || { echo "✘ Nie udało się rozpakować przesłanych plików" >&2; exit 2; }
-        RC=0
+        rc=0
         for item in "$STAGE"/*; do
           [ -e "$item" ] || continue
-          cmcr_install_item "$item" || RC=1
+          cmcr_install_item "$item" || cmcr_worse $?
         done
-        exit $RC
+        exit $rc
         """#, asRoot: true)
     }
 

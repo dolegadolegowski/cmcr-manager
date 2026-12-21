@@ -519,6 +519,7 @@ pkgutil() {
     case "$1" in
       --pkgs) mode=pkgs ;;
       --pkg-info|--files|--forget|--file-info) mode="${1#--}"; id="${2:-}"; shift ;;
+      --payload-files) command pkgutil "$@"; return ;;   # reads the package given, nothing on this Mac
       --only-files) only=files ;;
       --only-dirs) only=dirs ;;
       --volume) shift ;;
