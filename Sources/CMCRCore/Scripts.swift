@@ -896,8 +896,9 @@ public enum Scripts {
     ///   account that does not exist is refused before anything is written; a bare uid without an account only
     ///   counts for a folder of that uid (a deleted account's folder, as the remote browser passes its owner).
     /// - `{console}` with nobody logged in stops with code 3; a missing home folder is never created.
+    /// - `existing: .keep` (lesson materials) leaves every file the student has; see `keepItems`.
     public static func pushFinalize(remoteTar: String, destination: String, owner: String, mode: String,
-                                    asRoot: Bool) -> RemoteScript {
+                                    asRoot: Bool, existing: ExistingFiles = .replace) -> RemoteScript {
         RemoteScript(#"""
         TAR=\#(shQuote(remoteTar)); DEST=\#(shQuote(destination)); OWNER=\#(shQuote(owner)); MODE=\#(shQuote(dirSafeMode(mode)))
         cmcr_on_exit '\#(dropUpload)'
@@ -971,52 +972,7 @@ public enum Scripts {
         tar -xf "$TAR" --no-same-owner -C "$STAGE/new"; X=$?
         \#(dropUpload)
         [ $X = 0 ] || { echo "✘ Nie udało się rozpakować przesłanych plików" >&2; exit 2; }
-        RC=0; DONE=()
-        for item in "$STAGE/new"/* "$STAGE/new"/.[!.]* "$STAGE/new"/..?*; do
-          [ -e "$item" ] || [ -L "$item" ] || continue
-          n="$(basename "$item")"; t="./$n"
-          # An item whose owner or mode cannot be set is not put in place: it would stay root's in the student's
-          # folder (with "Bez zmian" the student could not edit it).
-          if [ -n "$OWNER" ] && ! chown -R "$OWNER" "$item"; then
-            echo "✘ Nie udało się ustawić właściciela „${OWNER}” dla $n – nie zapisano go w $DEST." >&2; RC=1; continue
-          fi
-          if [ -n "$MODE" ] && ! chmod -R "$MODE" "$item"; then
-            echo "✘ Nie udało się ustawić uprawnień $MODE dla $n – nie zapisano go w $DEST." >&2; RC=1; continue
-          fi
-          case "$n" in *.app) xattr -dr com.apple.quarantine "$item" 2>/dev/null ;; esac
-          if [ -d "$item" ] && [ ! -L "$item" ] && [ -d "$t" ] && [ ! -L "$t" ] && [ "${n%.app}" = "$n" ]; then
-            # Merged from inside the existing folder, so a folder swapped for a link meanwhile is not followed
-            # (ditto never follows links in the destination and replaces files rather than writing into them).
-            ( { cd -P -- "$t" 2>/dev/null && [ "$(stat -f %d:%i ..)" = "$HERE" ]; } || exit 1
-              ditto "$item" . || exit 1
-              if [ -n "$OWNER" ]; then chown "$OWNER" . || exit 4; fi
-              if [ -n "$MODE" ]; then chmod "$MODE" . || exit 4; fi ); X=$?
-            case $X in
-              0) ;;
-              4) echo "✘ $DEST/$n: zawartość skopiowana, ale nie udało się ustawić właściciela ($OWNER) lub uprawnień ($MODE) folderu." >&2
-                 RC=1; continue ;;
-              *) echo "✘ Kopiowanie $n do $DEST nie powiodło się" >&2; RC=1; continue ;;
-            esac
-          else
-            if [ -e "$t" ] || [ -L "$t" ]; then
-              if ! /bin/mv "$t" "$STAGE/old/$n" 2>/dev/null; then
-                echo "✘ Nie można zastąpić $DEST/$n" >&2
-                case "$n" in *.app) echo "  Jeśli aplikacja nie jest uruchomiona: włącz „Daj użytkownikom zdalnym pełny dostęp do dysku” (Ustawienia systemowe › Ogólne › Udostępnianie › ⓘ przy „Zdalne logowanie”)." >&2 ;; esac
-                RC=1; continue
-              fi
-            fi
-            # -h: a link put in place of the old item meanwhile is replaced, not entered.
-            if ! /bin/mv -h "$item" "$t"; then
-              if [ -e "$STAGE/old/$n" ] || [ -L "$STAGE/old/$n" ]; then /bin/mv -h "$STAGE/old/$n" "$t" 2>/dev/null; fi
-              echo "✘ Nie można zapisać $DEST/$n" >&2; RC=1; continue
-            fi
-          fi
-          DONE+=("$t")
-          echo "✔ $DEST/$n"
-        done
-        rm -rf "$STAGE"
-        if [ ${#DONE[@]} -gt 0 ]; then echo "---"; ls -ld "${DONE[@]}"; fi
-        exit $RC
+        \#(placeItems(existing))
         """#, asRoot: asRoot)
     }
 
