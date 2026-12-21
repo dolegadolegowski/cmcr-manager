@@ -307,6 +307,8 @@ public struct LessonEndConfig: Codable, Equatable, Sendable {
     public var warnText = "Za chwilę koniec zajęć – zapisz pracę w folderze cmcr."
     public var collect = true
     public var collectLabel = ""
+    /// When `collectLabel` was typed; nil once a lesson ended with it (and in files from older versions).
+    public var collectLabelDate: Date?
     /// „Pomijaj foldery podręczne Unity” (Library, Temp, Logs, obj of a Unity project): off unless chosen.
     public var collectSkipUnityCaches = false
     public var quitApps = false
@@ -327,6 +329,7 @@ public struct LessonEndConfig: Codable, Equatable, Sendable {
         warnText = try c.decodeIfPresent(String.self, forKey: .warnText) ?? d.warnText
         collect = try c.decodeIfPresent(Bool.self, forKey: .collect) ?? d.collect
         collectLabel = try c.decodeIfPresent(String.self, forKey: .collectLabel) ?? d.collectLabel
+        collectLabelDate = try c.decodeIfPresent(Date.self, forKey: .collectLabelDate)
         collectSkipUnityCaches = try c.decodeIfPresent(Bool.self, forKey: .collectSkipUnityCaches)
             ?? d.collectSkipUnityCaches
         quitApps = try c.decodeIfPresent(Bool.self, forKey: .quitApps) ?? d.quitApps
@@ -339,6 +342,12 @@ public struct LessonEndConfig: Codable, Equatable, Sendable {
     }
 
     public var appList: [String] { LessonStartConfig.splitList(apps) }
+
+    /// The class label was left by an earlier lesson: typed on another day, or a lesson already ended with it.
+    public func labelIsFromEarlierLesson(now: Date = Date()) -> Bool {
+        guard !collectLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return collectLabelDate.map { !Calendar.current.isDate($0, inSameDayAs: now) } ?? true
+    }
 
     /// True when the routine deletes files or ends the session (needs an explicit confirmation).
     public var isDisruptive: Bool { (cleanShared && collect) || cleanDownloads || logout || power != .none || quitApps }

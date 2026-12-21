@@ -172,10 +172,12 @@ public extension SharedListStore where Element == SentMaterials {
 public struct LessonMemory: Sendable {
     public var outstanding: OutstandingStore
     public var materials: SentMaterialsStore
+    public var started: StartedLessonStore
 
     public init(directory: URL) {
         outstanding = .at(directory)
         materials = .at(directory)
+        started = .at(directory)
     }
 
     public static var shared: LessonMemory { LessonMemory(directory: ConfigStore.directory) }

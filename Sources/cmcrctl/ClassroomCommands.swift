@@ -17,7 +17,8 @@ enum ClassroomCLI {
                                                       (--to: do innego), najpierw sprawdzane jest wolne miejsce na tym
                                                       Macu (--ignore-space: zbieraj mimo jego braku); gdy zbieranie się
                                                       nie uda, iMac zostaje włączony i zalogowany, a jego prace trafiają
-                                                      na listę outstanding
+                                                      na listę outstanding; ostrzega, gdy dzisiejsze zajęcia
+                                                      rozpoczęto też na innych komputerach
       cmcrctl outstanding show|collect|remove [KOMP] [--yes] [--no-progress]
                                                       niezebrane prace z zakończonych zajęć (bez KOMP: wszystkie);
                                                       collect tylko zbiera je do folderu tamtych zajęć, remove usuwa
@@ -526,6 +527,14 @@ enum ClassroomCLI {
             Console.err("⚠ Na wybranych komputerach są niezebrane prace: \(OutstandingWork.list(left)). "
                         + "Aby zebrać je przed zajęciami: cmcrctl outstanding collect")
         }
+        if !start {
+            // The Macs are named here, not left over from a selection: a warning, no question of its own.
+            let scope = LessonScope(machines: legacyCLI.hosts, chosen: Set(hosts.map(\.id)), started: memory.started.load()) { _ in false }
+            if !scope.started.isEmpty {
+                Console.err("⚠ Dzisiejsze zajęcia rozpoczęto też na innych komputerach (\(scope.started.count)), na których się teraz nie zakończą: "
+                            + "\(LessonScope.names(scope.started)).")
+            }
+        }
         // As in the app: ending a lesson that logs out, powers off, cleans folders or quits apps is confirmed.
         if !start && config.end.isDisruptive {
             CLI.confirm("Zakończyć zajęcia na: \(ModuleHosts.names(hosts))? Kroki: \(plan.steps.map(\.title).joined(separator: " → ")). "
@@ -577,6 +586,9 @@ enum ClassroomCLI {
         }
         defer { if let payload { Interruption.shared.discard(payload) } }
         logAction(hosts)
+        if start, let problem = memory.started.started(on: hosts) { Console.err("⚠ \(problem)") }
+        // Also when a step fails: such work is on the list of outstanding work then.
+        defer { if !start, !Interruption.shared.isInterrupted { memory.started.ended(on: Set(hosts.map(\.id))) } }
 
         // As in the app: Wake-on-LAN for the same MACs (status-cache.json), every Mac at once – packets go out to all
         // first, each Mac then only waits for itself – and the other steps share the usual number of connections
