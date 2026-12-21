@@ -491,6 +491,7 @@ final class ClassroomModel: ObservableObject {
         })
         guard let batch else { return }
         run.batches.append(batch)
+        batch.isPart(of: plan, range: range)
         // „Przerwij” on any of the routine's batches (Zadania, Aktywność, the result box) stops the whole routine:
         // otherwise a cancelled warning would still be followed by the countdown, logging out and switching off.
         batch.onCancel = { [weak run] in run?.cancel() }

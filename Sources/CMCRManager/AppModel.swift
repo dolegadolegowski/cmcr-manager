@@ -204,6 +204,15 @@ final class Batch: ObservableObject, Identifiable, @unchecked Sendable {
     var rerun: (([Machine]) -> Void)?
     /// The part of the page it was started from (the result is shown under it); a retry keeps it.
     var origin: PagePart?
+    /// „Wysłano pliki” – how the finish toast begins; nil: „Zakończono „<title>””. A retry keeps it.
+    var doneTitle: String?
+    /// A part of a lesson routine that goes on after this batch, and the last part of the end of a lesson.
+    var continues = false
+    var endsLesson = false
+    /// „Przerwij” was used on the whole batch.
+    private(set) var cancelRequested = false
+    /// The toast, the badge and the notification about the end were made (`AppModel.batchFinished`).
+    var endReported = false
     /// Set when the operator had to confirm the action: a retry asks again.
     var confirmation: BatchConfirmation?
 
@@ -270,6 +279,7 @@ final class Batch: ObservableObject, Identifiable, @unchecked Sendable {
     var onCancel: (() -> Void)?
 
     func cancel() {
+        cancelRequested = true
         jobs.forEach { $0.handle.cancel() }
         let hook = onCancel
         onCancel = nil
@@ -497,6 +507,14 @@ final class AppModel: ObservableObject {
         didSet { TargetUIState.skipUnreachable = skipUnreachable }
     }
     @Published var toast: ActionToast?
+    /// Actions that failed: these toasts stay until closed, whatever else finishes meanwhile.
+    @Published var failureToasts: [ActionToast] = []
+    /// Batches that failed and were not looked at yet (Zadania, Aktywność): the red badge.
+    @Published var unseenFailures: Set<UUID> = []
+    /// VoiceOver, the system notification and whether the app is in front; replaced in the app's tests.
+    var speak: (_ text: String, _ important: Bool) -> Void = { VoiceOver.announce($0, important: $1) }
+    var postNotification: (Batch) -> Void = { JobNotifier.post($0) }
+    var isAppActive: () -> Bool = { NSApp.isActive }
     /// Batch the Jobs view should show (set by "Pokaż" in the toast or the activity popover).
     @Published var focusedBatchID: UUID?
     var pendingSkip: (ids: Set<UUID>, reason: Job.SkipReason)?
@@ -672,7 +690,7 @@ final class AppModel: ObservableObject {
     /// `maxParallel` overrides the setting for jobs that mostly wait (questions, waking up).
     @discardableResult
     func runBatch(_ title: String, on targets: [Machine], section: AppSection? = nil, maxParallel: Int? = nil,
-                  includeUnreachable: Bool = false,
+                  includeUnreachable: Bool = false, doneTitle: String? = nil,
                   operation: @escaping @MainActor (Machine, Job) async -> CommandResult,
                   completion: (@MainActor (Batch) -> Void)? = nil) -> Batch? {
         guard !targets.isEmpty else { return nil }
@@ -691,11 +709,15 @@ final class AppModel: ObservableObject {
         batch.confirmation = pendingConfirmation
         let origin = pendingOrigin
         batch.origin = origin
+        batch.doneTitle = doneTitle
+        let id = batch.id
         batch.rerun = { [weak self] hosts in
             guard let self else { return }
+            self.failureHandled(id)
             let retry = self.from(origin) {
                 self.runBatch(Self.retryTitle(title), on: hosts, section: owner, maxParallel: maxParallel,
-                              includeUnreachable: true, operation: operation, completion: completion)
+                              includeUnreachable: true, doneTitle: doneTitle, operation: operation,
+                              completion: completion)
             }
             if self.section == .jobs, let retry { self.focusedBatchID = retry.id }
         }
@@ -1094,7 +1116,7 @@ final class AppModel: ObservableObject {
         guard !targets.isEmpty, !items.isEmpty else { return }
         let dest = settings.resolve(destination)
         let payload = SharedPayload(items)
-        runBatch("Wysyłanie \(items.count) el. → \(dest)", on: targets, operation: { m, job in
+        runBatch("Wysyłanie \(items.count) el. → \(dest)", on: targets, doneTitle: "Wysłano pliki", operation: { m, job in
             await payload.use(handle: job.handle, onPacking: job.transferHandler) { url in
                 await Operations.push(payload: url, to: m, destination: dest, owner: owner, mode: mode,
                                       asRoot: asRoot, password: self.password(for: m),
@@ -1134,7 +1156,7 @@ final class AppModel: ObservableObject {
         let src = settings.resolve(source)
         let base = URL(fileURLWithPath: expandTilde(localBase), isDirectory: true)
         let options = CollectOptions(compress: files.prefs.compressTransfers)
-        runBatch("Pobieranie \(src) → \(localBase)", on: targets) { m, job in
+        runBatch("Pobieranie \(src) → \(localBase)", on: targets, doneTitle: "Pobrano pliki") { m, job in
             let r = await Operations.pull(source: src, from: m, into: base.appendingPathComponent(m.folderKey),
                                           asRoot: asRoot, options: options, password: self.password(for: m),
                                           settings: self.sshSettings, handle: job.handle,
@@ -1254,7 +1276,8 @@ final class AppModel: ObservableObject {
         guard !targets.isEmpty else { return }
         let payload = SharedPayload(items)
         let allowUnsigned = installAllowUnsigned
-        runBatch("Instalacja: \(items.map(\.lastPathComponent).joined(separator: ", "))", on: targets, operation: { m, job in
+        runBatch("Instalacja: \(items.map(\.lastPathComponent).joined(separator: ", "))", on: targets,
+                 doneTitle: "Zakończono instalację", operation: { m, job in
             await payload.use(handle: job.handle, onPacking: job.transferHandler) { url in
                 await Operations.install(payload: url, on: m, allowUnsigned: allowUnsigned, password: self.password(for: m),
                                          settings: self.sshSettings, handle: job.handle,

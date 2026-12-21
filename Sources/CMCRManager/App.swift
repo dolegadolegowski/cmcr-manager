@@ -731,9 +731,10 @@ struct DetailView: View {
             }
             section
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .bottom) { ActionToastOverlay() }
+            FailureToasts()
         }
         .navigationTitle(model.section?.title ?? "CMCR Manager")
-        .overlay(alignment: .bottom) { ActionToastOverlay() }
         // Declared after the section's own items, so the window-wide ones stay at the trailing end.
         .overlay { Color.clear.allowsHitTesting(false).toolbar { MainToolbar() } }
     }

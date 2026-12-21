@@ -3,12 +3,15 @@ import CMCRCore
 import SwiftUI
 import UserNotifications
 
-/// Short message shown at the bottom of the window right after an action starts.
+/// Short message shown at the bottom of the window right after an action starts and when it ends.
 struct ActionToast: Identifiable, Equatable {
+    enum Kind { case info, success, failure }
+
     let id = UUID()
     let message: String
     var icon = "play.circle.fill"
     var batchID: UUID?
+    var kind = Kind.info
 }
 
 extension Job.State {
@@ -230,6 +233,7 @@ extension AppModel {
 
     func showToast(_ toast: ActionToast) {
         self.toast = toast
+        speak(toast.message, false)
         toastTask?.cancel()
         toastTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 4_500_000_000)
@@ -247,10 +251,6 @@ extension AppModel {
         var message = "Uruchomiono „\(batch.title)” \(Polish.onComputers(started))"
         if batch.skipped > 0 { message += " · pominięto \(batch.skipped)" }
         showToast(ActionToast(message: message, batchID: batch.id))
-    }
-
-    func batchFinished(_ batch: Batch) {
-        if batch.duration >= 30, !NSApp.isActive { JobNotifier.post(batch) }
     }
 
     /// Writes the job to the persistent history; the in-memory log is trimmed once the full one is on disk.
@@ -471,8 +471,27 @@ final class SharedPayload: @unchecked Sendable {
 
 // MARK: - Notifications
 
-/// Completion notifications for long batches finished while the app is in the background.
+/// Notifications about batches finished while the app is in the background.
 enum JobNotifier {
+    /// Successes shorter than this are not notified.
+    static let longEnough: TimeInterval = 30
+
+    /// Every failure, the end of a lesson, and a success that took long; nothing the teacher stopped.
+    static func shouldPost(_ batch: Batch, appIsActive: Bool) -> Bool {
+        guard !appIsActive else { return false }
+        switch batch.ending {
+        case .stopped: return false
+        case .failed: return true
+        case .succeeded: return batch.endsLesson || batch.duration >= longEnough
+        case .nothingRan: return batch.endsLesson
+        }
+    }
+
+    static func title(for batch: Batch) -> String {
+        if batch.endsLesson { return batch.failed > 0 ? "Zajęcia zakończone z błędami" : "Zajęcia zakończone" }
+        return batch.failed > 0 ? "Zakończono z błędami: \(batch.title)" : "Zakończono: \(batch.title)"
+    }
+
     private final class Router: NSObject, UNUserNotificationCenterDelegate {
         func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                     withCompletionHandler completionHandler: @escaping () -> Void) {
@@ -515,7 +534,7 @@ enum JobNotifier {
 
     static func post(_ batch: Batch) {
         guard isAvailable else { return }
-        let title = batch.failed > 0 ? "Zakończono z błędami: \(batch.title)" : "Zakończono: \(batch.title)"
+        let title = title(for: batch)
         let body = body(for: batch)
         let id = batch.id.uuidString
         let center = UNUserNotificationCenter.current()

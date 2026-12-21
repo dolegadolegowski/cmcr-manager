@@ -149,7 +149,7 @@ final class FilesState: ObservableObject {
         lastCollection = folder
         prefs.remember(collectSource)
         let title = clean ? "Zbierz prace i wyczyść: \(source)" : "Zbierz prace: \(source)"
-        app.runBatch(title, on: targets, section: .files) { m, job in
+        app.runBatch(title, on: targets, section: .files, doneTitle: "Zakończono zbieranie prac") { m, job in
             let (r, _) = await Operations.collect(source: source, from: m, into: folder, name: m.name, asRoot: asRoot,
                                                   cleanAfter: clean, options: options,
                                                   password: self.app.password(for: m),
