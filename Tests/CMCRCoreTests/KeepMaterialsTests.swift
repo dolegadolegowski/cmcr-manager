@@ -294,7 +294,31 @@ import Testing
         #expect(p.terminationStatus == 0 && text == "-e syntax OK\n", "\(text)")
     }
 
-    // MARK: - Texts
+    // MARK: - Plan, configuration and texts
+
+    @Test func theLessonKeepsStudentsFilesUnlessAskedOtherwise() throws {
+        var c = LessonStartConfig()
+        c.sendMaterials = true
+        var parts = DateComponents()
+        (parts.year, parts.month, parts.day, parts.hour) = (2026, 12, 21, 12)
+        let day = try #require(Calendar(identifier: .gregorian).date(from: parts))
+        let keep = LessonPlan.start(c, settings: AppSettings(), date: day)
+        #expect(keep.materialsExisting == .keep(date: "2026-12-21") && !keep.replacesStudentFiles)
+        c.replaceMaterials = true
+        let replace = LessonPlan.start(c, settings: AppSettings(), date: day)
+        #expect(replace.materialsExisting == .replace && replace.replacesStudentFiles)
+        // Nothing to confirm when no materials are sent.
+        c.sendMaterials = false
+        #expect(!LessonPlan.start(c, settings: AppSettings()).replacesStudentFiles)
+    }
+
+    @Test func olderConfigurationsKeepStudentsFiles() throws {
+        let old = try JSONDecoder().decode(LessonStartConfig.self, from: Data(#"{"sendMaterials": true}"#.utf8))
+        #expect(old.sendMaterials && !old.replaceMaterials)
+        var c = LessonStartConfig()
+        c.replaceMaterials = true
+        #expect(try JSONDecoder().decode(LessonStartConfig.self, from: JSONEncoder().encode(c)) == c)
+    }
 
     @Test func theStepResultIsPlainPolish() {
         #expect(KeptMaterials(new: 12, same: 4, kept: 3).summary == "12 nowych, 3 zostawiono, bo uczeń je zmienił")

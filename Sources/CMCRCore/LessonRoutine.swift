@@ -81,14 +81,18 @@ public struct LessonPlan: Sendable {
     /// How the students' folders travel: compression (set from the Files preferences by the caller) and the
     /// lesson's „Pomijaj foldery podręczne Unity”.
     public var collectOptions = CollectOptions()
+    /// When the lesson was started: the date in the names of materials put beside a student's file. Kept in the plan,
+    /// so „Powtórz na nieudanych” uses the same names.
+    public var startedAt = Date()
 
-    public static func start(_ c: LessonStartConfig, settings: AppSettings) -> LessonPlan {
+    public static func start(_ c: LessonStartConfig, settings: AppSettings, date: Date = Date()) -> LessonPlan {
         var steps: [LessonStepKind] = []
         if c.wake { steps.append(.wake) }
         if c.sendMaterials { steps.append(.materials) }
         if c.openApps && !c.appList.isEmpty { steps.append(.openApps) }
         if c.greet && !c.greetingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { steps.append(.greet) }
-        return LessonPlan(kind: .start, steps: steps, start: c, end: LessonEndConfig(), settings: settings, collectFolder: nil)
+        return LessonPlan(kind: .start, steps: steps, start: c, end: LessonEndConfig(), settings: settings, collectFolder: nil,
+                          startedAt: date)
     }
 
     public static func end(_ c: LessonEndConfig, settings: AppSettings, date: Date = Date()) -> LessonPlan {
@@ -125,6 +129,12 @@ public struct LessonPlan: Sendable {
             .appendingPathComponent("zebrane", isDirectory: true)
             .appendingPathComponent(name, isDirectory: true)
     }
+
+    /// What the materials do with files the student already has.
+    public var materialsExisting: ExistingFiles { start.replaceMaterials ? .replace : .keeping(startedAt) }
+
+    /// Whether the materials overwrite the students' files, so the start of the lesson has to be confirmed.
+    public var replacesStudentFiles: Bool { steps.contains(.materials) && start.replaceMaterials }
 
     /// Remote folder that receives the lesson materials.
     public var materialsDestination: String {
@@ -267,9 +277,10 @@ public enum LessonRunner {
             let owner = plan.settings.studentUser
             let mode = plan.start.destination == .sharedFolder ? "777" : ""
             let r = await Operations.push(payload: materials, to: m, destination: dest, owner: owner, mode: mode,
-                                          asRoot: true, password: pw, settings: ssh, handle: handle, onOutput: onOutput,
-                                          onProgress: onTransfer)
-            return r.succeeded ? .done("materiały w \(dest)") : .failed(SSH.diagnose(r).1)
+                                          asRoot: true, existing: plan.materialsExisting, password: pw, settings: ssh,
+                                          handle: handle, onOutput: onOutput, onProgress: onTransfer)
+            guard r.succeeded else { return .failed(SSH.diagnose(r).1) }
+            return .done("materiały w \(dest)" + (KeptMaterials(output: r.stdoutText).map { ": \($0.summary)" } ?? ""))
 
         case .openApps:
             var opened: [String] = [], failed: [String] = []

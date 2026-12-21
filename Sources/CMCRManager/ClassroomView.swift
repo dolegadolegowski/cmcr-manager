@@ -172,6 +172,14 @@ private struct StartLessonSection: View {
                     ForEach(LessonStartConfig.Destination.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
                 .padding(.leading, 28)
+                Toggle(isOn: c.replaceMaterials) {
+                    Text("Zastąp pliki uczniów")
+                    Text(c.wrappedValue.replaceMaterials
+                         ? "Pliki o tych samych nazwach zostaną nadpisane, także te, które uczeń zmienił."
+                         : "Pliki zmienione przez ucznia zostają, a materiały trafią obok jako np. „\(besideExample)”.")
+                }
+                .padding(.leading, 28)
+                .help("Wyłączone: praca ucznia nigdy nie jest nadpisywana. Włączone: przed rozpoczęciem zajęć pojawi się pytanie o potwierdzenie.")
             }
 
             Toggle(isOn: c.openApps) {
@@ -220,9 +228,10 @@ private struct StartLessonSection: View {
                 .foregroundStyle(.secondary)
                 Spacer(minLength: 8)
                 Button {
-                    classroom.startLesson(model, targets: model.selectedMachines)
+                    start()
                 } label: {
-                    Label("Rozpocznij zajęcia", systemImage: "play.fill")
+                    // The ellipsis: replacing the students' files is confirmed first.
+                    Label(plan.replacesStudentFiles ? "Rozpocznij zajęcia…" : "Rozpocznij zajęcia", systemImage: "play.fill")
                 }
                 .buttonStyle(.borderedProminent)
                 .fixedSize()
@@ -235,6 +244,21 @@ private struct StartLessonSection: View {
             Text("Kroki wykonują się po kolei na każdym komputerze; postęp zobaczysz poniżej i w dziale Zadania.")
                 .foregroundStyle(.secondary)
         }
+    }
+
+    /// How a file put beside the student's one is named today.
+    var besideExample: String {
+        guard case .keep(let date) = ExistingFiles.keeping(Date()) else { return "" }
+        return "projekt (materiały \(date)).txt"
+    }
+
+    func start() {
+        let list = model.selectedMachines
+        guard let request = classroom.replaceMaterialsConfirmation(model, targets: list) else {
+            classroom.startLesson(model, targets: list)
+            return
+        }
+        confirm = request
     }
 
     var plan: LessonPlan { LessonPlan.start(c.wrappedValue, settings: model.settings) }

@@ -349,6 +349,23 @@ final class ClassroomModel: ObservableObject {
         model.lessonInProgress = !(run?.finished ?? true)
     }
 
+    /// Asks before a lesson whose materials replace the students' files („Zastąp pliki uczniów”); nil when they do not.
+    func replaceMaterialsConfirmation(_ model: AppModel, targets: [Machine]) -> ConfirmRequest? {
+        let plan = LessonPlan.start(config.start, settings: model.settings)
+        // A lesson that wakes the Macs runs on the unreachable ones too.
+        let affected = plan.steps.contains(.wake) ? targets : targets.filter { !model.willSkip($0) }
+        guard plan.replacesStudentFiles, !affected.isEmpty else { return nil }
+        let title = RemotePaths.friendlyName(plan.materialsDestination, settings: model.settings).title
+        return ConfirmRequest(
+            title: "Zastąpić pliki uczniów materiałami?",
+            message: "Pliki o tych samych nazwach w folderze „\(title)” zostaną zastąpione, także te, które uczniowie zmienili, "
+                + "a do folderów o tych samych nazwach zostanie dodana nowa zawartość. "
+                + "Aby zachować prace uczniów, wyłącz „Zastąp pliki uczniów”.",
+            button: "Zastąp i rozpocznij", targets: affected) { [weak self] in
+            self?.startLesson(model, targets: targets)
+        }
+    }
+
     func startLesson(_ model: AppModel, targets: [Machine]) {
         let plan = LessonPlan.start(config.start, settings: model.settings)
         guard !plan.steps.isEmpty, !targets.isEmpty else { NSSound.beep(); return }

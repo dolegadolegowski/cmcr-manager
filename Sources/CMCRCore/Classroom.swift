@@ -251,6 +251,9 @@ public struct LessonStartConfig: Codable, Equatable, Sendable {
     public var sendMaterials = false
     public var materialsFolder = ""
     public var destination: Destination = .sharedFolder
+    /// „Zastąp pliki uczniów”: the materials replace files of the same name. Off: the student's file stays and the
+    /// materials go beside it (`ExistingFiles.keep`).
+    public var replaceMaterials = false
     public var openApps = false
     public var apps = ""
     public var greet = true
@@ -268,6 +271,7 @@ public struct LessonStartConfig: Codable, Equatable, Sendable {
         sendMaterials = try c.decodeIfPresent(Bool.self, forKey: .sendMaterials) ?? d.sendMaterials
         materialsFolder = try c.decodeIfPresent(String.self, forKey: .materialsFolder) ?? d.materialsFolder
         destination = try c.choice(Destination.self, forKey: .destination, fallback: d.destination, decoder: decoder)
+        replaceMaterials = try c.decodeIfPresent(Bool.self, forKey: .replaceMaterials) ?? d.replaceMaterials
         openApps = try c.decodeIfPresent(Bool.self, forKey: .openApps) ?? d.openApps
         apps = try c.decodeIfPresent(String.self, forKey: .apps) ?? d.apps
         greet = try c.decodeIfPresent(Bool.self, forKey: .greet) ?? d.greet

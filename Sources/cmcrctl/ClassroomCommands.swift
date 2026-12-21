@@ -5,11 +5,13 @@ import Foundation
 enum ClassroomCLI {
     static let usage = """
     Zajęcia, zasilanie i raporty
-      cmcrctl lesson start|end KOMP [--no-wait] [--yes] [--no-progress]
+      cmcrctl lesson start|end KOMP [--no-wait] [--replace-materials] [--yes] [--no-progress]
                                                       scenariusz zajęć zapisany w aplikacji (classroom.json);
                                                       komputery obsługiwane naraz, jak w aplikacji; w terminalu
                                                       postęp wysyłania materiałów i zbierania prac, --no-progress
-                                                      go wyłącza
+                                                      go wyłącza; start: pliki zmienione przez ucznia zostają,
+                                                      a materiały trafiają obok („projekt (materiały RRRR-MM-DD).txt”);
+                                                      --replace-materials zastępuje pliki uczniów (z potwierdzeniem)
       cmcrctl lock KOMP [--message "…"] [--mode automatic|lockScreen|overlay] [--minutes N]
       cmcrctl unlock KOMP                             zdejmij blokadę ekranu
       cmcrctl ask "pytanie" KOMP [--buttons "Tak,Nie"] [--timeout sekundy]
@@ -31,7 +33,7 @@ enum ClassroomCLI {
     """
 
     static let specs: [String: ModuleSpec] = [
-        "lesson": ModuleSpec(flags: ["--no-wait", "--no-progress"], maxPositional: 2),
+        "lesson": ModuleSpec(flags: ["--no-wait", "--no-progress", "--replace-materials"], maxPositional: 2),
         "lock": ModuleSpec(values: ["--message", "--mode", "--minutes"], maxPositional: 1, parallel: true),
         "unlock": ModuleSpec(maxPositional: 1, parallel: true),
         // All Macs at once: every dialog waits for its student.
@@ -65,11 +67,19 @@ enum ClassroomCLI {
         switch command {
         case "lesson":
             guard let kind = a[0], kind == "start" || kind == "end" else {
-                use("Użycie: cmcrctl lesson start|end KOMP [--no-wait] [--no-progress]")
+                use("Użycie: cmcrctl lesson start|end KOMP [--no-wait] [--replace-materials] [--no-progress]")
             }
+            let replace = a.has("--replace-materials")
+            if replace && kind != "start" { use("Opcja --replace-materials działa tylko z „lesson start”.") }
             // Read before the hosts: a damaged file is reported before „Wykonać na wszystkich?” (AUDIT REV-46), as
             // in lock, ask and schedule set.
-            let config = loadConfig()
+            var config = loadConfig()
+            if replace {
+                guard config.start.sendMaterials else {
+                    use("Opcja --replace-materials: scenariusz początku zajęć nie wysyła materiałów (włącz ten krok w aplikacji: Zajęcia).")
+                }
+                config.start.replaceMaterials = true
+            }
             return await lesson(start: kind == "start", config: config, hosts: ModuleHosts.changing(a[1], "lesson \(kind)"),
                                 wait: !a.has("--no-wait"), yes: a.yes, settings: settings, ssh: ssh)
 
@@ -419,6 +429,10 @@ enum ClassroomCLI {
         if !start && config.end.isDisruptive {
             CLI.confirm("Zakończyć zajęcia na: \(ModuleHosts.names(hosts))? Kroki: \(plan.steps.map(\.title).joined(separator: " → ")). "
                         + "Uczniowie mogą stracić niezapisaną pracę.", yes: yes)
+        }
+        if plan.replacesStudentFiles {
+            CLI.confirm("Rozpocząć zajęcia na: \(ModuleHosts.names(hosts)) i zastąpić pliki uczniów materiałami? "
+                        + "Pliki o tych samych nazwach w \(plan.materialsDestination) zostaną nadpisane, także te, które uczniowie zmienili.", yes: yes)
         }
         Console.out("\(plan.kind.title): \(plan.steps.map(\.title).joined(separator: " → "))")
         if let folder = plan.collectFolder {
