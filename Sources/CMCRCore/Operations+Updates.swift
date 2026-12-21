@@ -7,16 +7,55 @@ public struct UpdateFollowPolicy: Sendable {
     /// How long the Mac may stay out of reach – counted from the last session that reached it – before the app stops
     /// waiting. A macOS update installs while the Mac restarts, which takes 10–40 minutes on an iMac.
     public var giveUpAfter: TimeInterval
+    /// Whether that time runs while this Mac sleeps. A long installation (`Operations.longInstall`) is looked for again
+    /// after the teacher's Mac slept through a whole evening.
+    public var countsSleep = true
 
-    public init(delays: [TimeInterval], giveUpAfter: TimeInterval) {
+    public init(delays: [TimeInterval], giveUpAfter: TimeInterval, countsSleep: Bool = true) {
         self.delays = delays
         self.giveUpAfter = giveUpAfter
+        self.countsSleep = countsSleep
     }
 
     public static let standard = UpdateFollowPolicy(delays: [5, 15, 30], giveUpAfter: 75 * 60)
+    public static let install = UpdateFollowPolicy(delays: [5, 15, 30], giveUpAfter: 60 * 60, countsSleep: false)
+
+    /// Seconds on the clock the policy goes by.
+    func now() -> TimeInterval {
+        Double(clock_gettime_nsec_np(countsSleep ? CLOCK_MONOTONIC_RAW : CLOCK_UPTIME_RAW)) / 1e9
+    }
 
     func delay(_ attempt: Int) -> TimeInterval {
         delays.isEmpty ? 0 : max(0, delays[min(attempt, delays.count - 1)])
+    }
+}
+
+/// What following a detached run takes besides the sessions: its scripts and what is said about it. The runs: a macOS
+/// update (`softwareUpdate`) and a long installation (`Operations.longInstall`).
+struct DetachedRunKind: Sendable {
+    /// The script that follows run `run` (nil: the last one). `attached`: this app has shown it already, up to byte
+    /// `offset` of its log when the run counts them.
+    var follow: @Sendable (_ run: String?, _ attached: Bool, _ offset: Int64?) -> RemoteScript
+    var brokeAgain: String
+    /// After why the Mac cannot be reached.
+    var unreachable: String
+    var gaveUp: @Sendable (_ minutes: Int) -> String
+
+    static let softwareUpdate = DetachedRunKind(
+        follow: { run, attached, _ in Scripts.followUpdate(runID: run, replayLines: attached ? 3 : nil) },
+        brokeAgain: "▸ Połączenie znów przerwane – komputer zapewne uruchamia się ponownie, aby zainstalować aktualizację. "
+            + "Czekam na niego…\n",
+        unreachable: "zapewne instaluje aktualizację i uruchamia się ponownie",
+        gaveUp: { "Komputer nie odpowiada od \($0) min – nie wiadomo, jak skończyła się instalacja. Sprawdź później: "
+            + "Aktualizacje › Stan instalacji (cmcrctl updates status)." })
+
+    static func install(_ install: LongInstall) -> DetachedRunKind {
+        DetachedRunKind(
+            follow: { run, _, offset in Scripts.followInstall(install, runID: run ?? "", offset: offset ?? 0) },
+            brokeAgain: "▸ Połączenie znów przerwane – instalacja trwa na komputerze dalej, łączę się ponownie…\n",
+            unreachable: "instalacja może na nim trwać dalej",
+            gaveUp: { "Komputer nie odpowiada od \($0) min – nie wiadomo, jak skończyła się instalacja (\(install.title)). "
+                + "Gdy znów będzie dostępny, uruchom to samo działanie: jeśli instalacja jeszcze trwa, pokaże jej postęp." })
     }
 }
 
@@ -24,19 +63,24 @@ public struct UpdateFollowPolicy: Sendable {
 struct UpdateRemote: Sendable {
     /// Runs a script on the Mac (the first one with the retry policy of a job), streaming its output to `output`.
     var run: @Sendable (_ script: RemoteScript, _ first: Bool, _ output: Operations.Output?) async -> CommandResult
-    /// Stops the update run with this id (`Scripts.stopUpdate`); never cancelled by the job's handle.
+    /// Stops the run with this id (`Scripts.stopUpdate`, `Scripts.stopInstall`); never cancelled by the job's handle.
     var stop: @Sendable (_ runID: String) async -> CommandResult
 }
 
 /// Takes the `CMCR:SU-RUN <id>` line (`Scripts.updateRunMarker`) out of a script's stdout as it streams in and keeps the
 /// id. The line starts a line of its own; a tail that could still become it is held back until more data arrives or
-/// `finish()` hands it over.
+/// `finish()` hands it over. A long installation adds the byte of its log the text after the marker starts at
+/// (`CMCR:SU-RUN <id> <byte>`): `position` counts on from there, so the next session continues exactly where this one ended.
 final class UpdateRunMarkerFilter: @unchecked Sendable {
     private static let prefix = Data(Scripts.updateRunMarker.utf8)
     private let lock = NSLock()
     private var held = Data()
     private var atLineStart = true
     private var id: String?
+    private var offset: Int64?
+
+    /// The byte of the run's log right after what was handed out so far; nil when the run does not count them.
+    var position: Int64? { lock.withLock { offset } }
 
     /// The id of the last marker seen.
     var runID: String? { lock.withLock { id } }
@@ -51,8 +95,8 @@ final class UpdateRunMarkerFilter: @unchecked Sendable {
             while i < buf.endIndex {
                 let newline = buf[i...].firstIndex(of: 0x0A)
                 guard atLineStart else {
-                    guard let newline else { out.append(buf[i...]); return out }
-                    out.append(buf[i...newline])
+                    guard let newline else { emit(buf[i...], to: &out); return out }
+                    emit(buf[i...newline], to: &out)
                     i = newline + 1
                     atLineStart = true
                     continue
@@ -62,14 +106,14 @@ final class UpdateRunMarkerFilter: @unchecked Sendable {
                     if line.starts(with: Self.prefix) {
                         record(line)
                     } else {
-                        out.append(buf[i...newline])
+                        emit(buf[i...newline], to: &out)
                     }
                     i = newline + 1
                     continue
                 }
                 let rest = buf[i...]
                 let maybe = rest.count < Self.prefix.count ? Self.prefix.starts(with: rest) : rest.starts(with: Self.prefix)
-                if maybe { held = Data(rest) } else { out.append(rest); atLineStart = false }
+                if maybe { held = Data(rest) } else { emit(rest, to: &out); atLineStart = false }
                 return out
             }
             return out
@@ -82,14 +126,22 @@ final class UpdateRunMarkerFilter: @unchecked Sendable {
             let rest = held
             held = Data()
             if rest.starts(with: Self.prefix) { record(rest); return Data() }
+            offset? += Int64(rest.count)
             return rest
         }
     }
 
+    private func emit(_ part: Data, to out: inout Data) {
+        out.append(part)
+        offset? += Int64(part.count)
+    }
+
     private func record(_ line: Data) {
-        let text = String(decoding: line.dropFirst(Self.prefix.count), as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if RemoteJobs.isValidID(text) { id = text }
+        let fields = String(decoding: line.dropFirst(Self.prefix.count), as: UTF8.self)
+            .split(whereSeparator: \.isWhitespace).map(String.init)
+        guard let first = fields.first, RemoteJobs.isValidID(first) else { return }
+        id = first
+        offset = fields.count > 1 ? Int64(fields[1]) : nil
     }
 
     /// `data` without marker lines, and the last marker's id.
@@ -178,10 +230,11 @@ public extension Operations {
             })
     }
 
-    /// Runs `script` with its run marker taken out of the output; returns the result (marker removed) and the run's id.
+    /// Runs `script` with its run marker taken out of the output; returns the result (marker removed), the run's id
+    /// and, when the run counts them, the byte of its log to continue from.
     internal static func runFollowingMarker(_ script: RemoteScript, first: Bool, remote: UpdateRemote,
                                             onLaunch: OnceAction? = nil,
-                                            onOutput: Output?) async -> (CommandResult, String?) {
+                                            onOutput: Output?) async -> (CommandResult, String?, Int64?) {
         let marker = UpdateRunMarkerFilter()
         let output: Output = { channel, data in
             guard channel == .stdout else { onOutput?(channel, data); return }
@@ -194,7 +247,7 @@ public extension Operations {
         if !rest.isEmpty { onOutput?(.stdout, rest) }
         let (stdout, id) = UpdateRunMarkerFilter.strip(r.stdout)
         r.stdout = stdout
-        return (r, marker.runID ?? id)
+        return (r, marker.runID ?? id, marker.position)
     }
 
     internal static func installUpdates(_ script: RemoteScript, run: String, policy: UpdateFollowPolicy,
@@ -202,13 +255,13 @@ public extension Operations {
                                         onOutput: Output?, remote: UpdateRemote) async -> CommandResult {
         let launch = OnceAction(launched)
         defer { launch.fire() }
-        let (first, named) = await runFollowingMarker(script, first: true, remote: remote, onLaunch: launch,
+        let (first, named, _) = await runFollowingMarker(script, first: true, remote: remote, onLaunch: launch,
                                                       onOutput: onOutput)
         launch.fire()
         if stoppedFromElsewhere(first, handle: handle) {
             // Another job's „Przerwij” stopped the run it joined – this one – together with this session: one more
             // look says so, instead of a bare „kod 143”.
-            let (f, _) = await runFollowingMarker(Scripts.followUpdate(runID: named ?? run, replayLines: 1), first: false,
+            let (f, _, _) = await runFollowingMarker(Scripts.followUpdate(runID: named ?? run, replayLines: 1), first: false,
                                                   remote: remote, onOutput: onOutput)
             guard f.started, !f.cancelled else { return first }
             var r = f
@@ -230,24 +283,16 @@ public extension Operations {
     /// run is known to be going on the Mac (its session broke off), so a Mac out of reach is waited for – it is most
     /// likely restarting to install – for up to `policy.giveUpAfter` since a session last reached it. Otherwise a Mac
     /// that cannot be reached is reported at once.
+    /// `offset`: the byte of its log to continue from, when the run counts them (`kind`).
     internal static func followUpdate(run: String?, attached: Bool, stopOnCancel: Bool, policy: UpdateFollowPolicy,
-                                      handle: ProcessHandle?, onOutput: Output?,
-                                      remote: UpdateRemote) async -> CommandResult {
-        let clock = ContinuousClock()
-        var lastContact = clock.now
-        var run = run
+                                      handle: ProcessHandle?, onOutput: Output?, remote: UpdateRemote,
+                                      kind: DetachedRunKind = .softwareUpdate, offset: Int64? = nil) async -> CommandResult {
+        var lastContact = policy.now()
+        var run = run, offset = offset, output = Data()
         var attempt = 0, waitFirst = attached, attached = attached, saidUnreachable = false
         func cancelled() async -> CommandResult {
             guard stopOnCancel, let run else { return .cancelledResult }
-            let s = await remote.stop(run)
-            let said = (s.stdoutText + s.stderrText).trimmingCharacters(in: .whitespacesAndNewlines)
-            let note = s.started && !said.isEmpty ? said
-                : "▸ Nie udało się połączyć, aby zatrzymać polecenie – instalacja może nadal trwać na komputerze "
-                    + "(\(SSH.diagnose(s).1))."
-            onOutput?(.stderr, Data((note + "\n").utf8))
-            var r = CommandResult.cancelledResult
-            r.stderr = Data((note + "\nAnulowano.\n").utf8)
-            return r
+            return await stopRun(run, remote: remote, onOutput: onOutput)
         }
         while true {
             if waitFirst {
@@ -256,35 +301,48 @@ public extension Operations {
             }
             waitFirst = true
             if handle?.isCancelled == true || Task.isCancelled { return await cancelled() }
-            let (r, named) = await runFollowingMarker(Scripts.followUpdate(runID: run, replayLines: attached ? 3 : nil),
-                                                      first: false, remote: remote, onOutput: onOutput)
+            var (r, named, position) = await runFollowingMarker(kind.follow(run, attached, offset), first: false,
+                                                                remote: remote, onOutput: onOutput)
             if let named { run = named }
+            if let position { offset = position }
             if r.cancelled || handle?.isCancelled == true { return await cancelled() }
-            if r.started { lastContact = clock.now }
+            if r.started { lastContact = policy.now() }
             if sessionBrokeOff(r) {
                 // Most often the Mac going down to install the update.
                 attached = true; attempt = 0; saidUnreachable = false
-                onOutput?(.stderr, Data(("▸ Połączenie znów przerwane – komputer zapewne uruchamia się ponownie, aby "
-                                         + "zainstalować aktualizację. Czekam na niego…\n").utf8))
+                onOutput?(.stderr, Data(kind.brokeAgain.utf8))
+                // Counted bytes come only once, so the parts together are the whole output.
+                if offset != nil { output.append(r.stdout) }
                 continue
             }
-            if r.started { return r }
+            if r.started { r.stdout = output + r.stdout; return r }
             guard attached, !refusedForGood(r) else { return r }
-            let silent = lastContact.duration(to: clock.now)
-            if silent >= .seconds(policy.giveUpAfter) {
-                return .failure("Komputer nie odpowiada od \(Int(silent.components.seconds / 60)) min – nie wiadomo, jak "
-                                + "skończyła się instalacja. Sprawdź później: Aktualizacje › Stan instalacji "
-                                + "(cmcrctl updates status).", code: 255)
+            let silent = policy.now() - lastContact
+            if silent >= policy.giveUpAfter {
+                return .failure(kind.gaveUp(Int(silent / 60)), code: 255)
             }
             if !saidUnreachable {
                 saidUnreachable = true
                 let every = Int(policy.delay(policy.delays.count))
                 var why = SSH.diagnose(r).1
                 if why.hasSuffix(".") { why.removeLast() }
-                onOutput?(.stderr, Data(("▸ \(why) – zapewne instaluje aktualizację i uruchamia się ponownie. "
+                onOutput?(.stderr, Data(("▸ \(why) – \(kind.unreachable). "
                                          + "Ponawiam co \(every) s, najdłużej \(Int(policy.giveUpAfter / 60)) min…\n").utf8))
             }
         }
+    }
+
+    /// Stops run `run` on the Mac and says how that went; the result of a cancelled job.
+    internal static func stopRun(_ run: String, remote: UpdateRemote, onOutput: Output?) async -> CommandResult {
+        let s = await remote.stop(run)
+        let said = (s.stdoutText + s.stderrText).trimmingCharacters(in: .whitespacesAndNewlines)
+        let note = s.started && !said.isEmpty ? said
+            : "▸ Nie udało się połączyć, aby zatrzymać polecenie – instalacja może nadal trwać na komputerze "
+                + "(\(SSH.diagnose(s).1))."
+        onOutput?(.stderr, Data((note + "\n").utf8))
+        var r = CommandResult.cancelledResult
+        r.stderr = Data((note + "\nAnulowano.\n").utf8)
+        return r
     }
 
     /// A failure that waiting will not cure: an untrusted or changed host key, a refused login, a broken host entry.

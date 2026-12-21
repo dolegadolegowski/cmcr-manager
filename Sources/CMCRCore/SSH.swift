@@ -101,6 +101,11 @@ public struct RemoteScript: Sendable {
     # only when plutil succeeded: on macOS 15 a missing key prints „Could not extract value…” on stdout (exit 1),
     # macOS 26 and later print it on stderr.
     cmcr_plist() { local v; v="$(plutil -extract "$2" raw -o - "$1" 2>/dev/null)" || return 0; printf '%s' "$v"; }
+    # cmcr_phase PHASE [TOTAL_BYTES PATH…] – what a long installation is doing (Scripts+LongInstall.swift); nothing when
+    # the script does not run under that runner.
+    cmcr_phase() {
+      [ -z "${CMCR_PHASE_FILE:-}" ] || { printf '%s\n' "$@" > "$CMCR_PHASE_FILE.new" && mv -f "$CMCR_PHASE_FILE.new" "$CMCR_PHASE_FILE"; }
+    }
     # Adds a command to the EXIT trap, keeping the wrapper's own cleanup.
     cmcr_on_exit() {
       local add="$1" prev=""

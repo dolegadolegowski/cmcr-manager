@@ -355,6 +355,7 @@ public enum Scripts {
     # the signature itself is checked: Developer ID or Apple, without the notarization.
     cmcr_verify_signature() {
       local item="$1" type="$2" name out rc src origin why=""
+      cmcr_phase work
       name="$(basename "$item")"
       echo "→ Sprawdzanie podpisu: $name"
       # A line break in the name would forge a line of spctl's or pkgutil's answer.
@@ -420,6 +421,8 @@ public enum Scripts {
       chown -R root:admin "$new" 2>/dev/null
       # Copying takes a while: asked again right before the swap.
       if [ -e "$dst" ] && cmcr_skip_open "$name"; then rm -rf "$new"; return 10; fi
+      # Between the two moves there is no application: not to be interrupted.
+      cmcr_phase install
       if [ -e "$dst" ] || [ -L "$dst" ]; then
         if ! mv "$dst" "$old" 2>/dev/null; then
           rm -rf "$new"; echo "✘ Nie można zastąpić $dst" >&2; cmcr_fda_hint; return 1
@@ -429,6 +432,7 @@ public enum Scripts {
         [ -e "$old" ] && mv "$old" "$dst"
         rm -rf "$new"; echo "✘ Nie udało się zainstalować $name" >&2; return 1
       fi
+      cmcr_phase work
       if [ -e "$old" ] && ! rm -rf "$old" 2>/dev/null; then
         echo "⚠︎ Nie usunięto poprzedniej wersji ($old)" >&2; cmcr_fda_hint
       fi
@@ -438,7 +442,10 @@ public enum Scripts {
       cmcr_verify_signature "$1" install || return 1
       if cmcr_pkg_skip_open "$1"; then return 10; fi
       echo "→ installer -pkg $(basename "$1")"
-      installer -pkg "$1" -target / && echo "✔ Zainstalowano pakiet $(basename "$1")"
+      cmcr_phase install
+      installer -pkg "$1" -target / || { cmcr_phase work; return 1; }
+      cmcr_phase work
+      echo "✔ Zainstalowano pakiet $(basename "$1")"
     }
     # Disk images still mounted when the job ends early (cancelled: SIGTERM to the job) are detached by the EXIT trap,
     # so a hidden (-nobrowse) volume does not stay until the next restart.
@@ -588,8 +595,12 @@ public enum Scripts {
         case "$NAME" in ""|/|.|..|*:*) NAME="download" ;; esac
         mkdir -p "$CMCR_TMP/dl"; F="$CMCR_TMP/dl/$NAME"
         echo "→ Pobieranie $URL"
-        curl -fL --proto '=https,file' --proto-redir '=https' --retry 2 --connect-timeout 20 -o "$F" "$URL" \
+        TOTAL="$(curl -sIL --proto '=https,file' --proto-redir '=https' --max-time 15 "$URL" 2>/dev/null | tr -d '\r' \
+          | awk 'tolower($1) == "content-length:" && $2 + 0 > 0 {n = $2} END {printf "%.0f", n}')"
+        cmcr_phase download "$TOTAL" "$F"
+        curl -fsSL --proto '=https,file' --proto-redir '=https' --retry 2 --connect-timeout 20 -o "$F" "$URL" \
           || { echo "✘ Pobieranie nie powiodło się" >&2; exit 2; }
+        cmcr_phase work
         if [ -n "$SHA" ]; then
           GOT="$(shasum -a 256 "$F" | awk '{print $1}')"
           if [ "$GOT" != "$SHA" ]; then
@@ -605,12 +616,42 @@ public enum Scripts {
     /// Runs Homebrew as the admin. `arguments` is shell text (e.g. `install oracle-jdk`). `brew install` of a program that
     /// is there already leaves it alone, also when it is outdated: replacing it is an update, which skips what a
     /// student has open (`caskUpgrade`).
+    ///
+    /// Phases of a long installation (Scripts+LongInstall.swift): with `install --cask` the programs that are not there yet
+    /// are downloaded first (`brew fetch`, always safe to stop); Homebrew then replaces applications, which nothing
+    /// interrupts. Command-line formulae may be interrupted, as before.
     public static func brew(_ arguments: String) -> RemoteScript {
-        RemoteScript(#"""
+        let words = arguments.split(whereSeparator: \.isWhitespace).map(String.init)
+        let has = { (flag: String) in words.contains(flag) }
+        let names = words.dropFirst().filter { $0 != "--cask" }
+        let simple = !names.isEmpty && names.allSatisfy {
+            $0.range(of: #"^'?[A-Za-z0-9@+._][A-Za-z0-9@+._/-]*'?$"#, options: .regularExpression) != nil
+        }
+        let fetch = words.first == "install" && has("--cask") && simple ? #"""
+        NEW=()
+        for N in \#(names.joined(separator: " ")); do brew list --cask "$N" >/dev/null 2>&1 </dev/null || NEW[${#NEW[@]}]="$N"; done
+        if [ ${#NEW[@]} -gt 0 ]; then
+          cmcr_phase download 0 "$DL"
+          echo "→ brew fetch --cask ${NEW[*]}"
+          brew fetch --cask "${NEW[@]}" </dev/null || { RC=$?; echo "✘ Homebrew nie pobrał programu (kod $RC) – nic nie zainstalowano." >&2; exit 1; }
+        fi
+
+        """# : ""
+        let safeToCut = has("--formula") || (words.first == "install" && !has("--cask"))
+        let long = !["install", "reinstall", "upgrade"].contains(words.first) ? "" : progressLibrary + "\n" + #"""
+        if B="$(cask_brew_busy)"; then
+          echo "✘ Na komputerze działa inne polecenie Homebrew (od $(cask_since "$B")) – poczekaj, aż się skończy, i spróbuj ponownie." >&2
+          exit \#(ScriptCode.brewBusy)
+        fi
+        DL="$(brew --cache 2>/dev/null)/downloads"
+        \#(fetch)cmcr_phase \#(safeToCut ? "unpack" : "install") 0 "$DL"
+        """#
+        return RemoteScript(#"""
         if ! command -v brew >/dev/null 2>&1; then
           echo "Homebrew nie jest zainstalowany (użyj „Zainstaluj Homebrew”)." >&2; exit 2
         fi
         export HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1 NONINTERACTIVE=1
+        \#(long)
         with_askpass brew \#(arguments)
         """#)
     }
@@ -730,6 +771,68 @@ public enum Scripts {
     cmcr_unity_mark() { { printf 'version=%s\nchangeset=%s\ninstalled=%s\n' "$V" "$CS" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$MARK"; } 2>/dev/null; }
     """#
 
+    /// Room on the disk and the check of the result, shared by `unityInstallEditor` and `unityInstallModules`. Need what
+    /// `unityCompleteness` needs, plus `MODS`, `MODKB`, `IP` and `HUB`.
+    static let unityInstallSteps = #"""
+    cmcr_unity_gb() { awk -v k="$1" 'BEGIN {printf "%.1f", k / 1048576}'; }
+    # Stops unless the volume of the install folder keeps a reserve: $1 KB (download and unpacked files; 0 = size
+    # unknown, no check) plus 10% of the volume, at least 10 GB, must be free.
+    cmcr_unity_room() {
+      [ "$1" -gt 0 ] 2>/dev/null || return 0
+      local d="$IP" total free reserve
+      while [ ! -d "$d" ]; do d="$(dirname "$d")"; done
+      set -- "$1" $(df -Pk "$d" 2>/dev/null | awk 'NR == 2 {print $2, $4}')
+      total="${2:-0}"; free="${3:-}"
+      [ -n "$free" ] || return 0
+      reserve=$((total / 10)); [ "$reserve" -ge 10485760 ] || reserve=10485760
+      [ "$free" -lt $(($1 + reserve)) ] || return 0
+      echo "✘ Za mało miejsca na dysku: wolne $(cmcr_unity_gb "$free") GB, potrzeba ok. $(cmcr_unity_gb "$1") GB (pobranie i rozpakowanie) i $(cmcr_unity_gb "$reserve") GB zapasu (10% dysku, co najmniej 10 GB). Nic nie zainstalowano." >&2
+      exit 1
+    }
+    # What is missing of the modules in MODS → TODO (ids for Hub) and NEED (KB of those modules).
+    cmcr_unity_todo() {
+      local i P X
+      TODO=(); NEED=0
+      for ((i = 0; i < ${#MODS[@]}; i++)); do
+        P="$(cmcr_unity_need "${MODS[$i]}")"
+        [ -n "$P" ] || continue
+        while IFS= read -r X; do [ -z "$X" ] || TODO[${#TODO[@]}]="$X"; done <<< "$P"
+        NEED=$((NEED + MODKB[$i]))
+      done
+    }
+    cmcr_unity_writable() {
+      [ -w "$1" ] && return 0
+      echo "✘ Konto $(id -un) nie może zapisywać w $1 (właściciel: $(stat -f %Su "$1" 2>/dev/null)) – Unity Hub nie zainstaluje tam edytora. Zmień właściciela, np. w Poleceniach jako root: chown -R $(id -un):admin \"$1\"" >&2
+      exit 1
+    }
+    # Runs Hub with the arguments, then looks on the disk for what it was to install.
+    cmcr_unity_run_hub() {
+      cmcr_phase download 0 "$ED"
+      "$HUB" -- --headless "$@" --errors </dev/null
+      RC=$?
+      cmcr_phase work
+      if [ ! -x "$ED/Unity.app/Contents/MacOS/Unity" ]; then
+        echo "✘ Unity Hub zakończył pracę (kod $RC), ale w $ED nie ma edytora Unity $V." >&2
+        exit 1
+      fi
+      if [ $RC -ne 0 ] && ! codesign --verify --strict "$ED/Unity.app" 2>/dev/null; then
+        echo "✘ Unity Hub zakończył się kodem $RC, a edytor w $ED jest niepełny (podpis Unity.app się nie zgadza). Usuń ten folder i spróbuj ponownie." >&2
+        exit 1
+      fi
+      cmcr_unity_read
+      MISS=""
+      for M in ${MODS[@]+"${MODS[@]}"}; do
+        P="$(cmcr_unity_need "$M")"
+        [ -z "$P" ] || MISS="$MISS $(printf '%s' "$P" | tr '\n' ' ')"
+      done
+      MISS="$(printf '%s' "$MISS" | sed 's/  */ /g; s/ $//')"
+      if [ -n "$MISS" ]; then
+        echo "✘ Unity $V jest, ale brakuje:$MISS (kod Unity Hub $RC) – ponowna instalacja doinstaluje brakujące części." >&2
+        exit 1
+      fi
+    }
+    """#
+
     public static func unityHub(_ arguments: [String]) -> RemoteScript {
         RemoteScript(#"""
         \#(unityHubFind)
@@ -761,30 +864,10 @@ public enum Scripts {
         ARCH=x86_64; [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && ARCH=arm64
         ED="$IP/$V"; MARK="$ED/.cmcr-installed"; MODLIST="$CMCR_TMP/unity-modules.tsv"
         \#(unityCompleteness)
-        cmcr_unity_gb() { awk -v k="$1" 'BEGIN {printf "%.1f", k / 1048576}'; }
-        # Stops unless the volume of the install folder keeps a reserve: $1 KB (download and unpacked files; 0 = size
-        # unknown, no check) plus 10% of the volume, at least 10 GB, must be free.
-        cmcr_unity_room() {
-          [ "$1" -gt 0 ] 2>/dev/null || return 0
-          local d="$IP" total free reserve
-          while [ ! -d "$d" ]; do d="$(dirname "$d")"; done
-          set -- "$1" $(df -Pk "$d" 2>/dev/null | awk 'NR == 2 {print $2, $4}')
-          total="${2:-0}"; free="${3:-}"
-          [ -n "$free" ] || return 0
-          reserve=$((total / 10)); [ "$reserve" -ge 10485760 ] || reserve=10485760
-          [ "$free" -lt $(($1 + reserve)) ] || return 0
-          echo "✘ Za mało miejsca na dysku: wolne $(cmcr_unity_gb "$free") GB, potrzeba ok. $(cmcr_unity_gb "$1") GB (pobranie i rozpakowanie) i $(cmcr_unity_gb "$reserve") GB zapasu (10% dysku, co najmniej 10 GB). Nic nie zainstalowano." >&2
-          exit 1
-        }
-        TODO=(); NEED=0
+        \#(unityInstallSteps)
         if cmcr_unity_editor_ok; then
           cmcr_unity_read
-          for ((i = 0; i < ${#MODS[@]}; i++)); do
-            P="$(cmcr_unity_need "${MODS[$i]}")"
-            [ -n "$P" ] || continue
-            while IFS= read -r X; do [ -z "$X" ] || TODO[${#TODO[@]}]="$X"; done <<< "$P"
-            NEED=$((NEED + MODKB[$i]))
-          done
+          cmcr_unity_todo
           if [ ${#TODO[@]} -eq 0 ]; then
             [ -f "$MARK" ] || cmcr_unity_mark
             echo "✔ Unity $V jest już zainstalowany${MODS[0]+ (moduły: ${MODS[*]})} – pominięto."
@@ -797,10 +880,7 @@ public enum Scripts {
           NEED=$EDKB; for K in ${MODKB[@]+"${MODKB[@]}"}; do NEED=$((NEED + K)); done
           cmcr_unity_room "$NEED"
           D="$IP"; while [ ! -d "$D" ]; do D="$(dirname "$D")"; done
-          if [ ! -w "$D" ]; then
-            echo "✘ Konto $(id -un) nie może zapisywać w $D (właściciel: $(stat -f %Su "$D" 2>/dev/null)) – Unity Hub nie zainstaluje tam edytora. Zmień właściciela, np. w Poleceniach jako root: chown -R $(id -un):admin \"$D\"" >&2
-            exit 1
-          fi
+          cmcr_unity_writable "$D"
           if [ -d "$ED" ]; then
             echo "Uwaga: w $ED jest niepełna instalacja Unity $V (przerwana?) – Unity Hub zainstaluje edytor ponownie. Gdyby się nie udało, usuń ten folder i spróbuj jeszcze raz."
           fi
@@ -812,41 +892,56 @@ public enum Scripts {
         for M in ${TODO[@]+"${TODO[@]}"}; do set -- "$@" -m "$M"; done
         [ ${#TODO[@]} -gt 0 ] && set -- "$@" --childModules
         echo "→ Unity Hub ($ARCH): $*"
-        "$HUB" -- --headless "$@" --errors </dev/null
-        RC=$?
-        if [ ! -x "$ED/Unity.app/Contents/MacOS/Unity" ]; then
-          echo "✘ Unity Hub zakończył pracę (kod $RC), ale w $ED nie ma edytora Unity $V." >&2
-          exit 1
-        fi
-        if [ $RC -ne 0 ] && ! codesign --verify --strict "$ED/Unity.app" 2>/dev/null; then
-          echo "✘ Unity Hub zakończył się kodem $RC, a edytor w $ED jest niepełny (podpis Unity.app się nie zgadza). Usuń ten folder i spróbuj ponownie." >&2
-          exit 1
-        fi
-        cmcr_unity_read
-        MISS=""
-        for M in ${MODS[@]+"${MODS[@]}"}; do
-          P="$(cmcr_unity_need "$M")"
-          [ -z "$P" ] || MISS="$MISS $(printf '%s' "$P" | tr '\n' ' ')"
-        done
-        MISS="$(printf '%s' "$MISS" | sed 's/  */ /g; s/ $//')"
-        if [ -n "$MISS" ]; then
-          echo "✘ Unity $V jest, ale brakuje:$MISS (kod Unity Hub $RC) – ponowna instalacja doinstaluje brakujące części." >&2
-          exit 1
-        fi
+        cmcr_unity_run_hub "$@"
         cmcr_unity_mark
         [ $RC -eq 0 ] || echo "Uwaga: Unity Hub zakończył się kodem $RC, ale edytor i moduły są na miejscu."
         echo "✔ Unity $V ($ARCH) w $ED${MODS[0]+, moduły: ${MODS[*]}}"
         """#)
     }
 
-    /// Adds modules to an editor that is already installed; a line (6000.6) means its newest version on the Mac.
-    public static func unityInstallModules(version: String, modules: [String]) -> RemoteScript {
-        let args = (modules.flatMap { ["-m", $0] } + ["--childModules"]).map(shQuote).joined(separator: " ")
-        return RemoteScript(#"""
+    /// Adds modules to an editor that is already installed; a line (6000.6) means its newest version on the Mac. With the
+    /// same care as `unityInstallEditor`: what is there already is skipped, a module the editor does not know is refused,
+    /// the disk must have room (`diskNeed`: only the modules' sizes count) and the result is looked up on the disk.
+    public static func unityInstallModules(version: String, modules: [String], diskNeed: UnityDiskNeed? = nil) -> RemoteScript {
+        RemoteScript(#"""
         \#(unityHubFind)
         \#(unityEditorsFolder)
         \#(unityInstalledVersion(version))
-        "$HUB" -- --headless 'install-modules' '--version' "$V" \#(args) --errors </dev/null
+        CS=""
+        MODS=(\#(modules.map(shQuote).joined(separator: " ")))
+        MODKB=(\#(modules.map { String(diskNeed?.modulesKB[$0] ?? 0) }.joined(separator: " ")))
+        ED="$IP/$V"; MARK="$ED/.cmcr-installed"; MODLIST="$CMCR_TMP/unity-modules.tsv"
+        \#(unityCompleteness)
+        \#(unityInstallSteps)
+        if [ ! -x "$ED/Unity.app/Contents/MacOS/Unity" ]; then
+          echo "✘ Na tym komputerze nie ma edytora Unity $V (w $IP) – najpierw „Zainstaluj edytor”." >&2; exit 2
+        fi
+        if ! cmcr_unity_editor_ok; then
+          echo "✘ Edytor Unity $V w $ED jest niepełny (przerwana instalacja?) – użyj „Zainstaluj edytor”: zainstaluje go ponownie razem z modułami." >&2; exit 1
+        fi
+        [ ${#MODS[@]} -gt 0 ] || { echo "✘ Nie wybrano modułów." >&2; exit 2; }
+        cmcr_unity_read
+        # Hub's list of the editor's modules, when there is one, is the last word on what exists for it.
+        if [ -s "$MODLIST" ]; then
+          for M in "${MODS[@]}"; do
+            cut -f 1 "$MODLIST" | grep -qxF -- "$M" && continue
+            echo "✘ Unity $V nie ma modułu $M. Dostępne: $(awk -F'\t' '$2 == "" { l = l (l == "" ? "" : ", ") $1 } END { print l }' "$MODLIST"). Nic nie zainstalowano." >&2; exit 2
+          done
+        fi
+        cmcr_unity_todo
+        if [ ${#TODO[@]} -eq 0 ]; then
+          echo "✔ Unity $V ma już te moduły: ${MODS[*]} – pominięto."; exit 0
+        fi
+        echo "→ Unity $V, do zainstalowania: ${TODO[*]}"
+        cmcr_unity_room "$NEED"
+        cmcr_unity_writable "$ED"
+        set -- install-modules --version "$V"
+        for M in "${TODO[@]}"; do set -- "$@" -m "$M"; done
+        set -- "$@" --childModules
+        echo "→ Unity Hub: $*"
+        cmcr_unity_run_hub "$@"
+        [ $RC -eq 0 ] || echo "Uwaga: Unity Hub zakończył się kodem $RC, ale moduły są na miejscu."
+        echo "✔ Unity $V w $ED, moduły: ${MODS[*]}"
         """#)
     }
 
@@ -870,6 +965,7 @@ public enum Scripts {
           if [ -x "$J/bin/java" ]; then export JAVA_HOME="$J"; break; fi
         done
         echo "→ $SDKM ${JAVA_HOME:+(JAVA_HOME=$JAVA_HOME)}"
+        cmcr_phase download 0 "$BASE/SDK"
         yes | "$SDKM" --sdk_root="$BASE/SDK" \#(packages.map(shQuote).joined(separator: " "))
         """#)
     }

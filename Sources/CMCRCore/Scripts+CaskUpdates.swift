@@ -24,39 +24,13 @@ import Foundation
 public extension Scripts {
 
     /// Variables and helpers shared by `caskStatus` and `caskUpgrade`.
-    static let caskLibrary = openAppsLibrary + "\n" + #"""
+    static let caskLibrary = openAppsLibrary + "\n" + progressLibrary + "\n" + #"""
     CMCR_APPS="${CMCR_APPS_DIR:-/Applications}"
     CASK_DIR="${CMCR_CASK_STATE_DIR:-$HOME/Library/Logs/CMCR/cask}"
     CASK_LOG=""
     # One line for the job and, while this Mac runs the update, for its log (a later session follows that log).
     cask_say() { printf '%s\n' "$*"; [ -z "$CASK_LOG" ] || printf '%s\n' "$*" >> "$CASK_LOG"; }
     cask_err() { printf '%s\n' "$*" >&2; [ -z "$CASK_LOG" ] || printf '%s\n' "$*" >> "$CASK_LOG"; }
-    # cask_size BYTES → „412 MB”, „1,4 GB”.
-    cask_size() {
-      awk -v b="${1:-0}" 'BEGIN { if (b >= 1e9) s = sprintf("%.1f GB", b / 1e9); else s = sprintf("%d MB", int(b / 1e6 + 0.5)); sub(/\./, ",", s); print s }'
-    }
-    # cask_dur SECONDS → „45 s”, „3 min 10 s”, „1 h 5 min”.
-    cask_dur() {
-      local s="${1:-0}"
-      if [ "$s" -ge 3600 ]; then echo "$((s / 3600)) h $(((s % 3600) / 60)) min"
-      elif [ "$s" -ge 60 ]; then echo "$((s / 60)) min $((s % 60)) s"
-      else echo "$s s"; fi
-    }
-    # cask_progress DONE TOTAL BYTES_PER_SECOND → „412 MB z 1,4 GB (29%), 6,8 MB/s, zostało ok. 2 min” (TOTAL 0: unknown).
-    cask_progress() {
-      awk -v d="${1:-0}" -v t="${2:-0}" -v v="${3:-0}" '
-        function sz(b,  s) { if (b >= 1e9) s = sprintf("%.1f GB", b / 1e9); else s = sprintf("%d MB", int(b / 1e6 + 0.5)); sub(/\./, ",", s); return s }
-        BEGIN {
-          line = sz(d)
-          if (t > 0) { p = int(d * 100 / t); if (p > 100) p = 100; line = line " z " sz(t) " (" p "%)" }
-          sp = sprintf("%.1f MB/s", v / 1e6); sub(/\./, ",", sp); line = line ", " sp
-          if (t > 0 && v > 0 && d < t) {
-            r = (t - d) / v
-            line = line ", zostało " (r < 60 ? "mniej niż minuta" : "ok. " int(r / 60 + 0.5) " min")
-          }
-          print line
-        }'
-    }
     # cask_tree PID – the process and all its descendants, children first.
     cask_tree() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do cask_tree "$c"; done; echo "$1"; }
     # cask_kill_tree PID [SECONDS] – stops Homebrew and its curl (never an app of a student): SIGTERM, SIGKILL after
@@ -73,14 +47,6 @@ public extension Scripts {
       done
       kill -KILL $alive 2>/dev/null
       return 0
-    }
-    # cask_since PID → „10:42”, when the process started.
-    cask_since() {
-      local e s
-      e="$(ps -p "$1" -o etime= 2>/dev/null | tr -d ' ')"
-      [ -n "$e" ] || return 1
-      s="$(printf '%s\n' "$e" | awk -F'[-:]' '{ n = NF; s = $n + 60 * $(n - 1); if (n >= 3) s += 3600 * $(n - 2); if (n >= 4) s += 86400 * $(n - 3); print s }')"
-      date -r "$(( $(date +%s) - s ))" +%H:%M
     }
     # The run's pid file, log and result live in the admin's own private folder; a link or a folder of another account
     # is refused (it could redirect what the update writes).
@@ -101,13 +67,6 @@ public extension Scripts {
       [ "$p" != "${CASK_SELF:-}" ] || return 1
       c="$(ps -p "$p" -o command= 2>/dev/null)"
       case "$c" in *CMCR:SESSION-STARTED*) printf '%s\n' "$p" ;; *) return 1 ;; esac
-    }
-    # cask_brew_busy – pid of a Homebrew command that changes something, running now (any account: one Homebrew
-    # prefix, one lock).
-    cask_brew_busy() {
-      local p
-      p="$(pgrep -f 'Library/Homebrew/brew\.(rb|sh) +(upgrade|install|reinstall|uninstall|update|cleanup|fetch|autoremove|tap|untap)( |$)' 2>/dev/null | head -n 1)"
-      [ -n "$p" ] && printf '%s\n' "$p"
     }
     # cask_app_procs – „pid uid user” of every process run from the app's bundle (and the cask's other bundles,
     # $MOREAPPS) by a person (uid ≥ 501): cmcr_open_procs.
@@ -271,6 +230,7 @@ public extension Scripts {
           echo "✘ brew update nie powiódł się (kod $RC): $(tail -n 3 "$CMCR_TMP/update.out" | tr '\n' ' ')" >&2; exit 1
         fi
         echo "→ brew upgrade --formula"
+        cmcr_phase unpack 0 "$(brew --cache 2>/dev/null)/downloads"
         with_askpass brew upgrade --formula </dev/null || { RC=$?; echo "✘ brew upgrade --formula zakończył się błędem (kod $RC)." >&2; exit 1; }
         echo "✔ Narzędzia Terminala z Homebrew są aktualne."
         """#)
