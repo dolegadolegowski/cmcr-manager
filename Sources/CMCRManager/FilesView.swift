@@ -97,9 +97,11 @@ private struct FilesPage: View {
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 12)
                 Button {
-                    state.push(to: targets)
+                    let list = targets
+                    confirm = state.pushConfirmation(to: state.destination, on: list) { state.push(to: list) }
                 } label: {
-                    Label(reachable.isEmpty ? "Wyślij pliki" : "Wyślij na \(Polish.computers(reachable.count))",
+                    // The ellipsis: the question about replaced files comes first.
+                    Label(reachable.isEmpty ? "Wyślij pliki…" : "Wyślij na \(Polish.computers(reachable.count))…",
                           systemImage: "paperplane.fill")
                 }
                 .buttonStyle(.borderedProminent)
@@ -352,6 +354,13 @@ private struct FilesPage: View {
 
     // MARK: cmcr-helpers convention
 
+    func confirmConvention(includeAll: Bool) {
+        let list = targets
+        confirm = state.pushConfirmation(to: model.settings.sharedFolder, on: list) {
+            model.pushConvention(on: list, includeAll: includeAll)
+        }
+    }
+
     var conventionSection: some View {
         let local = (expandTilde(model.settings.localFolder) as NSString).abbreviatingWithTildeInPath
         let shared = RemotePaths.friendlyName(model.settings.sharedFolder, settings: model.settings).title
@@ -373,11 +382,11 @@ private struct FilesPage: View {
             }
             FormActionRow("Wyślij do: \(shared)",
                           caption: "Jak cmcr-push: właściciel \(model.settings.studentUser), wszyscy mogą zmieniać pliki.") {
-                TargetButton(title: "Tylko foldery komputerów", icon: "arrow.up.circle", prominent: false) {
-                    model.pushConvention(on: targets, includeAll: false)
+                TargetButton(title: "Tylko foldery komputerów…", icon: "arrow.up.circle", prominent: false) {
+                    confirmConvention(includeAll: false)
                 }
-                TargetButton(title: "Wyślij wszystko", icon: "arrow.up.circle.fill", prominent: false) {
-                    model.pushConvention(on: targets, includeAll: true)
+                TargetButton(title: "Wyślij wszystko…", icon: "arrow.up.circle.fill", prominent: false) {
+                    confirmConvention(includeAll: true)
                 }
             }
             FormActionRow("Pobierz z: \(shared)",

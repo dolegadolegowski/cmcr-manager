@@ -132,6 +132,18 @@ final class FilesState: ObservableObject {
 
     // MARK: - Actions
 
+    /// Asks before a push from Pliki, as the file browser does before an upload into a folder it has not listed
+    /// (`uploadConfirmation`): files with the same names are replaced, folders merged. What the Macs hold is not
+    /// known here, so the question always comes, with the Macs listed.
+    func pushConfirmation(to destination: String, on targets: [Machine], action: @escaping () -> Void) -> ConfirmRequest {
+        let title = RemotePaths.friendlyName(destination, settings: app.settings).title
+        return ConfirmRequest(
+            title: "Wysłać do folderu „\(title)”?",
+            message: "Pliki o tych samych nazwach w folderze „\(title)” zostaną zastąpione, także te, które zmienił uczeń, "
+                + "a do folderów o tych samych nazwach zostanie dodana nowa zawartość.",
+            button: "Wyślij", targets: targets.filter { !app.willSkip($0) }, action: action)
+    }
+
     func push(to targets: [Machine]) {
         app.pushFiles(app.pushItems, destination: destination, owner: app.ownerString(owner, custom: customOwner),
                       mode: mode.rawValue, asRoot: pushAsRoot || owner != .keep, on: targets)

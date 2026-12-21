@@ -3,7 +3,7 @@ import Testing
 @testable import CMCRCore
 @testable import CMCRManager
 
-/// „Zastąp pliki uczniów” in Zajęcia. Part of `AppLogicTests`, which runs
+/// „Zastąp pliki uczniów” in Zajęcia and the replacement question in Pliki › Wyślij. Part of `AppLogicTests`, which runs
 /// one test at a time: the lesson model is shared.
 extension AppLogicTests {
     private func setMaterials(replace: Bool) {
@@ -62,5 +62,16 @@ extension AppLogicTests {
         #expect(classroom.replaceMaterialsConfirmation(model, targets: [b]) == nil)
         classroom.config.start.wake = true
         #expect(classroom.replaceMaterialsConfirmation(model, targets: [a, b])?.targets?.count == 2)
+    }
+
+    @Test func pushingFromFilesAsksAboutReplacedFiles() {
+        let a = AppTestEnvironment.closedHost("imac01")
+        let model = AppTestEnvironment.makeModel([a])
+        var sent = false
+        let request = model.files.pushConfirmation(to: model.settings.sharedFolder, on: [a]) { sent = true }
+        #expect(request.targets?.map(\.id) == [a.id] && request.destructive && !sent)
+        #expect(request.message.contains("Pliki o tych samych nazwach") && request.message.contains("zostaną zastąpione"))
+        request.action()
+        #expect(sent)
     }
 }
