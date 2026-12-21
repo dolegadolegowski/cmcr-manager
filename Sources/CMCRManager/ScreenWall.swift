@@ -415,17 +415,3 @@ struct ScreenCommands: Commands {
         }
     }
 }
-
-/// Context-menu item for a Mac in the host list.
-struct OpenScreenWindowMenuItem: View {
-    @Environment(\.openWindow) private var openWindow
-    let machine: Machine
-
-    var body: some View {
-        Button {
-            openWindow(id: ScreenWindowView.windowID, value: machine.id)
-        } label: {
-            Label("Podgląd ekranu w nowym oknie", systemImage: "macwindow.badge.plus")
-        }
-    }
-}

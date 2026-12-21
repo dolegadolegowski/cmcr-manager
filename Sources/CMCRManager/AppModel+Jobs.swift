@@ -9,6 +9,11 @@ struct ActionToast: Identifiable, Equatable {
     let message: String
     var icon = "play.circle.fill"
     var batchID: UUID?
+    /// The selection before an action changed it: offered as „Przywróć poprzednie zaznaczenie”.
+    var previousSelection: Set<UUID>?
+
+    /// Long enough to read the message and reach the button.
+    var seconds: Double { previousSelection == nil ? 4.5 : 12 }
 }
 
 extension Job.State {
@@ -85,6 +90,34 @@ extension AppModel {
         }
     }
 
+    /// An action changes the selection by itself (a state tile, „Zaznacz nieudane”, „Aplikacje…”): it is said and can
+    /// be undone, because the selection decides what every later action runs on.
+    func changeSelection(to ids: Set<UUID>) {
+        let before = selection
+        selection = ids
+        guard before != ids, !before.isEmpty else { return }
+        let names = selectedMachines
+        let what = names.count == 1 ? names[0].name : Polish.computers(names.count)
+        showToast(ActionToast(message: "Zmieniono zaznaczenie: \(what) (poprzednio \(before.count))",
+                              icon: "checkmark.square", previousSelection: before))
+    }
+
+    func restoreSelection(_ ids: Set<UUID>) {
+        selection = ids.intersection(machines.map(\.id))
+        toast = nil
+    }
+
+    /// „Podgląd ekranu”: one Mac opens in its own window and the selection stays; several show in Podgląd ekranów,
+    /// which shows the selected Macs.
+    func showScreens(_ ids: Set<UUID>) {
+        if ids.count == 1, let id = ids.first, let openScreenWindow {
+            openScreenWindow(id)
+            return
+        }
+        changeSelection(to: ids)
+        section = .screens
+    }
+
     func pruneSelection() {
         let ids = Set(machines.map(\.id))
         if !selection.isSubset(of: ids) { selection.formIntersection(ids) }
@@ -114,11 +147,12 @@ extension AppModel {
         let files = urls.filter(\.isFileURL)
         guard !files.isEmpty else { return false }
         for url in files where !pushItems.contains(url) { pushItems.append(url) }
+        let before = selection
         if !selection.contains(m.id) { selection = [m.id] }
         section = .files
         let target = selection.count == 1 ? m.name : Polish.computers(selection.count)
         showToast(ActionToast(message: "Dodano \(Polish.files(files.count)) do wysłania (cel: \(target)) – sprawdź folder docelowy i wyślij.",
-                        icon: "tray.and.arrow.up"))
+                        icon: "tray.and.arrow.up", previousSelection: before.isEmpty || before == selection ? nil : before))
         return true
     }
 
@@ -225,14 +259,15 @@ extension AppModel {
     /// Selects the hosts where the batch did not succeed.
     func selectProblems(of batch: Batch) {
         let ids = Set(batch.problemMachines.map(\.id)).intersection(machines.map(\.id))
-        if !ids.isEmpty { selection = ids }
+        if !ids.isEmpty { changeSelection(to: ids) }
     }
 
     func showToast(_ toast: ActionToast) {
         self.toast = toast
+        if toast.previousSelection != nil { AccessibilityNotification.Announcement(toast.message).post() }
         toastTask?.cancel()
         toastTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 4_500_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(toast.seconds * 1_000_000_000))
             if !Task.isCancelled, self.toast?.id == toast.id { self.toast = nil }
         }
     }

@@ -585,7 +585,11 @@ final class AppModel: ObservableObject {
     }
 
     /// Opens windows from code that has no SwiftUI environment (notifications); set by the first window.
-    var openWindowAction: OpenWindowAction?
+    var openWindowAction: OpenWindowAction? {
+        didSet { openScreenWindow = openWindowAction.map { open in { open(id: ScreenWindowView.windowID, value: $0) } } }
+    }
+    /// Opens the screen of one Mac in its own window (`ScreenWindowView`).
+    var openScreenWindow: ((UUID) -> Void)?
     private var backgroundRefresh: Task<Void, Never>?
 
     /// One refresh of the overview every 2 minutes for the whole app, whichever window is open – also with only the

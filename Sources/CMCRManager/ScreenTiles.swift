@@ -325,7 +325,7 @@ struct ScreenActions {
     }
 
     func showApps(_ m: Machine) {
-        model.selection = [m.id]
+        model.changeSelection(to: [m.id])
         model.section = .apps
         MainWindow.bringToFront(openWindow)
     }

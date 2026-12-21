@@ -75,6 +75,10 @@ private struct ActionToastView: View {
                 }
                 .help("Otwiera wyniki z każdego komputera w dziale Zadania")
             }
+            if let previous = toast.previousSelection {
+                Button("Przywróć poprzednie zaznaczenie (\(previous.count))") { model.restoreSelection(previous) }
+                    .help("Zaznacz znowu komputery, które były zaznaczone przed tą zmianą")
+            }
             Button {
                 model.toast = nil
             } label: {

@@ -650,7 +650,7 @@ struct ReadinessChip: View {
 
     var body: some View {
         Button {
-            model.selection = Set(machines.map(\.id))
+            model.changeSelection(to: Set(machines.map(\.id)))
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: icon)

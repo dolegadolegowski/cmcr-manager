@@ -677,13 +677,9 @@ struct MachineContextMenu: View {
             }
             Divider()
             Button {
-                if model.selection != ids { model.selection = ids }
-                model.section = .screens
+                model.showScreens(Set(targets.map(\.id)))
             } label: {
-                Label("Podgląd ekranu", systemImage: "eye")
-            }
-            if targets.count == 1 {
-                OpenScreenWindowMenuItem(machine: targets[0])
+                Label(targets.count == 1 ? "Podgląd ekranu w nowym oknie" : "Podgląd ekranów", systemImage: "eye")
             }
             Button {
                 targets.prefix(4).forEach(model.openScreenSharing)
