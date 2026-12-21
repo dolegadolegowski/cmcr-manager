@@ -217,6 +217,12 @@ public enum LessonRunner {
                 say("▸ \(step.title): pominięto, bo zbieranie prac się nie udało (pliki uczniów pozostają na miejscu).")
                 continue
             }
+            // The work is only on this Mac: it stays on and logged in, so that it can be collected again.
+            if collectFailed && [.logout, .sleep, .shutdown].contains(step) {
+                onStep?(i, .skipped("nie zebrano prac – komputer zostawiono włączony"))
+                say("▸ \(step.title): pominięto, bo zbieranie prac się nie udało (komputer zostaje włączony).")
+                continue
+            }
             onStep?(i, .running)
             say("▸ [\(i + 1)/\(plan.steps.count)] \(step.title)")
             let progress: CollectProgressHandler? = onProgress.map { report in { @Sendable (p: CollectProgress) in report(i, p) } }
@@ -310,10 +316,10 @@ public enum LessonRunner {
             // collected files for the cleanup below.
             let c = await Operations.collectDetailed(source: plan.settings.studentFolder, from: m, into: base,
                                                      name: m.name, asRoot: true, cleanAfter: false,
-                                                     options: plan.collectOptions, password: pw,
+                                                     options: plan.collectOptions, retry: .lesson, password: pw,
                                                      settings: ssh, handle: handle, onOutput: onOutput,
                                                      onProgress: onProgress)
-            guard c.result.succeeded else { return .failed(SSH.diagnose(c.result).1) }
+            guard c.result.succeeded else { return .failed(c.problem) }
             context.collected = c.folder
             context.manifest = c.manifest
             guard c.folder != nil else { return .done("folder ucznia był pusty") }
@@ -322,12 +328,14 @@ public enum LessonRunner {
 
         case .quitApps:
             if plan.end.quitAllApps {
-                return outcome(await remote(Scripts.quitAllApps(), timeout: 60), ok: "aplikacje zamknięte")
+                let r = await remote(Scripts.quitAllApps(), timeout: 60)
+                let open = r.stdoutText.contains(Scripts.stillRunningMarker)
+                return outcome(r, ok: open ? "zamykanie wysłane, ale część aplikacji nadal działa" : "aplikacje zamknięte")
             }
             var failed: [String] = []
             var nobody = 0
             for app in plan.end.appList {
-                let r = await remote(Scripts.quitApp(app, force: false), timeout: 60)
+                let r = await remote(Scripts.quitApp(app, force: false, wait: Scripts.quitWait), timeout: 60)
                 // Nobody at the screen: nothing to quit – a skipped step, not „zamknięto” (AUDIT DOD-08).
                 if r.stdoutText.contains("CMCR:NOUSER") { nobody += 1; continue }
                 if !r.succeeded { failed.append(app) }
