@@ -161,6 +161,8 @@ struct InstallView: View {
             }
         } header: {
             Label("Homebrew – katalog darmowych programów", systemImage: "mug")
+        } footer: {
+            FormSectionNote("Program, który już jest na komputerze, zostaje bez zmian. Nowsze wersje instaluje się w dziale Aktualizacje.")
         }
     }
 

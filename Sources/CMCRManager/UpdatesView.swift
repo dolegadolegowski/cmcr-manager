@@ -17,6 +17,7 @@ struct UpdatesView: View {
             Form {
                 checkSection
                 installSection
+                CaskProgramsSection(confirm: $confirm)
                 appsSection
                 if let batch = model.lastBatch[.updates] {
                     Section {
@@ -191,26 +192,23 @@ struct UpdatesView: View {
     var appsSection: some View {
         Section {
             androidStudioRows
-            FormActionRow("Programy z Homebrew",
-                          caption: "Aktualizuje programy zainstalowane przez Homebrew (brew update i brew upgrade). Programy, "
-                              + "które aktualizują się same (np. Android Studio, Chrome), są tu pomijane.") {
-                TargetButton(title: "Aktualizuj programy", icon: "mug", prominent: false) {
-                    model.runScript("brew update && brew upgrade", on: model.selectedMachines) { _ in
-                        Scripts.brew("update && with_askpass brew upgrade")
-                    }
-                }
-            }
-            FormActionRow("Także aplikacje z własnym aktualizatorem",
-                          caption: "Np. przeglądarki zainstalowane z Homebrew, które zwykle aktualizują się same (--greedy). "
-                              + "Nie sprawdza, czy program jest otwarty u ucznia – Android Studio aktualizuj osobno, powyżej.") {
-                TargetButton(title: "Aktualizuj wszystkie", icon: "mug.fill", prominent: false) {
-                    model.runScript("brew upgrade --cask --greedy", on: model.selectedMachines) { _ in
-                        Scripts.brew("upgrade --cask --greedy")
+            FormActionRow("Narzędzia Terminala z Homebrew",
+                          caption: "Np. git, node, python – bez programów z oknem (brew upgrade --formula).") {
+                TargetButton(title: "Aktualizuj narzędzia…", icon: "terminal", prominent: false) {
+                    confirm = ConfirmRequest(
+                        title: "Zaktualizować narzędzia Terminala z Homebrew?",
+                        message: "Wszystkie narzędzia (formuły) z Homebrew zostaną zaktualizowane \(Polish.onComputers(model.actionTargets.count)). "
+                            + "Program ucznia, który właśnie używa takiego narzędzia, może przerwać pracę z błędem. Programy z oknem "
+                            + "nie są zmieniane.",
+                        button: "Aktualizuj", destructive: false) {
+                        model.runScript("Aktualizacja narzędzi Terminala z Homebrew", on: model.selectedMachines,
+                                        timeout: OperationTimeout.caskUpgrade) { _ in Scripts.brewFormulaUpgrade() }
                     }
                 }
             }
             FormActionRow("Aplikacje z App Store",
-                          caption: "Wymaga zalogowania do App Store na koncie administratora (raz, przy komputerze).") {
+                          caption: "Wymaga zalogowania do App Store na koncie administratora (raz, przy komputerze). "
+                              + "Nie sprawdza, czy program jest otwarty u ucznia.") {
                 TargetButton(title: "Aktualizuj z App Store", icon: "bag", prominent: false) {
                     model.runScript("mas upgrade", on: model.selectedMachines) { _ in Scripts.masUpgrade() }
                 }

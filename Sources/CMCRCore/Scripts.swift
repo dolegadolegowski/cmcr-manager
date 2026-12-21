@@ -602,13 +602,15 @@ public enum Scripts {
         """#, asRoot: true)
     }
 
-    /// Runs Homebrew as the admin. `arguments` is shell text (e.g. `install oracle-jdk`).
+    /// Runs Homebrew as the admin. `arguments` is shell text (e.g. `install oracle-jdk`). `brew install` of a program that
+    /// is there already leaves it alone, also when it is outdated: replacing it is an update, which skips what a
+    /// student has open (`caskUpgrade`).
     public static func brew(_ arguments: String) -> RemoteScript {
         RemoteScript(#"""
         if ! command -v brew >/dev/null 2>&1; then
           echo "Homebrew nie jest zainstalowany (użyj „Zainstaluj Homebrew”)." >&2; exit 2
         fi
-        export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1 NONINTERACTIVE=1
+        export HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1 NONINTERACTIVE=1
         with_askpass brew \#(arguments)
         """#)
     }

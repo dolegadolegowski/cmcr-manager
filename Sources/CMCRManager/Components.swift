@@ -241,6 +241,8 @@ struct ConfirmRequest: Identifiable {
     let message: String
     let button: String
     var destructive = true
+    /// What exactly is done, one line each (e.g. program, versions, Macs): a scrolling list under the message.
+    var details: [String] = []
     /// Macs the action affects, listed in the confirmation sheet. nil = the current action targets; an empty
     /// list means the question is not about Macs (a plain alert is shown).
     var targets: [Machine]?
@@ -326,6 +328,21 @@ struct ConfirmSheet: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            }
+            if !request.details.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(request.details.enumerated()), id: \.offset) { _, line in
+                            Text(line).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .font(.callout)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                }
+                .frame(height: min(180, CGFloat(request.details.count) * 40 + 16))
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text("Działanie obejmie \(Polish.computers(effective.count)):")

@@ -518,6 +518,8 @@ final class AppModel: ObservableObject {
     @Published var updates: [UUID: UpdateInfo] = [:]
     /// Android Studio updates through Homebrew: last check and Macs skipped with the app open (AppModel+CaskUpdates.swift).
     @Published var caskUpdates = CaskUpdateState()
+    /// Every other program from Homebrew: the last check (AppModel+CaskPrograms.swift).
+    @Published var caskPrograms = CaskProgramsState()
     @Published var hasSharedPassword = false
 
     // Drafts kept while switching sections.
