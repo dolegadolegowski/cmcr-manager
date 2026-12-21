@@ -222,10 +222,12 @@ cmcrctl message "Przerwa" "Za 5 minut koniec zajęć" all
 ### Unity w pracowni
 
 - **Unity Hub** musi być na każdym iMacu (Instalacja › Homebrew: `unity-hub` jako cask). Edytor instaluje Unity Hub w trybie headless jako konto administratora (`imacNN`), do `/Applications/Unity/Hub/Editor/<wersja>` – to domyślny folder Unity Hub, więc Unity Hub ucznia powinien go tam znaleźć (gdyby nie: Unity Hub › Installs › Locate). Architektura (Apple silicon albo Intel) jest dobierana na każdym komputerze.
-- **Wersja:** przy „Zainstaluj edytor” linia (np. `6000.6`) jest zamieniana raz, na tym Macu, na jej najnowszą wersję końcową z changesetem (Unity Release API), więc wszystkie komputery dostają dokładnie tę samą; `cmcrctl unity latest 6000.6` pokazuje, co to będzie. „Dodaj moduły” i „Zainstaluj Android SDK” dotyczą edytora, który już jest: tam linia oznacza najnowszą wersję tej linii zainstalowaną na danym komputerze (bez pytania Unity).
+- **Wersja:** przy „Zainstaluj edytor” linia (np. `6000.6`) jest zamieniana raz, na tym Macu, na jej najnowszą wersję końcową z changesetem (Unity Release API), więc wszystkie komputery dostają dokładnie tę samą; `cmcrctl unity latest 6000.6` pokazuje, co to będzie. „Dodaj moduły” i „Zainstaluj Android SDK” dotyczą edytora, który już jest: tam linia oznacza najnowszą wersję tej linii zainstalowaną na danym komputerze (Unity Release API podaje najwyżej rozmiary modułów).
 - **Pomijanie:** komputer jest pomijany, gdy edytor jest kompletny (znacznik `.cmcr-installed` zapisany po sprawdzonej instalacji, a dla edytora zainstalowanego inaczej – `modules.json` Unity Hub i poprawny podpis `Unity.app`) i każdy wybrany moduł jest zainstalowany razem ze wszystkimi modułami podrzędnymi (dla Androida także `sdkmanager`, NDK i OpenJDK). Brakujące części są doinstalowywane; przerwana instalacja jest powtarzana.
-- **Rozmiar:** Unity 6000.6 to ok. 5 GB do pobrania i ok. 10 GB po instalacji na każdym komputerze; moduł Android (z SDK, NDK i OpenJDK) dokłada ok. 3,3 GB / 9,4 GB. Każdy iMac pobiera to sam z internetu – dla całej pracowni to ok. 120 GB, więc przy wolniejszym łączu lepiej instalować po kilka komputerów (`-j`). Komputer, na którym po instalacji zostałoby mniej niż 10% dysku (co najmniej 10 GB) wolnego, zatrzymuje się przed pobieraniem: potrzebne jest miejsce na pobranie i rozpakowanie plus ten zapas.
-- Przykład: `cmcrctl unity install 6000.6 all --modules android -j 5` (najnowsza Unity 6000.6 z modułem Android, 5 komputerów naraz).
+- **Rozmiar:** Unity 6000.6 to ok. 5 GB do pobrania i ok. 10 GB po instalacji na każdym komputerze; moduł Android (z SDK, NDK i OpenJDK) dokłada ok. 3,3 GB / 9,4 GB. Każdy iMac pobiera to sam z internetu – dla całej pracowni to ok. 120 GB, dlatego naraz pobierają najwyżej 3 komputery (w aplikacji zawsze, w `cmcrctl` `-j N` to zmienia). Komputer, na którym po instalacji zostałoby mniej niż 10% dysku (co najmniej 10 GB) wolnego, zatrzymuje się przed pobieraniem: potrzebne jest miejsce na pobranie i rozpakowanie plus ten zapas.
+- Przykład: `cmcrctl unity install 6000.6 all --modules android` (najnowsza Unity 6000.6 z modułem Android).
+- **Dodaj moduły** (`cmcrctl unity modules 6000.6 all --modules ios`): komputer bez tego edytora albo z edytorem niepełnym jest zgłaszany jako błąd, moduły, które już są, są pomijane, przed pobraniem sprawdzane jest wolne miejsce (gdy Unity Release API poda rozmiary; dla linii – według jej najnowszej wersji), a wynik jest sprawdzany na dysku, nie tylko po kodzie Unity Hub.
+- Instalacja Unity działa na iMacu niezależnie od połączenia – zob. [Długie instalacje](#długie-instalacje).
 - **Licencja** nie jest częścią instalacji: Unity Personal aktywuje się logowaniem ucznia w Unity Hub, a licencję edukacyjną szkoły (Education Grant License, numer seryjny) – osobno na każdym komputerze, w Unity Hub albo poleceniem `Unity -batchmode -quit -serial … -username … -password …`. Tego polecenia CMCR Manager nie wykonuje za Ciebie: hasło konta Unity trafiłoby do argumentów procesu.
 
 ## Zajęcia, tryb uwagi i zasilanie
@@ -258,6 +260,18 @@ Aktualizacje › Aktualizacje aplikacji › **Android Studio**: „Sprawdź wers
 - „Przerwij” (i Ctrl-C w `cmcrctl`) przerywa pobieranie, ale nie przerywa Homebrew w trakcie instalowania – instalacja kończy się sama.
 - Po instalacji: sprawdzenie wersji i podpisu (`codesign`), zdjęcie kwarantanny dopiero po `spctl --assess` (pierwsze uruchomienie u ucznia nie czeka na Gatekeepera) i `brew cleanup` (usuwa pobrany obraz).
 - Android Studio zainstalowane bez Homebrew można przejąć: „Przejmij (zainstaluj przez Homebrew)…” (`--adopt`), po potwierdzeniu (`brew install --cask --force`).
+
+## Długie instalacje
+
+Unity (edytor, moduły), Android SDK, `brew install|reinstall|upgrade` (także „Aktualizuj narzędzia…”) oraz „Pobierz i zainstaluj” z adresu (`cmcrctl install-url`) działają na iMacu niezależnie od połączenia, jak aktualizacje macOS:
+
+- Gdy połączenie się zerwie albo Mac nauczyciela zaśnie, aplikacja łączy się ponownie i pokazuje dalszy ciąg od miejsca, w którym przerwała, a na końcu prawdziwy wynik. Po ponownym uruchomieniu aplikacji wystarczy uruchomić to samo działanie – dołączy do trwającej instalacji. iMac nie zasypia, dopóki instalacja trwa.
+- Na jednym iMacu trwa naraz jedna instalacja danego rodzaju (Unity z Android SDK, Homebrew, instalator z adresu); inna jest zgłaszana jako zajętość i niczego nie zmienia (kod 14).
+- W całej aplikacji naraz pobierają najwyżej 3 komputery, razem z aktualizacjami programów z Homebrew; pozostałe czekają na swoją kolej. W `cmcrctl` liczbę zmienia `-j N`.
+- Pobieranie, które stoi (Unity 20 minut, Homebrew 10, adres 5 – bez żadnego wyniku i bez przyrostu danych), jest przerywane z komunikatem (kod 12), tak samo instalacja trwająca za długo (5, 2 i 3 godziny; kod 13). Rozpakowywania i instalowania te limity nie przerywają.
+- „Przerwij” i Ctrl-C zatrzymują pracę na iMacu, ale nie w trakcie instalowania pakietu `.pkg` ani podmiany programu – wtedy zadanie mówi, że instalacja dokończy się sama.
+- Gdy iMac uruchomi się ponownie albo procesy instalacji znikną, wynik jest nieznany i jest zgłaszany jako błąd (kod 15), nigdy jako sukces.
+- Stan i dziennik ostatniej instalacji: `~/Library/Logs/CMCR/install/<rodzaj>` konta administratora, dla instalatora z adresu `/Library/Application Support/CMCR/install/url` (foldery 0700, bez hasła, dziennik do 4 MB).
 
 ## Programy z Homebrew
 
