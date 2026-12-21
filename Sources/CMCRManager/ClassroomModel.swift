@@ -221,6 +221,8 @@ final class ClassroomModel: ObservableObject {
     @Published var run: LessonRun?
     /// Work of earlier lessons that is still on the iMacs (`OutstandingStore`).
     @Published private(set) var outstanding: [OutstandingWork] = []
+    /// The Macs today's lesson was started on and has not ended on yet (`StartedLessonStore`).
+    @Published private(set) var started: [StartedLesson] = []
     /// The checks before „Zakończ zajęcia” and „Zbierz teraz”.
     let endPreflight = CollectPreflight()
     let outstandingPreflight = CollectPreflight()
@@ -383,9 +385,13 @@ final class ClassroomModel: ObservableObject {
         let store = OutstandingStore.shared
         let list = store.load()
         if list != outstanding { outstanding = list }
+        let startedStore = StartedLessonStore.shared
+        let startedList = startedStore.load()
+        if startedList != started { started = startedList }
         guard let model else { return }
+        let files = [store.url.lastPathComponent, startedStore.url.lastPathComponent]
         for issue in ConfigStore.loadIssues
-        where issue.contains(store.url.lastPathComponent) && !model.configIssues.contains(issue) {
+        where files.contains(where: { issue.contains($0) }) && !model.configIssues.contains(issue) {
             model.configIssues.append(issue)
         }
     }
@@ -422,6 +428,116 @@ final class ClassroomModel: ObservableObject {
     }
 
     // MARK: - Lesson routines
+
+    /// What a lesson action on `chosen` leaves out: Macs that are on (by their last known state) with a student logged
+    /// in and, for the end of a lesson, the ones it was started on.
+    func scope(_ model: AppModel, chosen: Set<UUID>, ending: Bool) -> LessonScope {
+        LessonScope(machines: model.machines, chosen: chosen, started: ending ? started : []) { m in
+            model.knownReachability(m) == .online && !model.status(m).loggedInUsers.isEmpty
+        }
+    }
+
+    /// „Klasa lub temat” typed by the teacher: from now on it belongs to the coming lesson.
+    func setCollectLabel(_ label: String) {
+        guard label != config.end.collectLabel else { return }      // a text field also reports an unchanged text
+        config.end.collectLabel = label
+        config.end.collectLabelDate = Date()
+    }
+
+    /// „Zakończ zajęcia”: first the checks (Macs thought to be off, free space), then one question if there is
+    /// anything to ask about (`present`).
+    func askToEnd(_ model: AppModel, targets: [Machine], present: @escaping (ConfirmRequest) -> Void) {
+        reloadOutstanding()
+        checkBeforeEnd(model, targets: targets) { [weak self] silent in
+            guard let self else { return }
+            if let request = self.endConfirmation(model, targets: targets, silent: silent) {
+                present(request)
+            } else {
+                self.endLesson(model, targets: targets)
+            }
+        }
+    }
+
+    private func checkBeforeEnd(_ model: AppModel, targets: [Machine], proceed: @escaping ([Machine]) -> Void) {
+        let plan = LessonPlan.end(config.end, settings: model.settings)
+        let label = config.end.collectLabel, files = model.files
+        endPreflight.start(model, CollectPreflight.Request(
+            targets: targets, source: plan.steps.contains(.collect) ? model.settings.studentFolder : nil,
+            folder: { LessonPlan.collectFolder(in: files.collectBase, label: label, date: Date()) },
+            skipsUnityCaches: { ClassroomModel.shared.config.end.collectSkipUnityCaches },
+            skipUnityCaches: { ClassroomModel.shared.config.end.collectSkipUnityCaches = true },
+            chooseFolder: { files.chooseCollectFolder() }, proceed: proceed))
+    }
+
+    /// The question before the end of a lesson: always for a disruptive scenario, and for any scenario when Macs with
+    /// students or ones the lesson was started on are left out – the teacher then chooses which Macs it ends on. nil
+    /// when there is nothing to ask about. `silent`: chosen Macs that do not answer.
+    func endConfirmation(_ model: AppModel, targets: [Machine], silent: [Machine]) -> ConfirmRequest? {
+        let scope = scope(model, chosen: Set(targets.map(\.id)), ending: true)
+        let disruptive = config.end.isDisruptive
+        guard disruptive || !scope.isComplete else { return nil }
+        let plan = LessonPlan.end(config.end, settings: model.settings, collectBase: model.files.collectBase)
+        let off = Set(silent.map(\.id))
+        let reached = targets.filter { !off.contains($0.id) }
+        var lines = [scope.studentsText(), scope.startedText()].compactMap { $0.map { $0 + "." } }
+        if !lines.isEmpty { lines.append("") }
+        lines += plan.steps.map { "• \($0.title)" }
+        if let folder = plan.collectFolder {
+            let label = config.end.collectLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+            lines.append("\nKlasa lub temat: " + (label.isEmpty ? "nie podano"
+                : "„\(label)”" + (config.end.labelIsFromEarlierLesson() ? " – z poprzednich zajęć, sprawdź, czy się zgadza" : "")))
+            lines.append("Prace trafią do folderu: \((folder.path as NSString).abbreviatingWithTildeInPath)")
+        }
+        let users = reached.filter { !model.status($0).loggedInUsers.isEmpty }.count
+        if disruptive, users > 0 || !scope.withStudents.isEmpty {
+            // With a choice of Macs the list below says where somebody is logged in; one number would fit one choice only.
+            lines.append("\n" + (scope.isComplete ? "Zalogowani uczniowie: \(users). " : "")
+                         + "Niezapisane prace w otwartych aplikacjach przepadną.")
+        }
+        if !silent.isEmpty {
+            lines.append("\nNie odpowiadają: \(silent.map(\.name).joined(separator: ", ")). Zostaną pominięte, chyba że zaczną odpowiadać "
+                         + "przed końcem odliczania." + (plan.steps.contains(.collect) ? " Ich prace trafią na listę niezebranych." : ""))
+        }
+        var request = ConfirmRequest(
+            title: scope.isComplete ? "Zakończyć zajęcia \(Polish.onComputers(reached.count))?"
+                : "Zakończyć zajęcia tylko na \(targets.count) z \(Polish.ofComputers(model.machines.count))?",
+            message: lines.joined(separator: "\n"),
+            button: "Zakończ zajęcia", destructive: disruptive, targets: reached.isEmpty ? targets : reached) { [weak self] in
+            self?.endLesson(model, targets: targets)
+        }
+        guard !scope.isComplete else { return request }
+        let chosen = Set((targets + scope.leftOut).map(\.id))
+        let all = model.machines.filter { chosen.contains($0.id) }
+        request.wider = .init(
+            narrowLabel: "Tylko zaznaczone (\(targets.count))",
+            label: (scope.started.isEmpty ? "Także pozostałe z zalogowanymi uczniami"
+                    : "Także pozostałe z uczniami lub z rozpoczętymi zajęciami") + " (razem \(all.count))",
+            targets: all) { [weak self] in
+            // The added Macs were not checked yet. The choices of the sheet hold only during this call: kept for later.
+            let skip = model.pendingSkip, confirmation = model.pendingConfirmation
+            self?.checkBeforeEnd(model, targets: all) { silent in
+                model.perform(skipping: skip?.ids ?? [], reason: skip?.reason ?? .loggedInUser, confirmation: confirmation) {
+                    self?.endLesson(model, targets: all)
+                }
+                model.tellSilent(silent)
+            }
+        }
+        return request
+    }
+
+    /// The lesson ended on every Mac of `run` that was not left out for its logged-in student: they are no longer
+    /// expected at the next end, and the class label belongs to an earlier lesson from now on.
+    private func lessonEnded(_ model: AppModel, _ run: LessonRun) {
+        guard !run.cancelled else { return }
+        let kept = LessonRun.leftOut(loggedIn: true)
+        let ids = run.machines.map(\.id).filter { !(run.states[$0]?.contains(kept) ?? false) }
+        model.reportSaveProblem(StartedLessonStore.shared.ended(on: Set(ids)), in: "lesson-started.json")
+        reloadOutstanding()
+        // Not a label typed for the next class while this lesson was ending.
+        if run.plan.steps.contains(.collect), let typed = config.end.collectLabelDate, typed <= run.startedAt {
+            config.end.collectLabelDate = nil
+        }
+    }
 
     /// Asks before a lesson on Macs that still hold uncollected work, or whose materials replace the students' files;
     /// nil when there is nothing to ask about.
@@ -498,6 +614,10 @@ final class ClassroomModel: ObservableObject {
             self?.syncLessonState(model)
             model.refreshStatus(targets)
         }
+        // Left-out Macs (off, or skipped for their student) are not part of the lesson.
+        let machines = run.batches.first?.jobs.filter { $0.state != .skipped }.map(\.machine) ?? []
+        model.reportSaveProblem(StartedLessonStore.shared.started(on: machines, date: run.startedAt), in: "lesson-started.json")
+        reloadOutstanding()
     }
 
     func endLesson(_ model: AppModel, targets: [Machine]) {
@@ -516,6 +636,7 @@ final class ClassroomModel: ObservableObject {
         self.run = run
         syncLessonState(model)
         let finish = { [weak self] in
+            self?.lessonEnded(model, run)
             run.complete()
             self?.syncLessonState(model)
             model.refreshStatus(targets)

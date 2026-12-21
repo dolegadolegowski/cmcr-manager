@@ -7,7 +7,7 @@ import SwiftUI
 /// - CMCR_SNAPSHOT_PRELOAD=updates,installed,command,advanced fills the pages first: checks macOS updates, reads the
 ///   installed apps, runs `echo` from Polecenia (only with a demo or test configuration: Tests/ui/demo-env.sh),
 ///   opens the advanced push options;
-/// - CMCR_SNAPSHOT_SHEETS=folder-picker,save-snippet also renders those sheets on their own: a sheet is a separate
+/// - CMCR_SNAPSHOT_SHEETS=folder-picker,save-snippet,lesson-end also renders those sheets on their own: a sheet is a separate
 ///   window, so the snapshot of the main window does not include it. Files: sheet-<name>-light/dark.png.
 @MainActor
 enum SnapshotSheets {
@@ -46,6 +46,11 @@ enum SnapshotSheets {
             return (AnyView(RemoteFolderPicker(app: model, request: request)), NSSize(width: 1020, height: 680))
         case "save-snippet":
             return (AnyView(SnippetSaveSheet()), nil)
+        case "lesson-end":
+            // The question before the end of a lesson on the checked Macs.
+            let targets = model.selectedMachines
+            guard let r = ClassroomModel.shared.endConfirmation(model, targets: targets, silent: []) else { return nil }
+            return (AnyView(ConfirmSheet(request: r, targets: targets) {}.environmentObject(model)), nil)
         default:
             return nil
         }
