@@ -1063,6 +1063,21 @@ _e2e_unity_hub() {
         echo "Error: download failed (atrapa)"; return 1
       fi
       d="$ip/$v"
+      # Long installations (Tests/e2e/suites/instalacje-w-tle.sh): unity-hub.slow – seconds the download takes, growing a
+      # file in the editor's folder; unity-hub.stall – it stops growing and Hub waits; unity-hub.silent – seconds a silent
+      # child process called `installer` runs.
+      if [ -e "$w/unity-hub.slow" ] || [ -e "$w/unity-hub.stall" ]; then
+        mkdir -p "$d"; echo "Downloading... (atrapa)"
+        for ((m = 0; m < $(cat "$w/unity-hub.slow" 2>/dev/null || echo 1); m++)); do
+          dd if=/dev/zero bs=1000 count=300 2>/dev/null >> "$d/.pobieranie"; sleep 1
+        done
+        if [ -e "$w/unity-hub.stall" ]; then _e2e_log "unity-hub: pobieranie stoi"; sleep 3600; fi
+        rm -f "$d/.pobieranie"
+      fi
+      if [ -e "$w/unity-hub.silent" ]; then
+        cp /bin/sleep "$w/installer"; codesign --force --sign - "$w/installer" 2>/dev/null; _e2e_log "unity-hub: cichy instalator"; "$w/installer" "$(cat "$w/unity-hub.silent")"
+      fi
+      m=""
       if [ "$cmd" = install ] || [ "$cmd" = i ]; then
         _e2e_unity_editor "$d" || return 1
         : >> "$d/.e2e-modules"
@@ -1251,6 +1266,25 @@ export -f _e2e_lms _e2e_lms_sysctl_base sysctl 2>/dev/null
 # fail (a download error, code 1), locked (Homebrew's „has already locked” error), update.slow (brew update waits that
 # many seconds), update.fail (brew update fails). The cask state of the scripts goes to $CMCR_E2E_WORK/cask-state.
 [ -n "${CMCR_E2E_WORK:-}" ] && export CMCR_CASK_STATE_DIR="$CMCR_E2E_WORK/cask-state"
+# Long installations (Scripts+LongInstall.swift): their state goes to $CMCR_E2E_WORK/install-state/<kind>.
+[ -n "${CMCR_E2E_WORK:-}" ] && export CMCR_INSTALL_STATE_DIR="$CMCR_E2E_WORK/install-state"
+# caffeinate: logged only. curl -o with $CMCR_E2E_WORK/curl.slow (seconds) or curl.stall: the file grows step by step
+# before the real download, or stops growing after the first step.
+caffeinate() { _e2e_log "caffeinate $1 $2"; }
+curl() {
+  local w="${CMCR_E2E_WORK:-/nonexistent}" i prev="" out=""
+  if [ -e "$w/curl.slow" ] || [ -e "$w/curl.stall" ]; then
+    for i in "$@"; do [ "$prev" = -o ] && out="$i"; prev="$i"; done
+    if [ -n "$out" ]; then
+      for ((i = 0; i < $(cat "$w/curl.slow" 2>/dev/null || echo 1); i++)); do
+        dd if=/dev/zero bs=1000 count=300 2>/dev/null >> "$out"; sleep 1
+      done
+      if [ -e "$w/curl.stall" ]; then _e2e_log "curl: pobieranie stoi"; sleep 3600; fi
+    fi
+  fi
+  command curl "$@"
+}
+export -f caffeinate curl 2>/dev/null
 declare -F _e2e_brew_base >/dev/null || eval "_e2e_brew_base() $(declare -f brew | tail -n +2)"
 _e2e_cask_app() { cat "$CMCR_E2E_WORK/brew/app/$1" 2>/dev/null || echo "Android Studio.app"; }
 _e2e_cask_json() {

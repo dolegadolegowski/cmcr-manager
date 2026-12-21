@@ -11,7 +11,9 @@ enum ScriptCommands {
                                                 --allow-unsigned tylko z ważnym podpisem i notaryzacją Apple;
                                                 --no-progress: bez wiersza postępu wysyłania w terminalu
       cmcrctl install-url https://… KOMP [--sha256 SUMA] [--allow-unsigned]
-                                                pobierz instalator na iMacu (tylko https) i zainstaluj
+                                                pobierz instalator na iMacu (tylko https) i zainstaluj;
+                                                działa dalej mimo zerwanego połączenia, naraz pobierają
+                                                najwyżej 3 komputery (-j N: inna liczba)
     """
 
     /// `--root` is accepted for compatibility: installing always runs as root.
@@ -105,9 +107,10 @@ enum ScriptCommands {
         }
         let allowUnsigned = a.has("--allow-unsigned")
         let targets = ModuleHosts.changing(a[1], a.command)
-        return await runEach(targets, a, ssh: sshSettings) { _ in
-            Scripts.installFromURL(url, sha256: sha256, allowUnsigned: allowUnsigned)
-        }
+        logAction(targets)
+        let codes = await runInstalls(targets, jobs: a.jobs, prefix: a.prefix, settings: settings, ssh: sshSettings,
+                                      .url(url, sha256: sha256, allowUnsigned: allowUnsigned))
+        return codes.allSatisfy { $0 == ExitCode.success } ? ExitCode.success : ExitCode.failure
     }
 
     /// `_builder` only: the remote exit code is kept, the e2e suites check the codes of the script builders.
@@ -203,6 +206,27 @@ enum ScriptCommands {
         // App updates through Homebrew casks (Scripts+CaskUpdates.swift), with short limits for the tests (seconds).
         case "cask-status": script = Scripts.caskStatus([.androidStudio], updateSeconds: option("--update-timeout", 90))
         case "brew-formula": script = Scripts.brewFormulaUpgrade()
+        // _builder long unity|modules|sdk|brew|formulae|url HOST-args… – a long installation with short limits (seconds).
+        case "long":
+            var l = LongInstallLimits(stallSeconds: option("--stall", 600), maxSeconds: option("--max", 3600),
+                                      heartbeatSeconds: option("--heartbeat", 1))
+            l.graceSeconds = option("--grace", l.graceSeconds)
+            l.maxLogBytes = option("--log", l.maxLogBytes)
+            let unsigned = flag("--allow-unsigned")
+            let rest = Array(a.dropFirst(2))
+            let install: LongInstall
+            switch arg(0) {
+            case "unity": install = .unityEditor(version: arg(1), modules: rest)
+            case "modules": install = .unityModules(version: arg(1), modules: rest)
+            case "sdk": install = .androidSDK(unityVersion: arg(1), apiLevels: rest)
+            case "formulae": install = .brewFormulaUpgrade()
+            case "url": install = .url(arg(1), allowUnsigned: unsigned)
+            default:
+                guard let brew = LongInstall.brew(arg(1)) else { fail("To nie jest instalacja: brew \(arg(1))") }
+                install = brew
+            }
+            return await runInstalls(legacyCLI.targets(spec), jobs: 1, prefix: false, settings: settings, ssh: sshSettings,
+                                     keepCode: true, limits: l, install).max() ?? 0
         case "cask-inventory": script = Scripts.caskInventory(updateSeconds: option("--update-timeout", 90))
         case "cask-upgrade":
             var l = CaskUpgradeLimits()
