@@ -157,7 +157,7 @@ import Testing
 
     @Test func samplesPassBashSyntaxCheck() async {
         let samples = ScriptCatalog.samples.filter { $0.name.hasPrefix("cask") }
-        #expect(samples.count == 4)
+        #expect(samples.count == 6)
         let problems = await ScriptCatalog.syntaxCheck(samples)
         #expect(problems.isEmpty, "\(problems)")
     }

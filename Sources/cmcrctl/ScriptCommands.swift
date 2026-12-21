@@ -202,6 +202,8 @@ enum ScriptCommands {
         case "android-sdk": script = Scripts.androidSDK(unityVersion: arg(0), apiLevels: Array(a.dropFirst()))
         // App updates through Homebrew casks (Scripts+CaskUpdates.swift), with short limits for the tests (seconds).
         case "cask-status": script = Scripts.caskStatus([.androidStudio], updateSeconds: option("--update-timeout", 90))
+        case "brew-formula": script = Scripts.brewFormulaUpgrade()
+        case "cask-inventory": script = Scripts.caskInventory(updateSeconds: option("--update-timeout", 90))
         case "cask-upgrade":
             var l = CaskUpgradeLimits()
             l.stallSeconds = option("--stall", l.stallSeconds)
@@ -218,7 +220,13 @@ enum ScriptCommands {
                 users = a[i + 1].split(separator: ",").map(String.init)
                 a.removeSubrange(i...(i + 1))
             }
-            script = Scripts.caskUpgrade(.androidStudio, running: flag("--quit-running") ? .quit(users: users) : .skip,
+            // --program TOKEN NAME.app: any other program, as the check of the Mac describes it.
+            var app = CaskApp.androidStudio
+            if let i = a.firstIndex(of: "--program"), i + 2 < a.count {
+                app = CaskApp(token: a[i + 1], appName: a[i + 2], title: (a[i + 2] as NSString).deletingPathExtension)
+                a.removeSubrange(i...(i + 2))
+            }
+            script = Scripts.caskUpgrade(app, running: flag("--quit-running") ? .quit(users: users) : .skip,
                                          adoptManual: flag("--adopt"), limits: l)
         case "screen-sharing": script = Scripts.enableScreenSharing()
         // CMCR Screen Agent (docs/screen-agent.md): the scripts behind `cmcrctl screen-agent` with their own exit codes.

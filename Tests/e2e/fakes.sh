@@ -1237,7 +1237,11 @@ export -f _e2e_lms _e2e_lms_sysctl_base sysctl 2>/dev/null
 # Switched on by the folder $CMCR_E2E_WORK/brew/latest; without it `brew` stays the fake above. One file per cask token:
 #   brew/latest/TOKEN    – the version Homebrew offers (info --json=v2: version, url file://…/brew/dl/TOKEN.dmg);
 #   brew/installed/TOKEN – the version Homebrew has installed (missing: not installed by Homebrew);
-#   brew/app/TOKEN       – the bundle name (default „Android Studio.app”).
+#   brew/app/TOKEN       – the bundle name (default „Android Studio.app”);
+#   brew/title/TOKEN     – the program's name (default: the token);
+#   brew/artifacts/TOKEN – the cask's artifacts as JSON (default: the one bundle in /Applications).
+# `brew info --installed` lists every cask of brew/installed. brew/self-updated: an upgrade ends without installing
+# („no newer app version was detected”), as for a program that updated itself.
 # fetch/upgrade/install grow $CMCR_E2E_WORK/brew-cache/downloads/…--TOKEN-VERSION.dmg.incomplete in brew/download.steps
 # steps (default 3) of brew/download.size bytes in all (default 3000000), brew/download.delay seconds apart (default 1),
 # and rename it – unless that version is in the cache already (fetched before, like Homebrew's own cache). fetch ends
@@ -1249,6 +1253,13 @@ export -f _e2e_lms _e2e_lms_sysctl_base sysctl 2>/dev/null
 [ -n "${CMCR_E2E_WORK:-}" ] && export CMCR_CASK_STATE_DIR="$CMCR_E2E_WORK/cask-state"
 declare -F _e2e_brew_base >/dev/null || eval "_e2e_brew_base() $(declare -f brew | tail -n +2)"
 _e2e_cask_app() { cat "$CMCR_E2E_WORK/brew/app/$1" 2>/dev/null || echo "Android Studio.app"; }
+_e2e_cask_json() {
+  local b="$CMCR_E2E_WORK/brew" t="$1" v="null"
+  [ -e "$b/installed/$t" ] && v="\"$(cat "$b/installed/$t")\""
+  printf '{"token":"%s","name":["%s"],"version":"%s","installed":%s,"url":"file://%s","auto_updates":true,"pinned":false,"bundle_version":null,"artifacts":%s}' \
+    "$t" "$(cat "$b/title/$t" 2>/dev/null || echo "$t")" "$(cat "$b/latest/$t")" "$v" "$b/dl/$t.dmg" \
+    "$(cat "$b/artifacts/$t" 2>/dev/null || printf '[{"uninstall":[{"quit":"pl.x"}]},{"app":["%s"],"target":"/Applications/%s"},{"zap":[]}]' "$(_e2e_cask_app "$t")" "$(_e2e_cask_app "$t")")"
+}
 brew() {
   local w="${CMCR_E2E_WORK:-/nonexistent}" b
   b="$w/brew"
@@ -1264,13 +1275,16 @@ brew() {
       if [ -e "$b/update.fail" ]; then echo "Error: Failed to download formula metadata (atrapa)" >&2; return 1; fi
       return 0 ;;
     info)
+      case " $* " in *" --installed "*)
+        printf '{"formulae":[],"casks":['; i=""
+        for a in "$b/installed/"*; do [ -e "$a" ] || continue; printf '%s' "$i"; _e2e_cask_json "$(basename "$a")"; i=","; done
+        echo ']}'; return 0 ;;
+      esac
       if [ ! -e "$b/latest/$t" ]; then echo "Error: Cask '$t' is unavailable: No Cask with this name exists." >&2; return 1; fi
-      v="null"; [ -e "$b/installed/$t" ] && v="\"$(cat "$b/installed/$t")\""
       mkdir -p "$b/dl"
       [ -e "$b/dl/$t.dmg" ] || dd if=/dev/zero of="$b/dl/$t.dmg" bs=1000 \
         count="$(( $(cat "$b/download.size" 2>/dev/null || echo 3000000) / 1000 ))" 2>/dev/null
-      printf '{"formulae":[],"casks":[{"token":"%s","version":"%s","installed":%s,"url":"file://%s","auto_updates":true}]}\n' \
-        "$t" "$(cat "$b/latest/$t")" "$v" "$b/dl/$t.dmg"
+      printf '{"formulae":[],"casks":[%s]}\n' "$(_e2e_cask_json "$t")"
       return 0 ;;
     list)
       [ -e "$b/installed/$t" ] || return 1
@@ -1279,6 +1293,7 @@ brew() {
       _e2e_log "brew $*"
       rm -f "$w/brew-cache/downloads/"*"--$t-"*.dmg; return 0 ;;
     fetch|upgrade|install)
+      case " $* " in *" --formula "*) _e2e_brew_base "$@"; return ;; esac
       # The fake above logs the call and checks the askpass, as Homebrew's `sudo -A` would (fetch needs no password).
       if [ "$1" = fetch ]; then _e2e_log "brew $*"; else _e2e_brew_base "$@" >/dev/null; fi
       _e2e_log "brew: curlrc ${HOMEBREW_CURLRC:-brak}: $(tr '\n' ' ' < "${HOMEBREW_CURLRC:-/dev/null}" 2>/dev/null)"
@@ -1305,6 +1320,7 @@ brew() {
       if [ "$1" = fetch ]; then
         echo "==> Downloading file://$b/dl/$t.dmg"; echo "==> Downloaded to: ${inc%.incomplete}"; return 0
       fi
+      if [ -e "$b/self-updated" ]; then echo "Warning: Not upgrading $t, no newer app version was detected"; return 0; fi
       [ -e "$b/install.delay" ] && sleep "$(cat "$b/install.delay")"
       app="${CMCR_APPS_DIR:-/nonexistent}/$(_e2e_cask_app "$t")"
       rm -rf "$app"; mkdir -p "$app/Contents/MacOS"
@@ -1323,7 +1339,7 @@ brew() {
     *) _e2e_brew_base "$@" ;;
   esac
 }
-export -f _e2e_brew_base _e2e_cask_app brew 2>/dev/null
+export -f _e2e_brew_base _e2e_cask_app _e2e_cask_json brew 2>/dev/null
 # --- Wi‑Fi (Tests/e2e/suites/lab-wifi.sh) ------------------------------------------------------------------------
 # Fully synthetic: the Wi‑Fi port of this Mac is hidden from `networksetup -listallhardwareports`, so no test ever
 # reads or changes the developer's own networks. The suite turns a fake Wi‑Fi port on with files in
