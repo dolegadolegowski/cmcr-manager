@@ -202,6 +202,8 @@ final class Batch: ObservableObject, Identifiable, @unchecked Sendable {
     @Published var finishedAt: Date?
     /// Starts the same operation again on other hosts (set by `AppModel.runBatch`); use `AppModel.retry`.
     var rerun: (([Machine]) -> Void)?
+    /// The part of the page it was started from (the result is shown under it); a retry keeps it.
+    var origin: PagePart?
     /// Set when the operator had to confirm the action: a retry asks again.
     var confirmation: BatchConfirmation?
 
@@ -499,6 +501,7 @@ final class AppModel: ObservableObject {
     @Published var focusedBatchID: UUID?
     var pendingSkip: (ids: Set<UUID>, reason: Job.SkipReason)?
     var pendingConfirmation: BatchConfirmation?
+    var pendingOrigin: PagePart?
     /// Confirmation asked before repeating a confirmed batch (presented by ContentView).
     @Published var retryConfirmation: ConfirmRequest?
     /// Last reachability other than `.checking`: a re-check must not make offline hosts count as reachable.
@@ -681,14 +684,19 @@ final class AppModel: ObservableObject {
                 job.skip(.unreachable(knownReachability(job.machine)))
             }
         }
-        let owner = section ?? self.section
+        // An action that first asks the internet (Unity) starts later, maybe with another section on screen.
+        let owner = section ?? pendingOrigin?.section ?? self.section
         let batch = Batch(title: title, jobs: jobs, section: owner)
         batch.completed = batch.skipped
         batch.confirmation = pendingConfirmation
+        let origin = pendingOrigin
+        batch.origin = origin
         batch.rerun = { [weak self] hosts in
             guard let self else { return }
-            let retry = self.runBatch(Self.retryTitle(title), on: hosts, section: owner, maxParallel: maxParallel,
-                                      includeUnreachable: true, operation: operation, completion: completion)
+            let retry = self.from(origin) {
+                self.runBatch(Self.retryTitle(title), on: hosts, section: owner, maxParallel: maxParallel,
+                              includeUnreachable: true, operation: operation, completion: completion)
+            }
             if self.section == .jobs, let retry { self.focusedBatchID = retry.id }
         }
         batches.insert(batch, at: 0)

@@ -40,4 +40,48 @@ import Testing
         #expect(job.accessibilityText == "imac01, Błąd, Brak miejsca na dysku")
         #expect(batch.jobs[1].accessibilityText == "imac02, W kolejce")
     }
+
+    // MARK: Place of the result
+
+    @Test(.enabled(if: AppTestEnvironment.isIsolated))
+    func theResultStaysUnderThePartItWasStartedFrom() async throws {
+        let host = AppTestEnvironment.closedHost("imac01")
+        let model = AppTestEnvironment.makeModel([host])
+        model.section = .dashboard
+        let batch = try #require(model.from(.installUnity) { model.runBatch("Unity", on: [host]) { _, _ in .failure("x") } })
+        #expect(model.pendingOrigin == nil)
+        #expect(batch.section == .install && model.lastBatch[.install] === batch)
+        #expect(batch.place(on: .install) == .installUnity)
+        #expect(await AppTestEnvironment.wait { batch.finished })
+        // „Powtórz na nieudanych” – also from Zadania – keeps the place.
+        model.retry(batch, on: batch.retryableMachines)
+        let again = try #require(model.lastBatch[.install])
+        #expect(again !== batch && again.place(on: .install) == .installUnity)
+        // Started elsewhere: at the bottom of the page.
+        let other = try #require(model.runBatch("Inne", on: [host], section: .files) { _, _ in .failure("x") })
+        #expect(other.place(on: .files) == nil)
+        #expect(await AppTestEnvironment.wait { again.finished && other.finished })
+    }
+
+    @Test func aPartOfAnotherPageFallsBackToTheBottom() {
+        let batch = Self.batch([.succeeded], section: .files)
+        batch.origin = .installBrew
+        #expect(batch.place(on: .files) == nil)
+        for part in PagePart.allCases {
+            batch.origin = part
+            #expect(batch.place(on: part.section) == part)
+        }
+    }
+
+    /// Every part has its place on its page: a part without one would hide the result.
+    @Test func everyPartHasAPlaceOnItsPage() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources/CMCRManager")
+        for part in PagePart.allCases {
+            let page = part.section == .files ? "FilesView.swift" : "InstallView.swift"
+            let text = try String(contentsOf: sources.appendingPathComponent(page), encoding: .utf8)
+            #expect(text.contains("PlacedResult(section: .\(part.section.rawValue), part: .\(part.rawValue))"), "\(part)")
+            #expect(text.contains("PlacedResult(section: .\(part.section.rawValue), part: nil)"))
+        }
+    }
 }

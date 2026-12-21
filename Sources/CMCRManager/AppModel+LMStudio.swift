@@ -71,10 +71,12 @@ extension AppModel {
     @discardableResult
     func runLMStudio(_ title: String, on targets: [Machine], maxParallel: Int? = nil,
                      script: @escaping (Machine) -> RemoteScript) -> Batch? {
-        runBatch(title, on: targets, maxParallel: maxParallel, operation: { m, job in
-            await self.ssh(script(m), on: m, job: job)
-        }, completion: { [weak self] batch in
-            self?.refreshLMStudio(batch.jobs.map(\.machine))
-        })
+        from(.installLMStudio) {
+            runBatch(title, on: targets, maxParallel: maxParallel, operation: { m, job in
+                await self.ssh(script(m), on: m, job: job)
+            }, completion: { [weak self] batch in
+                self?.refreshLMStudio(batch.jobs.map(\.machine))
+            })
+        }
     }
 }
