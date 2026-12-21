@@ -159,6 +159,9 @@ public enum ScriptCatalog {
             Sample(name: "renameComputer", script: Scripts.renameComputer(computerName: a, localHostName: "imac04")),
             Sample(name: "appVersion", script: Scripts.appVersion(a)),
             Sample(name: "quitAllApps", script: Scripts.quitAllApps()),
+            Sample(name: "folderSize", script: Scripts.folderSize(source: a, asRoot: true, skipUnityCaches: true)),
+            Sample(name: "folderSize(all)", script: Scripts.folderSize(source: "/Users/{console}/Desktop", asRoot: false,
+                                                                       skipUnityCaches: false)),
             Sample(name: "ping", script: Scripts.ping()),
             // App updates through Homebrew casks (Scripts+CaskUpdates.swift)
             Sample(name: "caskStatus", script: Scripts.caskStatus([.androidStudio, CaskApp(token: "visual-studio-code",

@@ -81,8 +81,8 @@ public struct LessonPlan: Sendable {
     /// How the students' folders travel: compression (set from the Files preferences by the caller) and the
     /// lesson's „Pomijaj foldery podręczne Unity”.
     public var collectOptions = CollectOptions()
-    /// When the lesson was started: the date in the names of materials put beside a student's file. Kept in the plan,
-    /// so „Powtórz na nieudanych” uses the same names.
+    /// When the lesson was started (or ended, for `end`): the date in the names of materials put beside a student's
+    /// file. Kept in the plan, so „Powtórz na nieudanych” uses the same names.
     public var startedAt = Date()
 
     public static func start(_ c: LessonStartConfig, settings: AppSettings, date: Date = Date()) -> LessonPlan {
@@ -116,7 +116,7 @@ public struct LessonPlan: Sendable {
         let base = collectBase ?? FilesPreferences().collectBase(settings)
         let folder = c.collect ? collectFolder(in: base, label: c.collectLabel, date: date) : nil
         return LessonPlan(kind: .end, steps: steps, start: LessonStartConfig(), end: c, settings: settings, collectFolder: folder,
-                          collectOptions: CollectOptions(skipUnityCaches: c.collectSkipUnityCaches))
+                          collectOptions: CollectOptions(skipUnityCaches: c.collectSkipUnityCaches), startedAt: date)
     }
 
     /// `<folder for collected work>/<yyyy-MM-dd_HH-mm>[ <label>]` – a new folder per lesson, so earlier work is
@@ -174,14 +174,17 @@ public enum LessonRunner {
     /// says why there is no archive (missing or unreadable folder, packing failed) – then the step fails, so the
     /// lesson does not end as „Gotowe” while the students got nothing (AUDIT ZAJ-03). With a `limiter`, every step
     /// except waking runs inside one of its slots, so Macs that are still waking up do not hold back the others.
-    /// `onTransfer` follows the upload of the materials (bytes, speed, time left).
+    /// `onTransfer` follows the upload of the materials (bytes, speed, time left). `memory` keeps what was not
+    /// collected and which materials were sent; `onCollected` hears what was collected.
     public static func run(_ plan: LessonPlan, on host: Host, ssh: SSHSettings, materials: URL?,
-                           materialsProblem: String? = nil,
+                           materialsProblem: String? = nil, memory: LessonMemory? = nil,
                            range: Range<Int>? = nil, limiter: ConcurrencyLimiter? = nil, handle: ProcessHandle? = nil,
                            onOutput: Operations.Output? = nil, onProgress: ProgressUpdate? = nil,
-                           onStep: StepUpdate? = nil, onTransfer: TransferHandler? = nil) async -> CommandResult {
+                           onStep: StepUpdate? = nil, onTransfer: TransferHandler? = nil,
+                           onCollected: (@Sendable (CollectedWork) -> Void)? = nil) async -> CommandResult {
         let indices = range ?? 0..<plan.steps.count
         let context = StepContext()
+        context.memory = memory
         var failures: [String] = []
         var collected = false
         var collectFailed = false
@@ -236,12 +239,27 @@ public enum LessonRunner {
                 failures.append("\(step.title): \(why)")
                 say("✘ \(why)")
                 if step == .wake { unreachable = true }
-                if step == .collect { collectFailed = true }
+                if step == .collect {
+                    collectFailed = true
+                    if handle?.isCancelled != true,
+                       let problem = memory?.outstanding.add([host.machine], plan: plan, reason: why) { say("⚠︎ \(problem)") }
+                }
             case .skipped(let why):
                 say("– \(why)")
             case .done(let what):
                 say("✔ \(what)")
-                if step == .collect { collected = true }
+                if step == .collect {
+                    collected = true
+                    if let work = context.work { onCollected?(work) }
+                    let earlier = memory?.outstanding.collected(host.machine.id, source: plan.settings.studentFolder) ?? []
+                    let others = earlier.filter { $0.folder != plan.collectFolder?.path }
+                    if !others.isEmpty {
+                        say("Z listy niezebranych prac zdjęto: \(OutstandingWork.list(others)) – ten sam folder ucznia właśnie zebrano.")
+                    }
+                }
+                if step == .materials, plan.start.destination == .sharedFolder {
+                    memory?.materials.sent(to: host.machine.id, folder: expandTilde(plan.start.materialsFolder), date: plan.startedAt)
+                }
             default:
                 break
             }
@@ -258,6 +276,9 @@ public enum LessonRunner {
         var collected: URL?
         /// What that copy holds, read once when it was made (the cleanup needs no second walk of the copy).
         var manifest: CollectManifest?
+        /// How much that is and whether any of it is the student's.
+        var work: CollectedWork?
+        var memory: LessonMemory?
     }
 
     static func perform(_ step: LessonStepKind, plan: LessonPlan, host: Host, ssh: SSHSettings, materials: URL?,
@@ -322,9 +343,14 @@ public enum LessonRunner {
             guard c.result.succeeded else { return .failed(c.problem) }
             context.collected = c.folder
             context.manifest = c.manifest
+            let work = CollectedWork.examine(c.folder, manifest: c.manifest,
+                                             materials: context.memory?.materials.folder(for: m.id))
+            context.work = work
             guard c.folder != nil else { return .done("folder ucznia był pusty") }
-            let count = c.manifest?.fileCount ?? 0
-            return .done("zebrano \(count) \(Plural.files(count))")
+            var text = "zebrano \(Polish.files(work.files)) (\(CollectProgress.size(work.bytes)))"
+            if work.verdict == .empty { text += " – folder ucznia jest pusty" }
+            if work.verdict == .onlyMaterials { text += " – tylko niezmienione materiały nauczyciela, bez pracy ucznia" }
+            return .done(text)
 
         case .quitApps:
             if plan.end.quitAllApps {

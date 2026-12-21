@@ -1031,6 +1031,32 @@ public enum Scripts {
         """#, asRoot: asRoot)
     }
 
+    /// How much `pullArchive` with the same options would copy: `CMCR-SIZE <KB>` (the files' own sizes, not what they
+    /// take on the iMac's disk, where it can tell). Only reads; the same refusal of planted links.
+    public static func folderSize(source: String, asRoot: Bool, skipUnityCaches: Bool) -> RemoteScript {
+        RemoteScript(#"""
+        SRC=\#(shQuote(source))
+        cmcr_require_console "$SRC"
+        SRC="${SRC//\{console\}/$CONSOLE_USER}"; SRC="${SRC/#\~/$HOME}"
+        [ -d "$SRC" ] || { echo "Brak folderu: $SRC" >&2; exit 2; }
+        cmcr_pin_dir "$SRC" || { echo "Brak dostępu do folderu: $SRC" >&2; exit 2; }
+        A=A; du -skA /dev/null >/dev/null 2>&1 || A=""
+        kb() { du -sk$A "$1" 2>/dev/null | awk 'END {print $1 + 0}'; }
+        TOTAL="$(kb .)"
+        if [ \#(skipUnityCaches ? 1 : 0) = 1 ]; then
+          while IFS= read -r -d '' ps; do
+            p="${ps%/ProjectSettings}"
+            [ -d "$p/Assets" ] && [ ! -L "$p/Assets" ] || continue
+            for c in \#(CollectOptions.unityCacheFolders.joined(separator: " ")); do
+              [ -e "$p/$c" ] && [ ! -L "$p/$c" ] && TOTAL=$((TOTAL - $(kb "$p/$c")))
+            done
+          done < <(find . -type d -name ProjectSettings -print0 2>/dev/null)
+        fi
+        [ "$TOTAL" -gt 0 ] || TOTAL=0
+        echo "CMCR-SIZE $TOTAL"
+        """#, asRoot: asRoot)
+    }
+
     /// Empties a folder inside a user account, /tmp or an external volume. The path is resolved first
     /// (`/Volumes/Macintosh HD` is a link to `/`), and Library, hidden folders (e.g. `.ssh`) and the
     /// administrator's home are refused. `dryRun` only lists what would be removed.
