@@ -84,11 +84,13 @@ extension AppModel {
     func updateCaskPrograms(_ plan: CaskUpdatePlan) -> Batch? {
         let title = plan.rows.count == 1 ? "Aktualizacja: \(plan.rows[0].name)" : "Aktualizacja programów z Homebrew"
         return runBatch(title, on: plan.targets, maxParallel: CaskUpdateParallel.limit(maxParallel: settings.maxParallel)) { m, job in
-            let (r, outcomes) = await Operations.updateCasks(plan.programs[m.id] ?? [], on: m, password: self.password(for: m),
-                                                             settings: self.sshSettings, handle: job.handle,
-                                                             maxCapture: Self.jobCapture, onOutput: OutputSink(job).callback)
-            self.caskPrograms.record(outcomes, on: m.id)
-            return r
+            await self.inDownloadSlot(job) {
+                let (r, outcomes) = await Operations.updateCasks(plan.programs[m.id] ?? [], on: m, password: self.password(for: m),
+                                                                 settings: self.sshSettings, handle: job.handle,
+                                                                 maxCapture: Self.jobCapture, onOutput: OutputSink(job).callback)
+                self.caskPrograms.record(outcomes, on: m.id)
+                return r
+            }
         }
     }
 }

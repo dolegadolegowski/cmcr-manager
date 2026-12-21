@@ -99,9 +99,8 @@ struct InstallView: View {
                     // A pasted address often has a space or a line break around it (AUDIT APL-12).
                     let url = downloadURL.trimmingCharacters(in: .whitespacesAndNewlines)
                     let allowUnsigned = model.installAllowUnsigned
-                    model.runScript("Instalacja z URL: \((url as NSString).lastPathComponent)", on: model.selectedMachines) { _ in
-                        Scripts.installFromURL(url, allowUnsigned: allowUnsigned)
-                    }
+                    model.runInstall("Instalacja z URL: \((url as NSString).lastPathComponent)", on: model.selectedMachines,
+                                     .url(url, allowUnsigned: allowUnsigned))
                 }
                 .disabled(!Scripts.isSecureDownloadURL(downloadURL))
             }
@@ -146,7 +145,9 @@ struct InstallView: View {
                 Spacer(minLength: 12)
                 TargetButton(title: "Zainstaluj pakiet", icon: "plus.circle") {
                     let args = "install \(brewCask ? "--cask " : "")\(brewArguments)"
-                    model.runScript("brew \(args)", on: model.selectedMachines) { _ in Scripts.brew(args) }
+                    if let install = LongInstall.brew(args) {
+                        model.runInstall("brew \(args)", on: model.selectedMachines, install)
+                    }
                 }
                 .disabled(brewName.trimmingCharacters(in: .whitespaces).isEmpty)
             }
@@ -156,7 +157,9 @@ struct InstallView: View {
                     model.runScript("Instalacja Homebrew", on: model.selectedMachines) { _ in Scripts.installHomebrew() }
                 }
                 TargetButton(title: "Zainstaluj Javę", icon: "cup.and.saucer", prominent: false) {
-                    model.runScript("brew install oracle-jdk", on: model.selectedMachines) { _ in Scripts.brew("install oracle-jdk") }
+                    if let install = LongInstall.brew("install oracle-jdk") {
+                        model.runInstall("brew install oracle-jdk", on: model.selectedMachines, install)
+                    }
                 }
             }
         } header: {
@@ -204,26 +207,30 @@ struct InstallView: View {
                     let mods = Array(unityModules).sorted()
                     let targets = model.selectedMachines
                     withUnityRelease("Nie można zainstalować edytora Unity", modules: mods) { v, release in
-                        let script = Scripts.unityInstallEditor(version: v, modules: mods, changeset: release?.changeset ?? "",
-                                                                diskNeed: release?.diskNeed(modules: mods))
-                        model.runScript("Unity \(v)" + (mods.isEmpty ? "" : " + \(mods.joined(separator: ","))"), on: targets) { _ in
-                            script
-                        }
+                        model.runInstall("Unity \(v)" + (mods.isEmpty ? "" : " + \(mods.joined(separator: ","))"), on: targets,
+                                         .unityEditor(version: v, modules: mods, changeset: release?.changeset ?? "",
+                                                      diskNeed: release?.diskNeed(modules: mods)))
                     }
                 }
                 .disabled(unityVersion.isEmpty || resolvingUnity)
             }
             FormActionRow("Moduły do zainstalowanego edytora",
                           caption: "Dodaje zaznaczone moduły, gdy edytor w tej wersji już jest na komputerach (linia, np. 6000.6, "
-                              + "to najnowsza wersja zainstalowana na danym komputerze).") {
+                              + "to najnowsza wersja zainstalowana na danym komputerze). Moduły, które już są, są pomijane.") {
                 TargetButton(title: "Dodaj moduły", icon: "plus.square", prominent: false) {
                     let mods = Array(unityModules).sorted()
                     guard let v = installedUnityVersion("Nie można dodać modułów Unity") else { return }
-                    model.runScript("Unity \(v): moduły \(mods.joined(separator: ","))", on: model.selectedMachines) { _ in
-                        Scripts.unityInstallModules(version: v, modules: mods)
+                    let targets = model.selectedMachines
+                    resolvingUnity = true
+                    Task { @MainActor in
+                        // Only for the modules' sizes; without an answer the Mac installs without checking the disk.
+                        let release = try? await UnityReleases.resolve(UnityVersionInput(v) ?? .exact(v))
+                        resolvingUnity = false
+                        model.runInstall("Unity \(v): moduły \(mods.joined(separator: ","))", on: targets,
+                                         .unityModules(version: v, modules: mods, diskNeed: release?.diskNeed(modules: mods)))
                     }
                 }
-                .disabled(unityModules.isEmpty || unityVersion.isEmpty)
+                .disabled(unityModules.isEmpty || unityVersion.isEmpty || resolvingUnity)
             }
             TextField(text: $androidAPIs, prompt: Text("32, 34")) {
                 Text("Wersje Android API")
@@ -235,9 +242,8 @@ struct InstallView: View {
                 TargetButton(title: "Zainstaluj Android SDK", icon: "cpu", prominent: false) {
                     let apis = androidAPIs.split(whereSeparator: { $0 == "," || $0 == " " }).map(String.init)
                     guard let v = installedUnityVersion("Nie można zainstalować Android SDK") else { return }
-                    model.runScript("sdkmanager API \(apis.joined(separator: ","))", on: model.selectedMachines) { _ in
-                        Scripts.androidSDK(unityVersion: v, apiLevels: apis)
-                    }
+                    model.runInstall("sdkmanager API \(apis.joined(separator: ","))", on: model.selectedMachines,
+                                     .androidSDK(unityVersion: v, apiLevels: apis))
                 }
                 .disabled(androidAPIs.isEmpty || unityVersion.isEmpty)
             }
@@ -245,7 +251,8 @@ struct InstallView: View {
             Label("Unity Hub i Android SDK", systemImage: "cube")
         } footer: {
             FormSectionNote("Instalacje Unity trwają długo (edytor to ok. 5 GB do pobrania na każdym komputerze, z modułem Android ok. 8 GB) "
-                            + "– postęp widać w dziale Zadania. Wcześniej zainstaluj Unity Hub (Homebrew: pakiet unity-hub). "
+                            + "– postęp widać w dziale Zadania. Naraz pobierają najwyżej 3 komputery; instalacja działa dalej, gdy połączenie "
+                            + "się zerwie albo ten Mac zaśnie, a to samo działanie pokaże wtedy jej postęp. Wcześniej zainstaluj Unity Hub (Homebrew: pakiet unity-hub). "
                             + "Licencję (logowanie ucznia w Unity Hub albo licencja edukacyjna szkoły) aktywuje się osobno.")
         }
     }

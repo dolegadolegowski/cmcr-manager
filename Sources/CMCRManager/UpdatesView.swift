@@ -201,8 +201,8 @@ struct UpdatesView: View {
                             + "Program ucznia, który właśnie używa takiego narzędzia, może przerwać pracę z błędem. Programy z oknem "
                             + "nie są zmieniane.",
                         button: "Aktualizuj", destructive: false) {
-                        model.runScript("Aktualizacja narzędzi Terminala z Homebrew", on: model.selectedMachines,
-                                        timeout: OperationTimeout.caskUpgrade) { _ in Scripts.brewFormulaUpgrade() }
+                        model.runInstall("Aktualizacja narzędzi Terminala z Homebrew", on: model.selectedMachines,
+                                         .brewFormulaUpgrade())
                     }
                 }
             }
