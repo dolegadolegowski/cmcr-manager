@@ -87,7 +87,10 @@ public struct DiskSpace: Sendable {
     /// nil also for a folder that cannot be written to: saving there fails with a reason of its own.
     public func available(at url: URL) -> Int64? {
         let folder = Self.existing(url)
-        return access(folder.path, W_OK) == 0 ? free(folder) : nil
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue,
+              access(folder.path, W_OK) == 0 else { return nil }
+        return free(folder)
     }
 
     /// Below this a volume counts as full when writing to it has just failed.

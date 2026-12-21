@@ -103,6 +103,7 @@ private final class Attempts: @unchecked Sendable {
         let missing = FileManager.default.temporaryDirectory.appendingPathComponent("nie-ma-\(UUID().uuidString)/a/b")
         #expect(DiskSpace.existing(missing).path == DiskSpace.existing(FileManager.default.temporaryDirectory).path)
         #expect((DiskSpace.live.available(at: missing) ?? 0) > 0)
+        #expect(DiskSpace { _ in 0 }.available(at: URL(fileURLWithPath: "/dev/null/x")) == nil)
     }
 }
 
