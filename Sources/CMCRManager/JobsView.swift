@@ -26,6 +26,8 @@ final class JobHistoryStore: ObservableObject {
 /// Master-detail view of operations: running, this session and history; per-host table and fast log.
 struct JobsView: View {
     @EnvironmentObject var model: AppModel
+    /// Inactive while the teacher works in another window or application.
+    @Environment(\.controlActiveState) private var windowState
     @StateObject private var history = JobHistoryStore()
     @ViewState private var search = ""
 
@@ -69,6 +71,10 @@ struct JobsView: View {
         .onAppear {
             history.load()
             if model.focusedBatchID == nil { model.focusedBatchID = model.batches.first?.id }
+        }
+        // The list shows every failure of this session: they count as seen once the window is looked at.
+        .onChange(of: windowState == .inactive ? [] : model.unseenFailures, initial: true) { _, seen in
+            model.failuresSeen(seen)
         }
         .onChange(of: model.batches.count) { _, _ in
             if model.focusedBatchID == nil { model.focusedBatchID = model.batches.first?.id }

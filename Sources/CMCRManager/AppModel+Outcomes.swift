@@ -109,3 +109,46 @@ enum VoiceOver {
         AccessibilityNotification.Announcement(message).post()
     }
 }
+
+// MARK: - Badge
+
+/// The red number of unseen failed actions at Zadania in the sidebar.
+struct FailureBadge: View {
+    let count: Int
+
+    var body: some View {
+        Text("\(count)")
+            .font(.caption.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(.white)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .background(Color.red, in: Capsule())
+            .accessibilityLabel("Nieobejrzane działania z błędami: \(count)")
+    }
+
+    /// The symbol of a toolbar button with the red number at its corner. A toolbar item takes only a plain image and
+    /// a title – overlays are dropped, and its own badges need macOS 26 – so the number is drawn into the image.
+    static func toolbarImage(symbol: String, count: Int) -> NSImage {
+        let base = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 15, weight: .regular)) ?? NSImage()
+        let text = NSAttributedString(string: "\(count)", attributes: [
+            .font: NSFont.systemFont(ofSize: 9, weight: .bold), .foregroundColor: NSColor.white,
+        ])
+        let number = text.size()
+        let badge = NSSize(width: max(13, ceil(number.width) + 7), height: 13)
+        let size = NSSize(width: base.size.width + 1.5 * badge.width, height: max(base.size.height, 14) + 4)
+        return NSImage(size: size, flipped: false) { _ in
+            // Room on both sides keeps the symbol centred over the button's title.
+            let place = NSRect(x: 0.75 * badge.width, y: 0, width: base.size.width, height: base.size.height)
+            base.draw(in: place)
+            NSColor.labelColor.set()
+            place.fill(using: .sourceAtop)
+            let corner = NSRect(x: size.width - badge.width, y: size.height - badge.height, width: badge.width, height: badge.height)
+            NSColor.systemRed.set()
+            NSBezierPath(roundedRect: corner, xRadius: 6.5, yRadius: 6.5).fill()
+            text.draw(at: NSPoint(x: corner.midX - number.width / 2, y: corner.midY - number.height / 2))
+            return true
+        }
+    }
+}

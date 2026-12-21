@@ -199,15 +199,22 @@ struct ActivityToolbarButton: View {
         Button {
             showing.toggle()
         } label: {
-            if running > 0 {
-                Label("W toku: \(running)", systemImage: "hourglass")
+            let title = running > 0 ? "W toku: \(running)" : "Aktywność"
+            let symbol = running > 0 ? "hourglass" : "list.bullet.rectangle"
+            if model.unseenFailures.isEmpty {
+                Label(title, systemImage: symbol)
             } else {
-                Label("Aktywność", systemImage: "list.bullet.rectangle")
+                Label {
+                    Text(title)
+                } icon: {
+                    Image(nsImage: FailureBadge.toolbarImage(symbol: symbol, count: model.unseenFailures.count))
+                }
             }
         }
-        .help(running > 0 ? "W toku: \(Polish.jobs(running)). Kliknij, aby zobaczyć postęp lub przerwać."
-                          : "Ostatnie działania i ich wyniki")
-        .accessibilityLabel(running > 0 ? "Działania w toku: \(running)" : "Ostatnie działania")
+        .help([running > 0 ? "W toku: \(Polish.jobs(running)). Kliknij, aby zobaczyć postęp lub przerwać."
+                           : "Ostatnie działania i ich wyniki", model.unseenFailuresText].compactMap { $0 }.joined(separator: "\n"))
+        .accessibilityLabel([running > 0 ? "Działania w toku: \(running)" : "Ostatnie działania", model.unseenFailuresText]
+            .compactMap { $0 }.joined(separator: ". "))
         .popover(isPresented: $showing, arrowEdge: .bottom) {
             ActivityPopover(close: { showing = false })
                 .environmentObject(model)
@@ -218,6 +225,14 @@ struct ActivityToolbarButton: View {
 private struct ActivityPopover: View {
     @EnvironmentObject var model: AppModel
     let close: () -> Void
+    /// Older failures nobody has looked at are listed too, and stay listed once they count as seen.
+    @ViewState private var older: Set<UUID> = []
+
+    static let recent = 8
+
+    private var shown: [Batch] {
+        model.batches.enumerated().filter { $0.offset < Self.recent || older.contains($0.element.id) }.map(\.element)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -232,7 +247,7 @@ private struct ActivityPopover: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(model.batches.prefix(8)) { batch in
+                        ForEach(shown) { batch in
                             ActivityRow(batch: batch) {
                                 close()
                                 model.showJobs(batch.id)
@@ -255,6 +270,11 @@ private struct ActivityPopover: View {
             .padding(10)
         }
         .frame(width: 380)
+        .onChange(of: model.unseenFailures, initial: true) { _, unseen in
+            guard !unseen.isEmpty else { return }
+            older.formUnion(unseen)
+            model.failuresSeen(unseen)
+        }
     }
 }
 
