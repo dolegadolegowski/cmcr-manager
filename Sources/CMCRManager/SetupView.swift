@@ -862,6 +862,7 @@ struct GeneralSettings: View {
             StudentFolderSettings()
             ConnectionSettings()
             ScreenPreviewSettings()
+            NotificationSettings()
             UpdateSettingsSection()
             AppFilesSettings()
             Section {
@@ -1148,7 +1149,7 @@ struct AppSettingsWindow: View {
 
     var body: some View {
         TabView(selection: $tab) {
-            pane { ConfigurationLinkSection(); StudentFolderSettings(); AppFilesSettings() }
+            pane { ConfigurationLinkSection(); StudentFolderSettings(); NotificationSettings(); AppFilesSettings() }
                 .tabItem { Label("Ogólne", systemImage: "gearshape") }
                 .tag(SettingsTab.general)
             pane { ConnectionSettings() }

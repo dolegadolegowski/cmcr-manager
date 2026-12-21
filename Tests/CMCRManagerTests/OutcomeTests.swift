@@ -244,4 +244,21 @@ import UserNotifications
             #expect(!JobNotifier.shouldPost(batch, appIsActive: true))
         }
     }
+
+    @Test func theSettingsRowSaysWhetherMacOSAllowsNotifications() {
+        #expect(NotificationPermission(.authorized, alerts: .enabled) == .allowed)
+        #expect(NotificationPermission(.authorized, alerts: .disabled) == .noBanners)
+        #expect(NotificationPermission(.denied, alerts: .disabled) == .denied)
+        #expect(NotificationPermission(.notDetermined, alerts: .notSupported) == .notAsked)
+        #expect(NotificationPermission.denied.needsAttention && !NotificationPermission.allowed.needsAttention)
+        #expect(NotificationPermission.systemSettingsURL(bundleID: "pl.cmcr.manager").absoluteString
+                == "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=pl.cmcr.manager")
+    }
+
+    /// Room for two digits, and an image that keeps its red (a template image would be drawn in one colour).
+    @Test func theToolbarBadgeIsDrawnIntoTheImage() {
+        let one = FailureBadge.toolbarImage(symbol: "hourglass", count: 1)
+        let many = FailureBadge.toolbarImage(symbol: "hourglass", count: 12)
+        #expect(!one.isTemplate && many.size.width > one.size.width)
+    }
 }
