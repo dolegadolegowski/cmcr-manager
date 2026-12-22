@@ -5,6 +5,11 @@ import UniformTypeIdentifiers
 struct InstallView: View {
     @EnvironmentObject var model: AppModel
     @ViewState private var downloadURL = ""
+    @ViewState private var downloadSHA = ""
+    /// „Pobierz raz…” chosen by the teacher; nil: decided by the number of computers (`InstallView.downloadsOnce`).
+    @ViewState private var onceChoice: Bool?
+    /// The size of the file is being asked for (the button waits, no second click asks twice).
+    @ViewState private var checkingSize = false
     @ViewState private var brewName = ""
     @ViewState private var brewCask = true
     @ViewState private var unityVersion = "6000.6"
@@ -53,6 +58,11 @@ struct InstallView: View {
         model.from(part) { _ = model.runScript(title, on: targets, script: script) }
     }
 
+    /// The same for a long installation that goes on on the iMacs without the connection.
+    private func runInstall(_ part: PagePart, _ title: String, on targets: [Machine], _ install: LongInstall) {
+        model.from(part) { _ = model.runInstall(title, on: targets, install) }
+    }
+
     // MARK: From files on this Mac
 
     var localSection: some View {
@@ -92,26 +102,73 @@ struct InstallView: View {
 
     // MARK: From a web address
 
+    /// Whether the file is downloaded once to this Mac. Several computers: yes, unless the teacher chose otherwise – the
+    /// school's internet carries the file once. One computer: nothing would be saved, and the present way goes on on the
+    /// iMac when the connection breaks. A file:// address names a file on the iMacs.
+    static func downloadsOnce(_ choice: Bool?, computers: Int, url: String) -> Bool {
+        guard (try? OnceInstaller(url)) != nil else { return false }
+        return choice ?? (computers > 1)
+    }
+
     var urlSection: some View {
-        Section {
+        let once = Self.downloadsOnce(onceChoice, computers: model.selectedMachines.count, url: downloadURL)
+        let sha = downloadSHA.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shaValid = sha.isEmpty || Scripts.normalizedSHA256(sha) != nil
+        return Section {
             TextField("Adres instalatora", text: $downloadURL, prompt: Text("https://…/Instalator.pkg"))
+            TextField(text: $downloadSHA, prompt: Text("opcjonalnie, 64 znaki")) {
+                Text("Suma SHA-256")
+                if !shaValid { Text("To nie jest suma SHA-256 (64 znaki 0–9, a–f).").foregroundStyle(.orange) }
+            }
+            .help("Jeśli producent podaje sumę kontrolną pliku, wklej ją – plik z inną sumą nie zostanie zainstalowany.")
+            Picker("Pobieranie", selection: Binding(get: { once }, set: { onceChoice = $0 })) {
+                Text("Każdy komputer pobiera sam").tag(false)
+                Text("Pobierz raz na tym Macu i roześlij").tag(true)
+            }
+            .disabled((try? OnceInstaller(downloadURL)) == nil)
             HStack(spacing: 12) {
-                Text("Każdy komputer pobierze plik sam – wygodne przy dużych instalatorach (.pkg, .dmg lub .zip). Tylko adresy https:// (albo file:// – plik, który już jest na iMacu).")
+                Text(once ? "Ten Mac pobierze plik raz, pokaże jego sumę SHA-256 i wyśle go w sieci szkoły (najwyżej na 3 komputery "
+                     + "naraz). Podpis i notaryzację każdy komputer sprawdza sam. Zostaw ten Mac włączony do końca."
+                     : "Każdy komputer pobierze plik sam z internetu (.pkg, .dmg lub .zip) – także gdy ten Mac się rozłączy. Tylko "
+                     + "adresy https:// (albo file:// – plik, który już jest na iMacu).")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 12)
-                TargetButton(title: "Pobierz i zainstaluj", icon: "arrow.down.app") {
-                    // A pasted address often has a space or a line break around it (AUDIT APL-12).
-                    let url = downloadURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let allowUnsigned = model.installAllowUnsigned
-                    run(.installURL, "Instalacja z URL: \((url as NSString).lastPathComponent)", on: model.selectedMachines) { _ in
-                        Scripts.installFromURL(url, allowUnsigned: allowUnsigned)
-                    }
-                }
-                .disabled(!Scripts.isSecureDownloadURL(downloadURL))
+                if checkingSize { ProgressView().controlSize(.small) }
+                TargetButton(title: "Pobierz i zainstaluj", icon: "arrow.down.app") { installFromAddress(once: once) }
+                    .disabled(!Scripts.isSecureDownloadURL(downloadURL) || !shaValid || checkingSize)
             }
         } header: {
             Label("Z internetu", systemImage: "link")
+        }
+    }
+
+    /// One computer that downloads by itself starts at once; otherwise the size is asked for first and the estimate shown.
+    private func installFromAddress(once: Bool) {
+        // A pasted address often has a space or a line break around it (AUDIT APL-12).
+        let url = downloadURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sha = Scripts.normalizedSHA256(downloadSHA)
+        let targets = model.actionTargets
+        let direct = LongInstall.url(url, sha256: sha, allowUnsigned: model.installAllowUnsigned)
+        let title = "Instalacja z URL: \((url as NSString).lastPathComponent)"
+        guard let installer = try? OnceInstaller(url, sha256: sha), !targets.isEmpty, once || targets.count > 1 else {
+            runInstall(.installURL, title, on: model.selectedMachines, direct)
+            return
+        }
+        checkingSize = true
+        Task {
+            let bytes = await installer.size()
+            checkingSize = false
+            let estimate = ShareEstimate(bytes: bytes, computers: targets.count, speeds: model.measuredSpeeds(targets))
+            confirm = ConfirmRequest(title: once ? "Pobrać \(installer.name) raz i rozesłać?" : "Pobrać \(installer.name) na każdy komputer?",
+                                     message: estimate.internet(once: once) + (once ? " " + estimate.sending : ""),
+                                     button: "Pobierz i zainstaluj", destructive: false, targets: targets) {
+                if once {
+                    model.from(.installURL) { model.installOnce(installer, on: targets) }
+                } else {
+                    runInstall(.installURL, title, on: targets, direct)
+                }
+            }
         }
     }
 
@@ -151,7 +208,9 @@ struct InstallView: View {
                 Spacer(minLength: 12)
                 TargetButton(title: "Zainstaluj pakiet", icon: "plus.circle") {
                     let args = "install \(brewCask ? "--cask " : "")\(brewArguments)"
-                    run(.installBrew, "brew \(args)", on: model.selectedMachines) { _ in Scripts.brew(args) }
+                    if let install = LongInstall.brew(args) {
+                        runInstall(.installBrew, "brew \(args)", on: model.selectedMachines, install)
+                    }
                 }
                 .disabled(brewName.trimmingCharacters(in: .whitespaces).isEmpty)
             }
@@ -161,11 +220,15 @@ struct InstallView: View {
                     run(.installBrew, "Instalacja Homebrew", on: model.selectedMachines) { _ in Scripts.installHomebrew() }
                 }
                 TargetButton(title: "Zainstaluj Javę", icon: "cup.and.saucer", prominent: false) {
-                    run(.installBrew, "brew install oracle-jdk", on: model.selectedMachines) { _ in Scripts.brew("install oracle-jdk") }
+                    if let install = LongInstall.brew("install oracle-jdk") {
+                        runInstall(.installBrew, "brew install oracle-jdk", on: model.selectedMachines, install)
+                    }
                 }
             }
         } header: {
             Label("Homebrew – katalog darmowych programów", systemImage: "mug")
+        } footer: {
+            FormSectionNote("Program, który już jest na komputerze, zostaje bez zmian. Nowsze wersje instaluje się w dziale Aktualizacje.")
         }
     }
 
@@ -207,26 +270,30 @@ struct InstallView: View {
                     let mods = Array(unityModules).sorted()
                     let targets = model.selectedMachines
                     withUnityRelease("Nie można zainstalować edytora Unity", modules: mods) { v, release in
-                        let script = Scripts.unityInstallEditor(version: v, modules: mods, changeset: release?.changeset ?? "",
-                                                                diskNeed: release?.diskNeed(modules: mods))
-                        run(.installUnity, "Unity \(v)" + (mods.isEmpty ? "" : " + \(mods.joined(separator: ","))"), on: targets) { _ in
-                            script
-                        }
+                        runInstall(.installUnity, "Unity \(v)" + (mods.isEmpty ? "" : " + \(mods.joined(separator: ","))"), on: targets,
+                                         .unityEditor(version: v, modules: mods, changeset: release?.changeset ?? "",
+                                                      diskNeed: release?.diskNeed(modules: mods)))
                     }
                 }
                 .disabled(unityVersion.isEmpty || resolvingUnity)
             }
             FormActionRow("Moduły do zainstalowanego edytora",
                           caption: "Dodaje zaznaczone moduły, gdy edytor w tej wersji już jest na komputerach (linia, np. 6000.6, "
-                              + "to najnowsza wersja zainstalowana na danym komputerze).") {
+                              + "to najnowsza wersja zainstalowana na danym komputerze). Moduły, które już są, są pomijane.") {
                 TargetButton(title: "Dodaj moduły", icon: "plus.square", prominent: false) {
                     let mods = Array(unityModules).sorted()
                     guard let v = installedUnityVersion("Nie można dodać modułów Unity") else { return }
-                    run(.installUnity, "Unity \(v): moduły \(mods.joined(separator: ","))", on: model.selectedMachines) { _ in
-                        Scripts.unityInstallModules(version: v, modules: mods)
+                    let targets = model.selectedMachines
+                    resolvingUnity = true
+                    Task { @MainActor in
+                        // Only for the modules' sizes; without an answer the Mac installs without checking the disk.
+                        let release = try? await UnityReleases.resolve(UnityVersionInput(v) ?? .exact(v))
+                        resolvingUnity = false
+                        runInstall(.installUnity, "Unity \(v): moduły \(mods.joined(separator: ","))", on: targets,
+                                         .unityModules(version: v, modules: mods, diskNeed: release?.diskNeed(modules: mods)))
                     }
                 }
-                .disabled(unityModules.isEmpty || unityVersion.isEmpty)
+                .disabled(unityModules.isEmpty || unityVersion.isEmpty || resolvingUnity)
             }
             TextField(text: $androidAPIs, prompt: Text("32, 34")) {
                 Text("Wersje Android API")
@@ -238,9 +305,8 @@ struct InstallView: View {
                 TargetButton(title: "Zainstaluj Android SDK", icon: "cpu", prominent: false) {
                     let apis = androidAPIs.split(whereSeparator: { $0 == "," || $0 == " " }).map(String.init)
                     guard let v = installedUnityVersion("Nie można zainstalować Android SDK") else { return }
-                    run(.installUnity, "sdkmanager API \(apis.joined(separator: ","))", on: model.selectedMachines) { _ in
-                        Scripts.androidSDK(unityVersion: v, apiLevels: apis)
-                    }
+                    runInstall(.installUnity, "sdkmanager API \(apis.joined(separator: ","))", on: model.selectedMachines,
+                                     .androidSDK(unityVersion: v, apiLevels: apis))
                 }
                 .disabled(androidAPIs.isEmpty || unityVersion.isEmpty)
             }
@@ -248,7 +314,8 @@ struct InstallView: View {
             Label("Unity Hub i Android SDK", systemImage: "cube")
         } footer: {
             FormSectionNote("Instalacje Unity trwają długo (edytor to ok. 5 GB do pobrania na każdym komputerze, z modułem Android ok. 8 GB) "
-                            + "– postęp widać w dziale Zadania. Wcześniej zainstaluj Unity Hub (Homebrew: pakiet unity-hub). "
+                            + "– postęp widać w dziale Zadania. Naraz pobierają najwyżej 3 komputery; instalacja działa dalej, gdy połączenie "
+                            + "się zerwie albo ten Mac zaśnie, a to samo działanie pokaże wtedy jej postęp. Wcześniej zainstaluj Unity Hub (Homebrew: pakiet unity-hub). "
                             + "Licencję (logowanie ucznia w Unity Hub albo licencja edukacyjna szkoły) aktywuje się osobno.")
         }
     }

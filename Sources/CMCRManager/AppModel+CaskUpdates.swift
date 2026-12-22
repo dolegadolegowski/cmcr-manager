@@ -154,8 +154,10 @@ extension AppModel {
         let title = quitOn.isEmpty ? "Aktualizacja: \(app.title)" : "Zamknięcie i aktualizacja: \(app.title)"
         return runBatch(title, on: targets, maxParallel: CaskUpdateParallel.limit(maxParallel: settings.maxParallel)) { m, job in
             let policy: CaskRunningPolicy = quitOn[m.id].map { .quit(users: $0) } ?? .skip
-            let r = await self.ssh(Scripts.caskUpgrade(app, running: policy, adoptManual: adopt), on: m, job: job,
-                                   timeout: OperationTimeout.caskUpgrade)
+            let r = await self.inDownloadSlot(job) {
+                await self.ssh(Scripts.caskUpgrade(app, running: policy, adoptManual: adopt), on: m, job: job,
+                               timeout: OperationTimeout.caskUpgrade)
+            }
             self.caskUpdates.record(r, on: m.id, policy: policy)
             return r
         }

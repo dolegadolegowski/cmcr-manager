@@ -4,7 +4,7 @@ import SwiftUI
 /// Instalacja › LM Studio: local language models on the student account of the checked Macs (the account from the
 /// settings, LM Studio's default models folder). Per Mac: LM Studio and its version, lms, downloaded models, the loaded
 /// model, the server, chip/RAM/free space and whether the chosen model fits. Actions: download (each iMac from the
-/// internet, at most 3 at once), load/unload, start/stop the local server (this Mac only), remove a model.
+/// internet, at most 3 at once), send a model one Mac has to the others, load/unload, start/stop the local server (this Mac only), remove a model.
 struct LMStudioSection: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject var panel: LMStudioPanel
@@ -19,6 +19,9 @@ struct LMStudioSection: View {
     @ViewState private var portText = String(LMStudio.defaultPort)
     @ViewState private var confirm: ConfirmRequest?
     @ViewState private var editingList = false
+    /// „Roześlij model…”: the chosen source and model folder (empty: the first one).
+    @ViewState private var originID = ""
+    @ViewState private var sendFolder = ""
 
     /// A size „Proponowane” wrote into the size field, and for which model.
     struct SuggestedSize: Equatable {
@@ -92,6 +95,7 @@ struct LMStudioSection: View {
                 TargetButton(title: "Pobierz model", icon: "arrow.down.circle") { download() }
                     .disabled(ref == nil)
             }
+            sendRow
             FormActionRow("Model w pamięci", caption: "Ładowanie z długością kontekstu i akceleracją GPU podanymi wyżej.") {
                 TargetButton(title: "Usuń model…", icon: "trash", role: .destructive, prominent: false) { remove() }
                     .disabled(ref == nil)
@@ -313,6 +317,58 @@ struct LMStudioSection: View {
             model.runLMStudio("LM Studio: pobieranie \(ref.key)", on: plan.run, maxParallel: LMStudio.downloadParallel) { _ in
                 Scripts.lmStudioGet(ref, sizeBytes: size, studentUser: student)
             }
+        }
+    }
+
+    // MARK: Sending a model from one Mac to the others
+
+    var sendRow: some View {
+        let origins = LMStudioOrigin.all(model.machines, states: panel.states, local: panel.local)
+        let origin = origins.first { $0.id == originID } ?? origins.first
+        let chosen = origin?.models.first { $0.folder == sendFolder } ?? origin?.models.first
+        return Group {
+            FormActionRow("Rozsyłanie modelu",
+                          caption: origins.isEmpty
+                              ? "Model, który ma już jeden komputer, można rozesłać bez internetu. Najpierw „Sprawdź stan LM Studio”."
+                              : "Model z jednego komputera trafia raz na ten Mac i dalej w sieci szkoły (najwyżej na 3 komputery naraz). "
+                                  + "Każdy komputer sprawdza sumy SHA-256; ten sam model jest pomijany.") {
+                TargetButton(title: "Roześlij model…", icon: "arrow.triangle.branch", prominent: false) {
+                    if let origin, let chosen { send(chosen, from: origin) }
+                }
+                .disabled(chosen == nil)
+            }
+            if let origin, let chosen {
+                Picker("Źródło modelu", selection: Binding(get: { origin.id }, set: { originID = $0; sendFolder = "" })) {
+                    ForEach(origins) { Text($0.name).tag($0.id) }
+                }
+                Picker("Model do rozesłania", selection: Binding(get: { chosen.folder }, set: { sendFolder = $0 })) {
+                    ForEach(origin.models, id: \.folder) { m in
+                        Text("\(m.folder) – \(LMStudio.gb(m.sizeBytes))").tag(m.folder)
+                    }
+                }
+            }
+        }
+    }
+
+    func send(_ chosen: LMStudioModel, from origin: LMStudioOrigin) {
+        let targets = model.actionTargets.filter { $0.id != origin.machine?.id }
+        let bytes = chosen.sizeBytes > 0 ? chosen.sizeBytes : nil
+        let decisions = targets.map { m in
+            (name: m.name, decision: LMStudioDecision.decideSend(bytes: bytes, state: panel.states[m.id], allowTight: allowTight))
+        }
+        let run = zip(targets, decisions).filter { $0.1.decision.runs }.map(\.0)
+        let summary = LMStudioDecision.summary(decisions, download: true).replacingOccurrences(of: "Pobieranie", with: "Wysyłanie")
+        guard !run.isEmpty else {
+            model.reportFailure("Nie rozesłano modelu \(chosen.folder)", hint: targets.isEmpty
+                                ? "Zaznacz komputery inne niż źródło (\(origin.name))." : summary)
+            return
+        }
+        let estimate = ShareEstimate(bytes: bytes, computers: run.count, speeds: model.measuredSpeeds(run))
+        let allowTight = allowTight
+        confirm = ConfirmRequest(title: "Rozesłać \(chosen.folder) na konto „\(student)”?",
+                                 message: "Źródło: \(origin.name). \(ShareEstimate.nothingFromInternet) \(estimate.sending) \(summary)",
+                                 button: "Roześlij", destructive: false, targets: run) {
+            model.sendLMStudioModel(chosen, from: origin, to: run, allowTight: allowTight)
         }
     }
 

@@ -24,39 +24,13 @@ import Foundation
 public extension Scripts {
 
     /// Variables and helpers shared by `caskStatus` and `caskUpgrade`.
-    static let caskLibrary = #"""
+    static let caskLibrary = openAppsLibrary + "\n" + progressLibrary + "\n" + #"""
     CMCR_APPS="${CMCR_APPS_DIR:-/Applications}"
     CASK_DIR="${CMCR_CASK_STATE_DIR:-$HOME/Library/Logs/CMCR/cask}"
     CASK_LOG=""
     # One line for the job and, while this Mac runs the update, for its log (a later session follows that log).
     cask_say() { printf '%s\n' "$*"; [ -z "$CASK_LOG" ] || printf '%s\n' "$*" >> "$CASK_LOG"; }
     cask_err() { printf '%s\n' "$*" >&2; [ -z "$CASK_LOG" ] || printf '%s\n' "$*" >> "$CASK_LOG"; }
-    # cask_size BYTES → „412 MB”, „1,4 GB”.
-    cask_size() {
-      awk -v b="${1:-0}" 'BEGIN { if (b >= 1e9) s = sprintf("%.1f GB", b / 1e9); else s = sprintf("%d MB", int(b / 1e6 + 0.5)); sub(/\./, ",", s); print s }'
-    }
-    # cask_dur SECONDS → „45 s”, „3 min 10 s”, „1 h 5 min”.
-    cask_dur() {
-      local s="${1:-0}"
-      if [ "$s" -ge 3600 ]; then echo "$((s / 3600)) h $(((s % 3600) / 60)) min"
-      elif [ "$s" -ge 60 ]; then echo "$((s / 60)) min $((s % 60)) s"
-      else echo "$s s"; fi
-    }
-    # cask_progress DONE TOTAL BYTES_PER_SECOND → „412 MB z 1,4 GB (29%), 6,8 MB/s, zostało ok. 2 min” (TOTAL 0: unknown).
-    cask_progress() {
-      awk -v d="${1:-0}" -v t="${2:-0}" -v v="${3:-0}" '
-        function sz(b,  s) { if (b >= 1e9) s = sprintf("%.1f GB", b / 1e9); else s = sprintf("%d MB", int(b / 1e6 + 0.5)); sub(/\./, ",", s); return s }
-        BEGIN {
-          line = sz(d)
-          if (t > 0) { p = int(d * 100 / t); if (p > 100) p = 100; line = line " z " sz(t) " (" p "%)" }
-          sp = sprintf("%.1f MB/s", v / 1e6); sub(/\./, ",", sp); line = line ", " sp
-          if (t > 0 && v > 0 && d < t) {
-            r = (t - d) / v
-            line = line ", zostało " (r < 60 ? "mniej niż minuta" : "ok. " int(r / 60 + 0.5) " min")
-          }
-          print line
-        }'
-    }
     # cask_tree PID – the process and all its descendants, children first.
     cask_tree() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do cask_tree "$c"; done; echo "$1"; }
     # cask_kill_tree PID [SECONDS] – stops Homebrew and its curl (never an app of a student): SIGTERM, SIGKILL after
@@ -73,14 +47,6 @@ public extension Scripts {
       done
       kill -KILL $alive 2>/dev/null
       return 0
-    }
-    # cask_since PID → „10:42”, when the process started.
-    cask_since() {
-      local e s
-      e="$(ps -p "$1" -o etime= 2>/dev/null | tr -d ' ')"
-      [ -n "$e" ] || return 1
-      s="$(printf '%s\n' "$e" | awk -F'[-:]' '{ n = NF; s = $n + 60 * $(n - 1); if (n >= 3) s += 3600 * $(n - 2); if (n >= 4) s += 86400 * $(n - 3); print s }')"
-      date -r "$(( $(date +%s) - s ))" +%H:%M
     }
     # The run's pid file, log and result live in the admin's own private folder; a link or a folder of another account
     # is refused (it could redirect what the update writes).
@@ -102,23 +68,11 @@ public extension Scripts {
       c="$(ps -p "$p" -o command= 2>/dev/null)"
       case "$c" in *CMCR:SESSION-STARTED*) printf '%s\n' "$p" ;; *) return 1 ;; esac
     }
-    # cask_brew_busy – pid of a Homebrew command that changes something, running now (any account: one Homebrew
-    # prefix, one lock).
-    cask_brew_busy() {
-      local p
-      p="$(pgrep -f 'Library/Homebrew/brew\.(rb|sh) +(upgrade|install|reinstall|uninstall|update|cleanup|fetch|autoremove|tap|untap)( |$)' 2>/dev/null | head -n 1)"
-      [ -n "$p" ] && printf '%s\n' "$p"
-    }
-    # cask_app_procs – „pid uid user” of every process run from the app's bundle by a person (uid ≥ 501): the IDE and
-    # the Gradle/Kotlin daemons on its bundled Java, in the session at the screen and in background sessions.
-    cask_app_procs() {
-      cmcr_ps -axww -o pid=,uid=,user=,comm= 2>/dev/null | awk -v p="$APP/" '
-        $2 >= 501 { c = $0; sub(/^ *[0-9]+ +[0-9]+ +[^ ]+ +/, "", c); if (index(c, p) == 1) print $1, $2, $3 }'
-    }
+    # cask_app_procs – „pid uid user” of every process run from the app's bundle (and the cask's other bundles,
+    # $MOREAPPS) by a person (uid ≥ 501): cmcr_open_procs.
+    cask_app_procs() { cmcr_open_procs "$(dirname "$APP")" "$(basename "$APP")"$'\n'"${MOREAPPS:-}"; }
     # cask_app_users – „jan, ola” (account names that are not letters, digits and ._- are shown as „?”).
-    cask_app_users() {
-      cask_app_procs | awk '{ u = $3; if (u !~ /^[A-Za-z0-9._-]+$/) u = "?"; if (!(u in s)) { s[u] = 1; l = l (l == "" ? "" : ", ") u } } END { print l }'
-    }
+    cask_app_users() { cask_app_procs | cmcr_users_of; }
     # cask_unconfirmed – the accounts in $USERS (from cask_app_users) the confirmation of the close did not name
     # ($QUITUSERS, space-separated): „ola, ?” (an account shown as „?” is never confirmed).
     cask_unconfirmed() {
@@ -152,6 +106,39 @@ public extension Scripts {
       INST="$(cmcr_plist "$CMCR_TMP/info.json" casks.0.installed)"
       URL="$(cmcr_plist "$CMCR_TMP/info.json" casks.0.url)"
       [ -n "$LATEST" ]
+    }
+    # cask_apps_problem – why the cask in info.json (cask_versions) is not updated here, or nothing: it must be made of
+    # exactly the bundles in /Applications the open check looks at ($APPNAME, $MOREAPPS), without a package or an
+    # installer program, and must not close programs by itself during an upgrade (on_upgrade).
+    cask_apps_problem() {
+      local f="$CMCR_TMP/info.json" i=0 n k t found=""
+      n="$(cmcr_plist "$f" casks.0.artifacts)"; case "$n" in ''|*[!0-9]*) n=0 ;; esac
+      while [ $i -lt "$n" ]; do
+        for k in $(cmcr_plist "$f" "casks.0.artifacts.$i"); do
+          case "$k" in
+            pkg|installer) echo "nowa wersja instaluje się z pakietu"; return 0 ;;
+            uninstall) [ -z "$(cmcr_plist "$f" "casks.0.artifacts.$i.uninstall.0.on_upgrade")" ] \
+                         || { echo "podczas aktualizacji Homebrew sam zamyka programy"; return 0; } ;;
+            app)
+              t="$(cmcr_plist "$f" "casks.0.artifacts.$i.target")"
+              [ -n "$t" ] || t="$(cmcr_plist "$f" "casks.0.artifacts.$i.app.1.target")"
+              [ -n "$t" ] || t="$(cmcr_plist "$f" "casks.0.artifacts.$i.app.0")"
+              case "$t" in /Applications/*) t="${t#/Applications/}" ;; "$CMCR_APPS"/*) t="${t#"$CMCR_APPS"/}" ;; esac
+              found="$found$t"$'\n' ;;
+          esac
+        done
+        i=$((i + 1))
+      done
+      [ -n "$found" ] || { echo "nie ma już aplikacji (.app)"; return 0; }
+      [ "$(printf '%s' "$found" | iconv -c -f UTF-8-MAC -t UTF-8 | sort -u)" = "$(printf '%s\n%s' "$APPNAME" "$MOREAPPS" | sed '/^$/d' | sort -u)" ] \
+        || echo "składa się teraz z innych aplikacji"
+    }
+    # cask_version_ge A B – A is the same version as B or newer (numbers before „,” only; anything else: no).
+    cask_version_ge() {
+      printf '%s\n%s\n' "${1%%,*}" "${2%%,*}" | awk -F. '
+        { for (i = 1; i <= NF; i++) if ($i !~ /^[0-9]+$/) bad = 1; if (NF == 0) bad = 1 }
+        NR == 1 { n = split($0, a, ".") } NR == 2 { m = split($0, b, ".") }
+        END { if (bad || NR != 2) exit 1; for (i = 1; i <= (n > m ? n : m); i++) if (a[i] + 0 != b[i] + 0) exit !(a[i] + 0 > b[i] + 0); exit 0 }'
     }
     cask_app_version() { cmcr_plist "$APP/Contents/Info.plist" CFBundleShortVersionString; }
     """#
@@ -188,16 +175,87 @@ public extension Scripts {
         """#)
     }
 
+    /// Every program Homebrew has on the Mac, read-only (`CaskInventory.parse`): `brew update` as in `caskStatus`, then
+    /// `brew info` of the installed casks as Homebrew prints it, the applications in /Applications with their versions, who has
+    /// which of them open, and the updates started by CMCR that still run. Lines: `CMCR:CASKS<TAB>kind<TAB>…`.
+    static func caskInventory(updateSeconds: Int = 90) -> RemoteScript {
+        RemoteScript(caskLibrary + "\n" + #"""
+        if ! command -v brew >/dev/null 2>&1; then
+          echo "Homebrew nie jest zainstalowany (użyj „Zainstaluj Homebrew” w dziale Instalacja)." >&2; exit 2
+        fi
+        export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 NONINTERACTIVE=1 HOMEBREW_NO_COLOR=1 HOMEBREW_NO_EMOJI=1
+        BUSY=""; NOTE=""
+        B="$(cask_brew_busy)" && BUSY="od $(cask_since "$B")"
+        if [ -z "$BUSY" ] && [ \#(max(0, updateSeconds)) -gt 0 ]; then
+          cask_brew_update \#(max(0, updateSeconds)) || NOTE="nie udało się odświeżyć listy wersji (brew update)"
+        fi
+        if ! brew info --json=v2 --cask --installed </dev/null >"$CMCR_TMP/info.json" 2>"$CMCR_TMP/info.err" || [ ! -s "$CMCR_TMP/info.json" ]; then
+          echo "✘ Homebrew nie podał listy programów: $(head -n 3 "$CMCR_TMP/info.err" | tr '\n' ' ')" >&2; exit 1
+        fi
+        printf 'CMCR:CASKS\tinfo\t%s\t%s\n' "$BUSY" "$NOTE"
+        for APP in "$CMCR_APPS"/*.app; do
+          [ -d "$APP" ] || continue
+          N="$(basename "$APP")"
+          case "$N" in *$'\t'*|*$'\n'*) continue ;; esac
+          printf 'CMCR:CASKS\tapp\t%s\t%s\n' "$N" "$(cask_app_version | tr '\t\n' '  ')"
+        done
+        cmcr_open_bundles "$CMCR_APPS" | awk -F'\t' '
+          { split($1, p, " "); u = p[3]; if (u !~ /^[A-Za-z0-9._-]+$/) u = "?"; if (!((u, $2) in s)) { s[u, $2] = 1; print "CMCR:CASKS\topen\t" $2 "\t" u } }'
+        for P in "$CASK_DIR"/*.pid; do
+          [ -f "$P" ] || continue
+          T="$(basename "$P" .pid)"; R="$(cask_runner "$T")" && printf 'CMCR:CASKS\trun\t%s\t%s\n' "$T" "$(cask_since "$R")"
+        done
+        printf 'CMCR:CASKS\tjson\t%s\n' "$(base64 < "$CMCR_TMP/info.json" | tr -d '\n')"
+        exit 0
+        """#)
+    }
+
+    /// `brew upgrade --formula`: command-line tools only, never an application. `brew update` first, with its limit.
+    static func brewFormulaUpgrade(updateSeconds: Int = 300) -> RemoteScript {
+        RemoteScript(caskLibrary + "\n" + #"""
+        if ! command -v brew >/dev/null 2>&1; then
+          echo "Homebrew nie jest zainstalowany (użyj „Zainstaluj Homebrew” w dziale Instalacja)." >&2; exit 2
+        fi
+        export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1 NONINTERACTIVE=1
+        if B="$(cask_brew_busy)"; then
+          echo "✘ Na komputerze działa inne polecenie Homebrew (od $(cask_since "$B")) – poczekaj, aż się skończy, i spróbuj ponownie." >&2
+          exit \#(ScriptCode.brewBusy)
+        fi
+        echo "→ Odświeżanie listy wersji Homebrew (brew update)"
+        cask_brew_update \#(max(1, updateSeconds)); RC=$?
+        if [ $RC = 13 ]; then
+          echo "✘ brew update nie skończył się w $(cask_dur \#(max(1, updateSeconds))) – sprawdź internet na komputerze i spróbuj ponownie." >&2
+          exit \#(ScriptCode.caskTimedOut)
+        elif [ $RC != 0 ]; then
+          echo "✘ brew update nie powiódł się (kod $RC): $(tail -n 3 "$CMCR_TMP/update.out" | tr '\n' ' ')" >&2; exit 1
+        fi
+        echo "→ brew upgrade --formula"
+        cmcr_phase unpack 0 "$(brew --cache 2>/dev/null)/downloads"
+        with_askpass brew upgrade --formula </dev/null || { RC=$?; echo "✘ brew upgrade --formula zakończył się błędem (kod $RC)." >&2; exit 1; }
+        echo "✔ Narzędzia Terminala z Homebrew są aktualne."
+        """#)
+    }
+
     /// Updates one app on the Mac (see the type's documentation for the steps). Exit codes: 0 updated or up to date,
     /// 2 not installed / installed without Homebrew / Homebrew missing, `ScriptCode.caskAppRunning`,
     /// `ScriptCode.brewBusy`, `ScriptCode.downloadStalled`, `ScriptCode.caskTimedOut`, 1 anything else.
+    ///
+    /// Programs other than Android Studio come from the check of the Mac (`CaskProgram`): they are never closed or
+    /// taken over (`CaskApp.mayBeClosed`), and what Homebrew would install now must still be made of the same bundles
+    /// (`cask_apps_problem`). `refreshMetadata`: false when an earlier update in the same run has just done `brew update`.
     static func caskUpgrade(_ app: CaskApp, running: CaskRunningPolicy = .skip, adoptManual: Bool = false,
-                            limits: CaskUpgradeLimits = CaskUpgradeLimits()) -> RemoteScript {
+                            limits: CaskUpgradeLimits? = nil, refreshMetadata: Bool = true) -> RemoteScript {
         guard app.isValid else {
             return RemoteScript("echo \(shQuote("✘ Niepoprawny program Homebrew: \(app.token)")) >&2; exit 2")
         }
+        let limits = limits ?? CaskUpgradeLimits(for: app)
+        let running = app.mayBeClosed ? running : .skip, adoptManual = adoptManual && app.mayBeClosed
+        let nfc = { (name: String) in name.precomposedStringWithCanonicalMapping }      // as cmcr_ps lists names
         return RemoteScript(caskLibrary + "\n" + #"""
-        TOKEN=\#(shQuote(app.token)); APPNAME=\#(shQuote(app.appName)); BID=\#(shQuote(app.bundleID)); TITLE=\#(shQuote(app.title))
+        TOKEN=\#(shQuote(app.token)); APPNAME=\#(shQuote(nfc(app.appName))); BID=\#(shQuote(app.bundleID)); TITLE=\#(shQuote(app.subject))
+        MOREAPPS=\#(shQuote(app.moreApps.map(nfc).joined(separator: "\n"))); KNOWN=\#(app.mayBeClosed ? 1 : 0); REFRESH=\#(refreshMetadata ? 1 : 0)
+        # Android Studio is neuter („jest otwarte”), „Program X” masculine („jest otwarty”).
+        TITLEG=\#(shQuote(app.genitive)); TITLEA=\#(shQuote(app.accusative)); Y=\#(app.mayBeClosed ? "e" : "y"); GO=\#(app.mayBeClosed ? "je" : "go")
         QUIT=\#(running.quits ? 1 : 0); ADOPT=\#(adoptManual ? 1 : 0)
         QUITUSERS=\#(shQuote(running.confirmedUsers.joined(separator: " ")))
         STALL=\#(max(1, limits.stallSeconds)); MAXSEC=\#(max(1, limits.maxSeconds)); GRACE=\#(max(0, limits.installGraceSeconds))
@@ -218,7 +276,7 @@ public extension Scripts {
         # 1. Another run. An update of this app started from CMCR earlier is still going (the connection dropped and it
         # went on): its log is shown until it ends, and its result is this run's.
         if R="$(cask_runner "$TOKEN")"; then
-          echo "… Na tym komputerze trwa już aktualizacja $TITLE (od $(cask_since "$R")) – pokazuję jej postęp."
+          echo "… Na tym komputerze trwa już aktualizacja $TITLEG (od $(cask_since "$R")) – pokazuję jej postęp."
           OFF=0
           while :; do
             SIZE="$(stat -f %z "$CASK_DIR/$TOKEN.log" 2>/dev/null || echo 0)"
@@ -253,7 +311,7 @@ public extension Scripts {
             if [ "$BREW_KIND" = fetch ] || [ "$PHASE" = download ]; then
               cask_kill_tree "$BREW_PID" 2
             else
-              note="… Homebrew instaluje już $TITLE – nie przerywam go w trakcie kopiowania, dokończy sam. Sprawdź później wersję (Sprawdź wersję)."
+              note="… Homebrew instaluje już $TITLEA – nie przerywam go w trakcie kopiowania, dokończy sam. Sprawdź później wersję (Sprawdź wersję)."
             fi
           fi
           echo "$rc" > "$CASK_DIR/$TOKEN.rc"
@@ -265,8 +323,11 @@ public extension Scripts {
         trap cask_finish EXIT
 
         # 2. Homebrew's metadata: without it a cask with its own updater may look up to date, or an old version installs.
-        cask_say "→ Odświeżanie listy wersji Homebrew (brew update)"
-        cask_brew_update "$UPD"; RC=$?
+        RC=0
+        if [ $REFRESH = 1 ]; then
+          cask_say "→ Odświeżanie listy wersji Homebrew (brew update)"
+          cask_brew_update "$UPD"; RC=$?
+        fi
         if [ $RC = 13 ]; then
           cask_err "✘ brew update nie skończył się w $(cask_dur "$UPD") – sprawdź internet na komputerze i spróbuj ponownie."
           exit \#(ScriptCode.caskTimedOut)
@@ -282,9 +343,23 @@ public extension Scripts {
         APPV="$(cask_app_version)"
         MODE=upgrade
         if [ -n "$INST" ]; then
-          if [ "$INST" = "$LATEST" ]; then cask_say "✔ $TITLE jest aktualne ($INST) – pominięto."; exit 0; fi
+          if [ "$INST" = "$LATEST" ]; then cask_say "✔ $TITLE jest aktualn$Y ($INST) – pominięto."; exit 0; fi
+          if [ $KNOWN = 0 ] && [ "$(cmcr_plist "$CMCR_TMP/info.json" casks.0.auto_updates)" = true ] && cask_version_ge "$APPV" "$LATEST"; then
+            cask_say "✔ $TITLE jest aktualn$Y ($APPV – zaktualizował się sam) – pominięto."; exit 0
+          fi
           cask_say "→ $TITLE: zainstalowana wersja $INST, dostępna $LATEST"
+          if [ $KNOWN = 0 ]; then
+            WHY="$(cask_apps_problem)"
+            [ -n "$WHY" ] || [ -d "$APP" ] || WHY="w folderze Aplikacje nie ma $APPNAME"
+            if [ -n "$WHY" ]; then
+              cask_err "✘ $TITLE: $WHY – nie da się sprawdzić, czy uczeń ma go otwartego, więc nic nie zmieniono. Sprawdź programy ponownie."
+              exit 2
+            fi
+          fi
         elif [ -d "$APP" ]; then
+          if [ $KNOWN = 0 ]; then
+            cask_err "✘ $TITLE ${APPV:+$APPV }zainstalowano bez Homebrew – Homebrew go nie zaktualizuje."; exit 2
+          fi
           if [ $ADOPT != 1 ]; then
             cask_err "✘ $TITLE ${APPV:+$APPV }zainstalowano bez Homebrew – Homebrew go nie zaktualizuje. Użyj „Przejmij (zainstaluj przez Homebrew)” (cmcrctl: --adopt): obecna aplikacja zostanie zastąpiona wersją $LATEST z Homebrew."
             exit 2
@@ -292,7 +367,7 @@ public extension Scripts {
           MODE=adopt
           cask_say "→ $TITLE ${APPV:+$APPV }zainstalowano bez Homebrew – przejmuję: instalacja wersji $LATEST przez Homebrew (brew install --cask --force)"
         else
-          cask_err "✘ $TITLE nie jest zainstalowane – zainstaluj je w dziale Instalacja › Homebrew (pakiet $TOKEN)."
+          cask_err "✘ $TITLE nie jest zainstalowan$Y – zainstaluj $GO w dziale Instalacja › Homebrew (pakiet $TOKEN)."
           exit 2
         fi
 
@@ -310,11 +385,13 @@ public extension Scripts {
         # accounts the confirmation named ($QUITUSERS) are closed; anybody else with the app open – e.g. a student of the
         # next lesson who logged in during the download – means the Mac is skipped and nothing is closed (przegląd LAB-22).
         # cask_open_check [NOTE] [early] – skip (exit) or quit.
+        OPENHINT="Zaktualizuj ponownie, gdy program będzie zamknięty."
+        [ $KNOWN = 0 ] || OPENHINT="Zamknij je albo użyj „Zamknij i aktualizuj…” (cmcrctl: --quit-running)."
         cask_open_check() {
           USERS="$(cask_app_users)"
           [ -n "$USERS" ] || return 0
           if [ $QUIT != 1 ]; then
-            cask_say "↷ $TITLE jest otwarte u: $USERS – pominięto (uczeń mógłby stracić niezapisaną pracę)${1:+; $1}. Zamknij je albo użyj „Zamknij i aktualizuj…” (cmcrctl: --quit-running)."
+            cask_say "↷ $TITLE jest otwart$Y u: $USERS – pominięto (uczeń mógłby stracić niezapisaną pracę)${1:+; $1}. $OPENHINT"
             exit \#(ScriptCode.caskAppRunning)
           fi
           cask_open_unconfirmed "$1"
@@ -413,7 +490,7 @@ public extension Scripts {
               elif [ $EL -ge $((MAXSEC + GRACE)) ]; then
                 # Never stopped in the middle of moving the app: it may still finish by itself.
                 BREW_PID=""
-                cask_err "✘ Instalowanie $TITLE trwa już $(cask_dur "$EL") – nie przerywam go w trakcie kopiowania. Sprawdź później wersję (Sprawdź wersję) i „$APP” na komputerze."
+                cask_err "✘ Instalowanie $TITLEG trwa już $(cask_dur "$EL") – nie przerywam go w trakcie kopiowania. Sprawdź później wersję (Sprawdź wersję) i „$APP” na komputerze."
                 exit \#(ScriptCode.caskTimedOut)
               fi
             fi
@@ -422,7 +499,7 @@ public extension Scripts {
                 download) cask_say "… Pobieranie: $(cask_progress "$SIZE" "$TOTAL" $(( (SIZE - HB_SIZE) / (NOW - LAST_HB) ))) ($(cask_dur "$EL"))" ;;
                 verify) cask_say "… Sprawdzanie pobranego pliku ($(cask_dur "$EL"))" ;;
                 install) cask_say "… Instalowanie: montowanie obrazu i kopiowanie $APPNAME ($(cask_dur "$EL"))" ;;
-                *) cask_say "… Trwa aktualizacja $TITLE ($(cask_dur "$EL"))" ;;
+                *) cask_say "… Trwa aktualizacja $TITLEG ($(cask_dur "$EL"))" ;;
               esac
               LAST_HB=$NOW; HB_SIZE=$SIZE
             fi
@@ -449,36 +526,49 @@ public extension Scripts {
 
         # 8. Check what is installed now.
         NEWV="$(brew list --cask --versions "$TOKEN" 2>/dev/null </dev/null | awk '{print $NF}' | tail -n 1)"
+        if [ "$NEWV" != "$LATEST" ] && grep -q 'no newer app version was detected' "$CMCR_TMP/brew.out"; then
+          cask_say "✔ $TITLE jest aktualn$Y ($(cask_app_version) – zaktualizował$([ $KNOWN = 0 ] || echo o) się sam$([ $KNOWN = 0 ] || echo o)) – pominięto."; exit 0
+        fi
         if [ "$NEWV" != "$LATEST" ]; then
           cask_err "✘ Homebrew zakończył bez błędu, ale zainstalowana wersja to ${NEWV:-?} (oczekiwano $LATEST)."; exit 1
         fi
-        if [ ! -f "$APP/Contents/Info.plist" ]; then cask_err "✘ Po aktualizacji nie ma $APP."; exit 1; fi
-        if ! codesign --verify --strict "$APP" >/dev/null 2>&1; then
-          cask_err "✘ Podpis $APPNAME po aktualizacji jest nieprawidłowy – aplikacja może się nie uruchomić. Spróbuj ponownie (cmcrctl: --adopt zainstaluje ją od nowa)."
-          exit 1
-        fi
-        # Gatekeeper's verdict on a ~3 GB bundle takes minutes; only after it passed is the quarantine flag removed, so no
-        # student waits for the same check at the first start.
-        cask_say "→ Sprawdzanie podpisu i notaryzacji (Gatekeeper)"
-        ( spctl --assess --type execute "$APP" >/dev/null 2>&1; echo $? > "$CMCR_TMP/spctl.rc" ) &
-        SP=$!; T0=$(date +%s); LAST_HB=$T0
-        while [ ! -s "$CMCR_TMP/spctl.rc" ]; do
-          sleep 1; NOW=$(date +%s)
-          if [ $((NOW - LAST_HB)) -ge "$HB" ]; then cask_say "… Sprawdzanie podpisu trwa ($(cask_dur $((NOW - T0))))"; LAST_HB=$NOW; fi
-        done
-        wait "$SP" 2>/dev/null
-        if [ "$(cat "$CMCR_TMP/spctl.rc")" = 0 ]; then
-          if xattr -dr com.apple.quarantine "$APP" 2>/dev/null; then cask_say "✔ Podpis potwierdzony – zdjęto flagę kwarantanny."
-          else cask_say "⚠︎ Podpis potwierdzony, ale nie udało się zdjąć flagi kwarantanny – pierwsze uruchomienie może potrwać dłużej."; fi
-        else
-          cask_say "⚠︎ Gatekeeper nie potwierdził podpisu $APPNAME – flaga kwarantanny zostaje (macOS sprawdzi aplikację przy pierwszym uruchomieniu)."
-        fi
+        # cask_verify – $APP: there, signed, accepted by Gatekeeper (then without the quarantine flag).
+        cask_verify() {
+          if [ ! -f "$APP/Contents/Info.plist" ]; then cask_err "✘ Po aktualizacji nie ma $APP."; exit 1; fi
+          if ! codesign --verify --strict "$APP" >/dev/null 2>&1; then
+            cask_err "✘ Podpis $(basename "$APP") po aktualizacji jest nieprawidłowy – aplikacja może się nie uruchomić. Spróbuj ponownie$([ $KNOWN = 0 ] || echo " (cmcrctl: --adopt zainstaluje ją od nowa)")."
+            exit 1
+          fi
+          # Gatekeeper's verdict on a ~3 GB bundle takes minutes; only after it passed is the quarantine flag removed, so no
+          # student waits for the same check at the first start.
+          cask_say "→ Sprawdzanie podpisu i notaryzacji (Gatekeeper)"
+          rm -f "$CMCR_TMP/spctl.rc"
+          ( spctl --assess --type execute "$APP" >/dev/null 2>&1; echo $? > "$CMCR_TMP/spctl.rc" ) &
+          SP=$!; T0=$(date +%s); LAST_HB=$T0
+          while [ ! -s "$CMCR_TMP/spctl.rc" ]; do
+            sleep 1; NOW=$(date +%s)
+            if [ $((NOW - LAST_HB)) -ge "$HB" ]; then cask_say "… Sprawdzanie podpisu trwa ($(cask_dur $((NOW - T0))))"; LAST_HB=$NOW; fi
+          done
+          wait "$SP" 2>/dev/null
+          if [ "$(cat "$CMCR_TMP/spctl.rc")" = 0 ]; then
+            if xattr -dr com.apple.quarantine "$APP" 2>/dev/null; then cask_say "✔ Podpis potwierdzony – zdjęto flagę kwarantanny."
+            else cask_say "⚠︎ Podpis potwierdzony, ale nie udało się zdjąć flagi kwarantanny – pierwsze uruchomienie może potrwać dłużej."; fi
+          else
+            cask_say "⚠︎ Gatekeeper nie potwierdził podpisu $(basename "$APP") – flaga kwarantanny zostaje (macOS sprawdzi aplikację przy pierwszym uruchomieniu)."
+          fi
+        }
+        cask_verify
+        while IFS= read -r N; do
+          [ -z "$N" ] || ( APP="$CMCR_APPS/$N"; cask_verify ) </dev/null || exit 1
+        done <<CMCR_MOREAPPS
+        $MOREAPPS
+        CMCR_MOREAPPS
         if brew cleanup "$TOKEN" </dev/null >"$CMCR_TMP/cleanup.out" 2>&1; then
           cask_say "✔ Usunięto pobrany obraz z pamięci podręcznej Homebrew (brew cleanup)."
         else
           cask_say "⚠︎ brew cleanup $TOKEN nie powiódł się: $(tail -n 1 "$CMCR_TMP/cleanup.out")"
         fi
-        cask_say "✔ $TITLE $NEWV zainstalowane (było ${INST:-${APPV:-?}})."
+        cask_say "✔ $TITLE $NEWV zainstalowan$Y (był$([ $KNOWN = 0 ] || echo o) ${INST:-${APPV:-?}})."
         exit 0
         """#)
     }

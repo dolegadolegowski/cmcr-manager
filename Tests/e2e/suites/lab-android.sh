@@ -356,8 +356,10 @@ expect_not "check: niczego nie instaluje" "$(fakelog)" "brew upgrade"
 la_reset - 2.0 -
 out="$(ctlpw cask-update check 1)"
 expect "check: brak aplikacji" "$out" "imac01: Android Studio nie jest zainstalowane"
-out="$(ctl cask-update check 1 --cask firefox)"; code=$?
-expect_code "check: nieobsługiwany program – kod 2" "$code" 2 "$out"
+# Other programs are handled since they are discovered on the iMacs (suites/programy.sh): not installed is no usage error.
+out="$(ctlpw cask-update check 1 --cask firefox)"; code=$?
+expect_code "check: programu nie ma na komputerze – kod 1" "$code" 1 "$out"
+expect "check: programu nie ma na komputerze – komunikat" "$out" "Homebrew nie ma na tych komputerach programu: firefox"
 out="$(ctl cask-update install 1 --cask '--force')"; code=$?
 expect_code "install: token zaczynający się od - – kod 2" "$code" 2 "$out"
 

@@ -52,7 +52,9 @@ Aplikacje
                                            (LaunchDaemons/Agents) i wpis pakietu; najpierw podgląd i pytanie;
                                            --dry-run: tylko podgląd; --with-package-files: także pozostałe pliki
                                            pakietu .pkg. Aplikacji systemowych, Apple i CMCR nie usuwa
-  brew "argumenty" KOMP                    Homebrew, np.: cmcrctl brew "install --cask firefox" all
+  brew "argumenty" KOMP                    Homebrew, np.: cmcrctl brew "install --cask firefox" all;
+                                           install, reinstall i upgrade działają dalej mimo zerwanego
+                                           połączenia, naraz najwyżej 3 komputery (-j N: inna liczba)
   screenshot nr plik.jpg                   zrzut ekranu zalogowanego użytkownika
 
 Aktualizacje macOS
@@ -581,7 +583,12 @@ struct CLI: Sendable {
         }
         let list = targets(args[2])
         logAction(list)
-        return await runScript(on: list) { _ in Scripts.brew(arguments) }
+        guard let install = LongInstall.brew(arguments) else {
+            return await runScript(on: list) { _ in Scripts.brew(arguments) }
+        }
+        let title = header
+        return combine(await runInstalls(list, jobs: args.jobs, prefix: prefixLines, settings: settings, ssh: sshSettings(),
+                                         header: title, install))
     }
 
     func screenshot() async -> Int32 {

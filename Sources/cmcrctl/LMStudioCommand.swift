@@ -16,6 +16,10 @@ enum LMStudioCLI {
                                                 pobierz model (klucz lms lub adres Hugging Face) – każdy komputer
                                                 z internetu, najwyżej 3 naraz (-j); pomija komputery z Intelem,
                                                 za mało pamięci lub miejsca i „na granicy” (bez --allow-tight)
+      cmcrctl lms send MODEL|WYDAWCA/MODEL --from KOMP|ten-mac KOMP [--allow-tight]
+                                                roześlij model, który ma już jeden komputer (albo ten Mac): pobrany raz
+                                                na ten Mac i wysłany w sieci szkoły, najwyżej na 3 komputery naraz (-j);
+                                                sumy SHA-256 sprawdza każdy komputer, ten sam model jest pomijany
       cmcrctl lms load MODEL KOMP [--context N] [--gpu max|off|0-1] [--allow-tight]
                                                 załaduj pobrany model do pamięci
       cmcrctl lms unload KOMP                   wyładuj wszystkie modele
@@ -26,11 +30,11 @@ enum LMStudioCLI {
       cmcrctl lms prepare KOMP                  przygotuj lms na koncie ucznia (lms bootstrap, usługa w tle)
     """
 
-    nonisolated static let spec = ModuleSpec(flags: ["--json", "--allow-tight", "--dry-run"],
-                                             values: ["--quant", "--size", "--context", "--gpu", "--port"],
+    nonisolated static let spec = ModuleSpec(flags: ["--json", "--allow-tight", "--dry-run", "--no-progress"],
+                                             values: ["--quant", "--size", "--context", "--gpu", "--port", "--from"],
                                              maxPositional: 4, parallel: true)
 
-    static let syntax = "Użycie: cmcrctl lms status|models|fit|get|load|unload|server|rm|prepare … (cmcrctl lms --help)"
+    static let syntax = "Użycie: cmcrctl lms status|models|fit|get|send|load|unload|server|rm|prepare … (cmcrctl lms --help)"
 
     static func run(_ a: ModuleArguments) async -> Int32 {
         switch a[0] {
@@ -38,6 +42,7 @@ enum LMStudioCLI {
         case "models": return models(a)
         case "fit": return await fit(a)
         case "get": return await get(a)
+        case "send": return await send(a)
         case "load": return await load(a)
         case "unload": return await simple(a, "unload", at: 1) { Scripts.lmStudioUnload(studentUser: $0) }
         case "server": return await server(a)
@@ -230,6 +235,61 @@ enum LMStudioCLI {
                 return io.report(r)
             }
         }
+    }
+
+    /// The name of this Mac in `--from`.
+    static let thisMac = "ten-mac"
+
+    static func send(_ a: ModuleArguments) async -> Int32 {
+        let syntax = "Użycie: cmcrctl lms send MODEL|WYDAWCA/MODEL --from KOMP|\(thisMac) KOMP [--allow-tight]"
+        expect(a, "send", options: ["--from", "--allow-tight", "--no-progress"], positional: 3)
+        guard let raw = a[1], let from = a.value("--from") else { moduleUsageError(a.command, syntax) }
+        let asFolder = try? LMStudio.folder(raw)
+        let asModel = try? LMStudioModelRef(raw)
+        guard asFolder != nil || asModel != nil else { moduleUsageError(a.command, LMStudioError.invalidFolder(raw).localizedDescription) }
+        let ssh = sshSettings
+        let origin = from == thisMac ? nil : ModuleHosts.one(from, a.command, usage: syntax)
+        let chosen = ModuleHosts.changing(a[2], a.command)
+        let targets = chosen.filter { $0.id != origin?.id }
+        guard !targets.isEmpty else { moduleUsageError(a.command, "Komputer źródłowy to jedyny wybrany komputer – podaj, dokąd wysłać model.") }
+        let source: LMStudioSource = origin.map { .host($0, password: Keychain.password(for: $0)) } ?? .thisMac
+
+        // The folder and the size of the model, from the state of the source.
+        let state: LMStudioHostState
+        if let origin {
+            let r = await Interruption.shared.run(Scripts.lmStudioStatus(studentUser: student), on: origin,
+                                                  password: Keychain.password(for: origin), settings: ssh, timeout: 180, onOutput: nil)
+            guard r.succeeded else {
+                Console.err("✘ \(origin.name): \(LMStudioParser.failure(r.stderrText) ?? SSH.diagnose(r).1)")
+                return ExitCode.failure
+            }
+            state = LMStudioParser.parse(r.stdoutText)
+        } else {
+            guard let local = await LMStudioShare.localState(settings: ssh) else { fail("Nie udało się odczytać modeli LM Studio na tym Macu.") }
+            state = local
+        }
+        let found = asModel.flatMap { state.model(for: $0) } ?? state.models.first { $0.folder.lowercased() == raw.lowercased() }
+        guard let found, let share = try? LMStudioShare(folder: found.folder, source: source, studentUser: student, settings: ssh) else {
+            Console.err("✘ Modelu \(raw) nie ma na źródle (\(source.name)).")
+            return ExitCode.failure
+        }
+        let estimate = ShareEstimate(bytes: found.sizeBytes > 0 ? found.sizeBytes : nil, computers: targets.count,
+                                     speeds: ScriptCommands.measuredSpeeds(targets))
+        Console.out("\(share.folder) (źródło: \(source.name)). " + ShareEstimate.nothingFromInternet)
+        Console.out(estimate.sending)
+        logAction(targets)
+        let allowTight = a.has("--allow-tight")
+        var b = a
+        b.jobs = min(a.jobs ?? 1, SendSlots.limit)
+        let code = await eachHost(targets, b) { io in
+            let r = await Interruption.shared.job(on: io.host) { handle in
+                await share.send(to: io.host, allowTight: allowTight, password: Keychain.password(for: io.host), handle: handle,
+                                 onOutput: io.stream, onProgress: io.transfer)
+            }
+            return io.report(r)
+        }
+        await share.discardNow()
+        return code
     }
 
     static func load(_ a: ModuleArguments) async -> Int32 {
