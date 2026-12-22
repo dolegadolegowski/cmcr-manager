@@ -38,7 +38,10 @@ enum ClassroomCLI {
                                                       nazwy z listy; --name tylko dla jednego komputera
       cmcrctl rename-computer KOMP [--name "Nazwa"] [--dry-run] [--update-list] [--yes]
                                                       jak rename KOMP: zmiana nazw komputerów
-      cmcrctl power-later restart|shutdown|sleep MINUTY KOMP [--warn "komunikat"] [--yes]
+      cmcrctl power-later restart|shutdown|sleep MINUTY KOMP [--warn "komunikat"] [--force] [--yes]
+                                                      komputer, na którym trwa instalacja (Unity, Homebrew,
+                                                      instalator z adresu), nie jest wyłączany ani uruchamiany
+                                                      ponownie – --force: mimo to
       cmcrctl power-cancel KOMP                       anuluj zaplanowane wyłączenie/restart/uśpienie
       cmcrctl app-version "Nazwa" [KOMP]              wersja aplikacji na komputerach
       cmcrctl filevault [KOMP]                        czy FileVault jest włączony
@@ -57,7 +60,7 @@ enum ClassroomCLI {
                                maxPositional: 2, parallel: true),
         "rename": ModuleSpec(flags: ["--dry-run", "--update-list"], values: ["--name"], maxPositional: 1),
         "rename-computer": ModuleSpec(flags: ["--dry-run", "--update-list"], values: ["--name"], maxPositional: 1),
-        "power-later": ModuleSpec(values: ["--warn"], maxPositional: 3, parallel: true),
+        "power-later": ModuleSpec(flags: ["--force"], values: ["--warn"], maxPositional: 3, parallel: true),
         "power-cancel": ModuleSpec(maxPositional: 1, parallel: true),
         "app-version": ModuleSpec(maxPositional: 2, parallel: true),
         "filevault": ModuleSpec(maxPositional: 1, parallel: true),
@@ -105,6 +108,10 @@ enum ClassroomCLI {
             for option in ["--skip-unity-cache", "--ignore-space", "--to"]
             where kind != "end" && (a.has(option) || a.value(option) != nil) {
                 use("Opcja \(option) działa tylko z „lesson end”.")
+            }
+            for option in ["--to", "--skip-unity-cache", "--ignore-space"]
+            where kind == "end" && !config.end.collect && (a.has(option) || a.value(option) != nil) {
+                use("Opcja \(option): scenariusz końca zajęć nie zbiera prac (włącz ten krok w aplikacji: Zajęcia).")
             }
             if a.has("--skip-unity-cache") { config.end.collectSkipUnityCaches = true }
             return await lesson(start: kind == "start", config: config, hosts: ModuleHosts.changing(a[1], "lesson \(kind)"),
@@ -199,7 +206,7 @@ enum ClassroomCLI {
             return await renameComputers(a, ssh: ssh)
 
         case "power-later":
-            guard a.positional.count >= 2 else { use("Użycie: cmcrctl power-later restart|shutdown|sleep MINUTY KOMP [--warn \"…\"]") }
+            guard a.positional.count >= 2 else { use("Użycie: cmcrctl power-later restart|shutdown|sleep MINUTY KOMP [--warn \"…\"] [--force]") }
             let action: PowerAction
             switch a.positional[0] {
             case "restart", "reboot": action = .restart
@@ -210,12 +217,13 @@ enum ClassroomCLI {
             guard let minutes = Int(a.positional[1]), minutes >= 0 else {
                 use("MINUTY: liczba całkowita ≥ 0 (podano „\(a.positional[1])”).")
             }
-            let warning = a.value("--warn")
+            let warning = a.value("--warn"), force = a.has("--force")
+            if force, action == .sleep { use("Opcja --force działa tylko z restart i shutdown.") }
             let list = ModuleHosts.changing(a[2], command)
             CLI.confirm("\(action.label) za \(minutes) min: \(ModuleHosts.names(list))? Zalogowani użytkownicy mogą stracić "
-                        + "niezapisane dane.", yes: a.yes)
+                        + "niezapisane dane." + (force ? " Trwające instalacje zostaną przerwane w połowie." : ""), yes: a.yes)
             return await runEach(list, a, ssh: ssh, timeout: 60) { _ in
-                Scripts.delayedPower(action, minutes: minutes, warning: warning)
+                Scripts.delayedPower(action, minutes: minutes, warning: warning, evenDuringInstall: force)
             }
 
         case "power-cancel":

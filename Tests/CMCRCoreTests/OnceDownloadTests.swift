@@ -56,6 +56,8 @@ import Testing
         #expect(OnceInstaller.contentLength("HTTP/1.1 302 Found\r\nContent-Length: 12\r\n\r\nHTTP/2 200\r\ncontent-length: 5000\r\n\r\n") == 5000)
         #expect(OnceInstaller.contentLength("HTTP/1.1 302 Found\r\nContent-Length: 12\r\n\r\nHTTP/2 200\r\n\r\n") == nil)
         #expect(OnceInstaller.contentLength("") == nil)
+        #expect(OnceInstaller.contentLength("HTTP/2 200\r\ncontent-length: \(Int64.max)\r\n") == nil)
+        #expect(OnceInstaller.contentLength("HTTP/2 200\r\ncontent-length: \(Int64(1) << 50)\r\n") == nil)
     }
 
     @Test func downloadsOnceAndPacks() async throws {

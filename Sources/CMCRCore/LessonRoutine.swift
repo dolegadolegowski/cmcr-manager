@@ -393,7 +393,9 @@ public enum LessonRunner {
             return outcome(await remote(Scripts.power(.sleep), timeout: 60), ok: "usypianie")
 
         case .shutdown:
-            return outcome(await remote(Scripts.power(.shutdown), timeout: 60), ok: "wyłączanie")
+            let r = await remote(Scripts.power(.shutdown), timeout: 60)
+            if let refusal = Scripts.installRefusal(r) { return .failed(refusal) }
+            return outcome(r, ok: "wyłączanie")
         }
     }
 

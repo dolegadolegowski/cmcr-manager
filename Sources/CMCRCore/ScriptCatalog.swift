@@ -151,6 +151,8 @@ public enum ScriptCatalog {
             Sample(name: "ask", script: Scripts.ask(title: a, prompt: a, buttons: ["Tak", a], timeoutSeconds: 60)),
             Sample(name: "delayedPower", script: Scripts.delayedPower(.shutdown, minutes: 5, warning: a)),
             Sample(name: "delayedPower(restart)", script: Scripts.delayedPower(.restart, minutes: 0, warning: nil)),
+            Sample(name: "delayedPower(evenDuringInstall)",
+                   script: Scripts.delayedPower(.shutdown, minutes: 5, warning: a, evenDuringInstall: true)),
             Sample(name: "cancelDelayedPower", script: Scripts.cancelDelayedPower()),
             Sample(name: "fileVaultStatus", script: Scripts.fileVaultStatus()),
             Sample(name: "applyEnergySchedule", script: Scripts.applyEnergySchedule(EnergySchedule(), autoRestart: true, wakeOnLAN: true)),

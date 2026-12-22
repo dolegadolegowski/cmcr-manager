@@ -67,9 +67,82 @@ public extension Scripts {
     }
     """#
 
+    /// What names one run of the runner: the start of the system and the supervisor's process.
+    private static let runIdentity = #"""
+    # Which start of the system this is. Not kern.boottime: it moves whenever the clock is corrected.
+    cmcr_run_boot() { sysctl -n kern.bootsessionuuid 2>/dev/null; }
+    # When a process started: together with its pid it names one process, also after the pid was used again.
+    cmcr_run_born() { LC_ALL=C ps -p "$1" -o lstart= 2>/dev/null | sed 's/ *$//'; }
+    """#
+
+    /// `cmcr_installing` for the root scripts that switch the Mac off: „Unity 6000.6.8f1 (od 10:42)” for every long
+    /// installation that is really going on (its supervisor lives, in this start of the system), so that a state left by a
+    /// broken run never keeps a Mac on. The admin's state lies in a folder the admin can change: it is entered without
+    /// following anybody's link (`cmcr_walk`), must belong to the admin or to root, and is only read as text.
+    static let installingLibrary = runIdentity + "\n" + #"""
+    cmcr_installing() {
+      local base kind home admin
+      admin="$(id -u "$CMCR_ADMIN_USER" 2>/dev/null)"
+      if [ -n "${CMCR_INSTALL_STATE_DIR:-}" ]; then set -- "$CMCR_INSTALL_STATE_DIR"
+      else
+        set -- "/Library/Application Support/CMCR/install"
+        case "$CMCR_ADMIN_USER" in
+          ''|*[!A-Za-z0-9._-]*) ;;
+          *) eval "home=~$CMCR_ADMIN_USER"; set -- "$@" "$home/Library/Logs/CMCR/install" ;;
+        esac
+      fi
+      for base in "$@"; do
+        for kind in \#(LongInstall.Kind.allCases.map(\.rawValue).joined(separator: " ")); do
+          (
+            cmcr_walk "$base/$kind" >/dev/null 2>&1 || exit
+            [ -f ./state ] && [ ! -L ./state ] || exit
+            case "$(stat -f %u .) $(stat -f %u ./state)" in "0 0"|"$admin $admin") ;; *) exit ;; esac
+            state="$(head -c 65536 ./state | tr -d '\000-\011\013-\037\177')"
+            get() { printf '%s\n' "$state" | sed -n "s/^$1=//p" | head -n 1; }
+            case "$(get phase)" in ''|done) exit ;; esac
+            pid="$(get pid)"; born="$(get born)"; since="$(get started)"
+            case "$pid" in ''|*[!0-9]*) exit ;; esac
+            [ -n "$born" ] && [ "$(get boot)" = "$(cmcr_run_boot)" ] && [ "$(cmcr_run_born "$pid")" = "$born" ] || exit
+            case "$since" in ''|*[!0-9]*) since="" ;; *) since="$(date -r "$since" +%H:%M 2>/dev/null)" ;; esac
+            printf '%s\n' "$(get title)${since:+ (od $since)}"
+          )
+        done
+      done
+    }
+    """#
+
+    /// Refuses (`ScriptCode.installBusy`, nothing changed) to switch the Mac off or restart it in the middle of a long
+    /// installation. Needs `installingLibrary`; empty for the actions that do not end processes.
+    static func installGuard(_ action: PowerAction) -> String {
+        let what: (refusal: String, wish: String, button: String)
+        switch action {
+        case .restart: what = ("nie uruchamiam komputera ponownie", "uruchomić ponownie", "Uruchom ponownie…")
+        case .shutdown: what = ("nie wyłączam komputera", "wyłączyć", "Wyłącz…")
+        case .sleep, .displaySleep: return ""
+        }
+        return #"""
+        \#(installingLibrary)
+        BUSY="$(cmcr_installing)"
+        if [ -n "$BUSY" ]; then
+          echo "\#(installRefusalMarker)${BUSY//$'\n'/, } – \#(what.refusal), bo przerwałoby ją to w połowie. Poczekaj, aż się skończy, i spróbuj ponownie." >&2
+          echo "  Aby \#(what.wish) mimo to: Sesja i zasilanie › „\#(what.button)” › „Także tam, gdzie trwa instalacja” (w terminalu: --force)." >&2
+          exit \#(ScriptCode.installBusy)
+        fi
+        """#
+    }
+
+    static let installRefusalMarker = "✘ Trwa instalacja: "
+
+    /// Why a power action was refused, when `installGuard` refused it (for the step of a lesson).
+    static func installRefusal(_ r: CommandResult) -> String? {
+        guard r.exitCode == ScriptCode.installBusy else { return nil }
+        return r.stderrText.split(whereSeparator: \.isNewline).first { $0.hasPrefix(installRefusalMarker) }
+            .map { String($0.dropFirst(2)) }
+    }
+
     /// Shell functions of the runner. They need `KIND` (LongInstall.Kind); starting a run also needs `RUN`, `KEY`,
     /// `TITLE`, the limits and the work as the function `cmcr_run_work`.
-    static let runLibrary = progressLibrary + "\n" + #"""
+    static let runLibrary = progressLibrary + "\n" + runIdentity + "\n" + #"""
     if [ -n "${CMCR_INSTALL_STATE_DIR:-}" ]; then RUN_BASE="$CMCR_INSTALL_STATE_DIR"
     elif [ "$(id -u)" = 0 ]; then RUN_BASE="/Library/Application Support/CMCR/install"
     else RUN_BASE="$HOME/Library/Logs/CMCR/install"; fi
@@ -94,9 +167,6 @@ public extension Scripts {
       for kv in "$@"; do keys="$keys${keys:+|}${kv%%=*}"; done
       { grep -Ev "^($keys)=" "$RUN_STATE" 2>/dev/null; printf '%s\n' "$@"; } > "$RUN_STATE.new" && mv -f "$RUN_STATE.new" "$RUN_STATE"
     }
-    cmcr_run_boot() { sysctl -n kern.boottime 2>/dev/null | sed -n 's/^{ sec = \([0-9]*\),.*/\1/p'; }
-    # When a process started: together with its pid it names one process, also after the pid was used again.
-    cmcr_run_born() { LC_ALL=C ps -p "$1" -o lstart= 2>/dev/null | sed 's/ *$//'; }
     cmcr_run_when() { date -r "${1:-0}" '+%d.%m %H:%M' 2>/dev/null; }
     # The run in the state is going on (its supervisor lives).
     cmcr_run_alive() {
@@ -148,6 +218,9 @@ public extension Scripts {
         PART="$(sed -n '3,$p' "$CMCR_PHASE_FILE" | while IFS= read -r p; do
           find "$p" -maxdepth 1 -name '*.incomplete' -newer "$CMCR_TMP/start" -exec stat -f %z {} + 2>/dev/null
         done | awk '{ s += $1 } END { if (NR) printf "%.0f", s }')"
+        # Declared `install`, it is a download only while Homebrew's curl runs: a file left by a failed download must not
+        # let anything cut Homebrew while it replaces an application.
+        if [ "$PHASE" = install ] && ! printf '%s\n' "$names" | grep -qx curl; then PART=""; fi
         [ -z "$PART" ] || PHASE=download
       elif [ "$KIND" = unity ] && [ "$PHASE" = download ] \
            && printf '%s\n' "$names" | grep -qxE 'ditto|cpio|pax|xar|pkgutil|hdiutil|unzip|tar|bsdtar|gzip|gunzip|xz|7z|7za|7zz'; then PHASE=unpack

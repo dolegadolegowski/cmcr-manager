@@ -277,10 +277,14 @@ _e2e_su_run() {
 }
 
 # kern.boottime and the system version from $CMCR_E2E_WORK/boottime and sw_vers.version / sw_vers.build when present:
-# a suite "restarts" the Mac into a new system by changing them.
+# a suite "restarts" the Mac into a new system by changing them. kern.bootsessionuuid from bootsession: another start of
+# the system (a changed boottime alone is a corrected clock).
 sysctl() {
   if [ "$*" = "-n kern.boottime" ] && [ -s "${CMCR_E2E_WORK:-/nonexistent}/boottime" ]; then
     echo "{ sec = $(cat "$CMCR_E2E_WORK/boottime"), usec = 0 } Mon Jan  1 00:00:00 2026"; return 0
+  fi
+  if [ "$*" = "-n kern.bootsessionuuid" ] && [ -s "${CMCR_E2E_WORK:-/nonexistent}/bootsession" ]; then
+    cat "$CMCR_E2E_WORK/bootsession"; return 0
   fi
   command sysctl "$@"
 }

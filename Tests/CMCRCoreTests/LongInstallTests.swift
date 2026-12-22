@@ -36,6 +36,8 @@ import Testing
     @Test func theTitleOfAnAddressLeavesOutItsQuery() {
         let i = LongInstall.url("https://example.com/Gra.pkg?token=TAJNE#x")
         #expect(i.title == "Gra.pkg")
+        #expect(LongInstall.url("https://jan:TAJNE@example.com?plik=1").title == "***@example.com")
+        #expect(LongInstall.url("").title == "instalator z internetu" && LongInstall.url("?a").title == "instalator z internetu")
         #expect(!Scripts.followInstall(i, runID: "r").body.contains("TAJNE") && !Scripts.stopInstall(i, runID: "r").body.contains("TAJNE"))
     }
 
@@ -105,6 +107,129 @@ import Testing
         #expect(!Scripts.runLibrary.contains("CMCR_PW"))
         #expect(Scripts.followInstall(Self.install, runID: "$(id)").body.contains("RUN='-'"))
         #expect(s.asRoot == false && Scripts.startInstall(.url("https://example.com/a.pkg")).asRoot)
+    }
+
+    /// Runs the runner's functions locally, with their state in a folder of the test.
+    static func runner(_ script: String, kind: String = "unity") async throws -> String {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cmcr-long-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("install/\(kind)"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("script.sh")
+        try """
+        \(RemoteScript.library)
+        CMCR_TMP=\(shQuote(dir.path)); CMCR_INSTALL_STATE_DIR="$CMCR_TMP/install"; KIND=\(kind)
+        \(Scripts.runLibrary)
+        \(script)
+        """.write(to: file, atomically: true, encoding: .utf8)
+        let r = await ProcessRunner.run("/bin/bash", ["--noprofile", "--norc", file.path], environment: ["BASH_ENV": "", "LC_ALL": "C"],
+                                        timeout: 120)
+        return r.stdoutText + r.stderrText
+    }
+
+    /// A corrected clock moves kern.boottime by the same amount; only another start of the system ends a run.
+    @Test func aCorrectedClockDoesNotEndARun() async throws {
+        let out = try await Self.runner("""
+        BOOT=100; SESSION=A
+        sysctl() { case "$*" in *boottime*) echo "{ sec = $BOOT, usec = 0 } x" ;; *bootsessionuuid*) echo "$SESSION" ;; esac; }
+        cmcr_run_put pid=$$ "born=$(cmcr_run_born $$)" "boot=$(cmcr_run_boot)" phase=run
+        cmcr_run_alive && echo działa
+        BOOT=101; cmcr_run_alive && echo "działa po zmianie zegara"
+        SESSION=B; cmcr_run_alive || echo "nie działa po restarcie"
+        """)
+        #expect(out == "działa\ndziała po zmianie zegara\nnie działa po restarcie\n", "\(out)")
+    }
+
+    /// `brew upgrade` goes on with the next program after a failed download: what that left behind is not a download.
+    @Test func aLeftoverDownloadDoesNotMakeInstallingInterruptible() async throws {
+        let out = try await Self.runner("""
+        CMCR_PHASE_FILE="$CMCR_TMP/phase"; WORKER=1; DL="$CMCR_TMP/dl"; mkdir "$DL"
+        : > "$CMCR_TMP/start"; touch -t 200001010000 "$CMCR_TMP/start"; printf 1234 > "$DL/a.incomplete"
+        cmcr_run_procs() { printf '10 bash\\n11 %s\\n' "$NAME"; }
+        for p in install unpack download; do for NAME in ruby curl; do
+          cmcr_phase $p 0 "$DL"; cmcr_run_phase; echo "$p $NAME: $PHASE ${PART:--}"
+        done; done
+        """, kind: "brew")
+        #expect(out == """
+            install ruby: install -
+            install curl: download 4
+            unpack ruby: download 4
+            unpack curl: download 4
+            download ruby: download 4
+            download curl: download 4
+
+            """, "\(out)")
+    }
+
+    /// Installations found before the Mac is switched off: only those whose recorded process lives; the state is read as
+    /// text, and never through a link.
+    @Test func onlyALivingInstallationKeepsTheMacOn() async throws {
+        let out = try await Self.runner("""
+        \(Scripts.installingLibrary)
+        S="$CMCR_TMP/install/unity"; BORN="$(cmcr_run_born $$)"; BOOT="$(cmcr_run_boot)"
+        put() { printf '%s\\n' 'title=Unity $(touch "$CMCR_TMP/zle") `id`' started=0 "$@" > "$S/state"; }
+        check() { local r; r="$(cmcr_installing)"; echo "$1: ${r:--}"; }
+        put pid=$$ "born=$BORN" "boot=$BOOT" phase=run; check trwa
+        put pid=$$ "born=$BORN" "boot=$BOOT" phase=done; check skończona
+        put pid=$$ "born=$BORN" boot=inny phase=run; check "przed restartem"
+        put pid=$$ "born=Thu Jan  1 00:00:00 1970" "boot=$BOOT" phase=run; check "inny proces"
+        put "born=" "boot=$BOOT" phase=run; check "bez procesu"
+        put pid=$$ "born=$BORN" "boot=$BOOT" phase=run
+        mv "$S/state" "$CMCR_TMP/obcy"; ln -s "$CMCR_TMP/obcy" "$S/state"; check "plik jako dowiązanie"
+        rm "$S/state"; mv "$CMCR_TMP/obcy" "$S/state"; mv "$S" "$CMCR_TMP/gdzie indziej"; ln -s "$CMCR_TMP/gdzie indziej" "$S"
+        check "folder jako dowiązanie"
+        rm "$S"; check "brak stanu"
+        [ ! -e "$CMCR_TMP/zle" ] || echo "WYKONANO TREŚĆ"
+        """)
+        let lines = out.split(separator: "\n").map(String.init)
+        #expect(lines.first?.hasPrefix("trwa: Unity $(touch \"$CMCR_TMP/zle\") `id` (od ") == true, "\(out)")
+        #expect(lines.dropFirst() == ["skończona: -", "przed restartem: -", "inny proces: -", "bez procesu: -", "plik jako dowiązanie: -",
+                                      "folder jako dowiązanie: -", "brak stanu: -"], "\(out)")
+    }
+
+    /// Restart and shutdown, now and later: refused while an installation is going on – also one that began before the
+    /// time came – and done anyway when the teacher chose so.
+    @Test func powerIsRefusedDuringAnInstallation() async throws {
+        func power(_ script: RemoteScript, running: Bool, startsLater: Bool = false) async throws -> String {
+            try await Self.runner("""
+            export CMCR_TMP CMCR_INSTALL_STATE_DIR ID=$$
+            fdesetup() { return 1; }; pkill() { :; }
+            shutdown() { echo "SHUTDOWN $*" >> "$CMCR_TMP/log"; }
+            state() { printf '%s\\n' title=$1 pid=$ID "born=$(cmcr_run_born $ID)" "boot=$(cmcr_run_boot)" phase=run > "$CMCR_INSTALL_STATE_DIR/$2/state"; }
+            sleep() { [ -z "$LATER" ] || state Unity unity; }
+            export -f shutdown sleep state cmcr_run_born cmcr_run_boot
+            export LATER=\(startsLater ? "1" : "")
+            mkdir "$CMCR_INSTALL_STATE_DIR/brew"
+            \(running ? "state Unity unity; state Firefox brew" : "")
+            ( \(script.body)
+            wait )
+            echo "kod $?"; cat "$CMCR_TMP/log" 2>/dev/null
+            """)
+        }
+        for (action, done) in [(PowerAction.shutdown, "SHUTDOWN -h now"), (.restart, "SHUTDOWN -r now")] {
+            for script in [Scripts.power(action), Scripts.delayedPower(action, minutes: 0, warning: nil)] {
+                let refused = try await power(script, running: true)
+                #expect(refused.contains("✘ Trwa instalacja: Unity, Firefox – nie ") && refused.contains("--force"), "\(refused)")
+                #expect(refused.contains("kod 14") && !refused.contains("SHUTDOWN"), "\(refused)")
+                let free = try await power(script, running: false)
+                #expect(free.contains(done) && free.contains("kod 0"), "\(free)")
+            }
+            for script in [Scripts.power(action, evenDuringInstall: true),
+                           Scripts.delayedPower(action, minutes: 0, warning: nil, evenDuringInstall: true)] {
+                let forced = try await power(script, running: true)
+                #expect(forced.contains(done) && forced.contains("kod 0"), "\(forced)")
+            }
+            let later = try await power(Scripts.delayedPower(action, minutes: 0, warning: nil), running: false, startsLater: true)
+            #expect(later.contains("Jeśli o tej porze będzie trwała instalacja") && !later.contains("SHUTDOWN"), "\(later)")
+        }
+        for action in [PowerAction.sleep, .displaySleep] { #expect(!Scripts.power(action).body.contains("cmcr_installing")) }
+    }
+
+    /// The step of a lesson names the installation instead of an exit code.
+    @Test func theLessonNamesTheInstallation() {
+        let refusal = "uwaga\n✘ Trwa instalacja: Unity – nie wyłączam komputera.\n  Aby wyłączyć…\n"
+        let r = CommandResult(exitCode: ScriptCode.installBusy, stderr: Data(refusal.utf8), started: true, endCode: ScriptCode.installBusy)
+        #expect(Scripts.installRefusal(r) == "Trwa instalacja: Unity – nie wyłączam komputera.")
+        #expect(Scripts.installRefusal(CommandResult(exitCode: 1, stderr: Data(refusal.utf8), started: true, endCode: 1)) == nil)
     }
 
     /// Three slots for the whole app; the fourth waits, is told so, and gives up when it is cancelled.

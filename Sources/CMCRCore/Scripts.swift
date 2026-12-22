@@ -314,7 +314,8 @@ public enum Scripts {
     ///
     /// An application somebody has open is never replaced and never closed: the item is skipped with the account named
     /// and the script ends with `ScriptCode.caskAppRunning` (unless something else failed: 1). For a package the
-    /// applications in its payload are checked (`pkgutil --payload-files`); what its own scripts do is not known.
+    /// applications in its payload are checked (`pkgutil --payload-files`), and those its components are installed as
+    /// (`install-location="/Applications/X.app"`); what its own scripts do is not known.
     static let installLibrary = openAppsLibrary + "\n" + #"""
     CMCR_APPS="${CMCR_APPS_DIR:-/Applications}"
     # cmcr_worse CODE – the code of a failed item into the caller's `rc`: 10 (skipped, open at a student's) only while
@@ -326,12 +327,28 @@ public enum Scripts {
       [ -n "$users" ] || return 1
       echo "↷ Program ${1%.app} jest otwarty u: $users – pominięto, nic nie zmieniono (uczeń mógłby stracić niezapisaną pracę). Zainstaluj ponownie, gdy program będzie zamknięty."
     }
+    # cmcr_pkg_locations PKG – where each component of the package is installed. Only the PackageInfo files are unpacked,
+    # into a private folder.
+    cmcr_pkg_locations() {
+      local d info re
+      d="$(mktemp -d "$CMCR_TMP/pkg-info.XXXXXX")" || return
+      xar -tf "$1" 2>/dev/null | grep -E '(^|/)PackageInfo$' | while IFS= read -r info; do
+        case "/$info/" in //*|*/../*) continue ;; esac
+        # xar takes a regular expression, and a name that begins with „-” for an option.
+        re="$(printf '%s\n' "$info" | sed -e 's/[][\\.*^$]/\\&/g' -e 's/^-/[-]/')"
+        ( cd "$d" && xar -xf "$1" "$re" ) </dev/null >/dev/null 2>&1
+        [ -f "$d/$info" ] && [ ! -L "$d/$info" ] || continue
+        sed -n 's/.*install-location="\([^"]*\)".*/\1/p' "$d/$info" \
+          | sed -e "s/&apos;/'/g" -e 's/&quot;/"/g' -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&amp;/\&/g'
+      done
+      rm -rf "$d"
+    }
     # cmcr_pkg_skip_open PKG – the package would replace an application somebody has open: says which and who.
     cmcr_pkg_skip_open() {
       local open name rc=1
       open="$(cmcr_open_bundles "$CMCR_APPS" | cut -f 2 | sort -u)"
       [ -n "$open" ] || return 1
-      pkgutil --payload-files "$1" 2>/dev/null | iconv -c -f UTF-8-MAC -t UTF-8 | O="$open" awk '
+      { pkgutil --payload-files "$1" 2>/dev/null; cmcr_pkg_locations "$1"; } | iconv -c -f UTF-8-MAC -t UTF-8 | O="$open" awk '
         BEGIN { n = split(ENVIRON["O"], o, "\n") }
         {
           p = tolower($0) "/"; sub(/^\.\//, "", p)
@@ -578,13 +595,14 @@ public enum Scripts {
     ///
     /// Only over https (also after redirects; `file://` for a file already on the Mac): the download goes
     /// straight into a root installer on every selected Mac. With `sha256` the file must have exactly that
-    /// checksum. Then the same signature check as for uploaded installers (`allowUnsigned`).
+    /// checksum. Then the same signature check as for uploaded installers (`allowUnsigned`). The output, which stays in
+    /// a log on the Mac, shows the address without its query: that may be a token.
     public static func installFromURL(_ url: String, sha256: String? = nil, allowUnsigned: Bool = false) -> RemoteScript {
         RemoteScript(installPrelude(allowUnsigned: allowUnsigned) + #"""
-        URL=\#(shQuote(url)); SHA=\#(shQuote((sha256 ?? "").lowercased()))
+        URL=\#(shQuote(url)); SHOWN=\#(shQuote(CommandLineLog.publicURL(url))); SHA=\#(shQuote((sha256 ?? "").lowercased()))
         case "$(printf '%s' "$URL" | tr '[:upper:]' '[:lower:]')" in
           https://?*|file://*) ;;
-          *) echo "✘ Instalator można pobrać tylko przez https:// (połączenie szyfrowane) – przez http:// ktoś w sieci mógłby podmienić plik. Podano: $URL" >&2; exit 2 ;;
+          *) echo "✘ Instalator można pobrać tylko przez https:// (połączenie szyfrowane) – przez http:// ktoś w sieci mógłby podmienić plik. Podano: $SHOWN" >&2; exit 2 ;;
         esac
         case "$SHA" in
           "") ;;
@@ -594,7 +612,7 @@ public enum Scripts {
         NAME="$(basename "${URL%%[?#]*}")"
         case "$NAME" in ""|/|.|..|*:*) NAME="download" ;; esac
         mkdir -p "$CMCR_TMP/dl"; F="$CMCR_TMP/dl/$NAME"
-        echo "→ Pobieranie $URL"
+        echo "→ Pobieranie $SHOWN"
         TOTAL="$(curl -sIL --proto '=https,file' --proto-redir '=https' --max-time 15 "$URL" 2>/dev/null | tr -d '\r' \
           | awk 'tolower($1) == "content-length:" && $2 + 0 > 0 {n = $2} END {printf "%.0f", n}')"
         cmcr_phase download "$TOTAL" "$F"
@@ -1446,11 +1464,14 @@ public enum Scripts {
     """#
 
     /// Power actions run detached (the SSH session ends first). A restart first arms the FileVault unlock
-    /// (`cmcr_arm_authrestart`, see `fileVaultArmFunction`).
-    public static func power(_ action: PowerAction) -> RemoteScript {
+    /// (`cmcr_arm_authrestart`, see `fileVaultArmFunction`). A restart or shutdown is refused while a long installation is
+    /// going on (`installGuard`), unless the teacher chose `evenDuringInstall`.
+    public static func power(_ action: PowerAction, evenDuringInstall: Bool = false) -> RemoteScript {
+        let installGuard = evenDuringInstall ? "" : installGuard(action)
         switch action {
         case .restart:
             return RemoteScript(#"""
+            \#(installGuard)
             \#(fileVaultArmFunction)
             cmcr_arm_authrestart "przy tym restarcie"
             echo 'Ponowne uruchamianie za 2 s…'
@@ -1458,6 +1479,7 @@ public enum Scripts {
             """#, asRoot: true)
         case .shutdown:
             return RemoteScript(#"""
+            \#(installGuard)
             if [ "$(fdesetup isactive 2>/dev/null)" = "true" ]; then
               echo "⚠︎ FileVault jest włączony: po włączeniu iMac poczeka na odblokowanie hasłem przy komputerze." >&2
             fi

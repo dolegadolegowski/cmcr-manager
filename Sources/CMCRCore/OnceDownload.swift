@@ -222,14 +222,15 @@ public struct OnceInstaller: Sendable, Equatable {
         return r.succeeded ? Self.contentLength(r.stdoutText) : nil
     }
 
-    /// Content-Length of the last response (the ones before it are redirects).
+    /// Content-Length of the last response (the ones before it are redirects). A size no installer has (1 PB and more) is
+    /// taken as unknown: the server says what it likes, and the estimates multiply it.
     static func contentLength(_ headers: String) -> Int64? {
         var length: Int64?
         for line in headers.split(whereSeparator: \.isNewline) {
             if line.uppercased().hasPrefix("HTTP/") { length = nil }
             let parts = line.split(separator: ":", maxSplits: 1)
             guard parts.count == 2, parts[0].lowercased() == "content-length" else { continue }
-            length = Int64(parts[1].trimmingCharacters(in: .whitespaces)).flatMap { $0 > 0 ? $0 : nil }
+            length = Int64(parts[1].trimmingCharacters(in: .whitespaces)).flatMap { $0 > 0 && $0 < 1 << 50 ? $0 : nil }
         }
         return length
     }

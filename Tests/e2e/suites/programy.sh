@@ -99,6 +99,9 @@ expect_code "install --cask: kod 0" "$code" 0 "$out"
 out="$(ctlpw cask-update install 1 --cask pakiet,nieznany --yes)"; code=$?
 expect_code "install --cask: pakiet .pkg i nieznany – kod 1" "$code" 1 "$out"
 expect "install --cask: pakiet .pkg nazwany i nieruszony" "$out" "Pakiet: 1.0 → 2.0" "instaluje się z pakietu .pkg" "programu: nieznany" "Nie ma programów do zaktualizowania."
+out="$(ctlpw cask-update install 1 --cask pakiet --yes)"; code=$?
+expect_code "install --cask: tylko pakiet .pkg z nowszą wersją – kod 1" "$code" 1 "$out"
+expect "install --cask: tylko pakiet .pkg – komunikat" "$out" "instaluje się z pakietu .pkg" "Nie ma programów do zaktualizowania."
 for opt in "--quit-running" "--adopt"; do
   out="$(ctl cask-update install 1 --all $opt --yes)"; code=$?
   expect_code "install --all $opt: kod 2" "$code" 2 "$out"

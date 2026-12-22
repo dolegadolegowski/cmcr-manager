@@ -68,6 +68,8 @@ done
 out="$(mm lock help </dev/null)"; code=$?
 expect_code "lock help: kod 0" "$code" 0 "$out"
 expect "lock help: pomoc polecenia" "$out" "cmcrctl lock KOMP" "Kody wyjścia"
+expect_not "install --help: bez zdania z pomocy unity" "$(mm install --help)" "install i modules"
+expect_not "collect --help: bez zdania z pomocy outstanding" "$(mm collect --help)" "collect tylko zbiera"
 expect "rename --help: obie formy" "$(mm rename --help)" "rename nr ścieżka nowa-nazwa" "rename KOMP [--name"
 if [ -z "$(fakelog)" ] && [ ! -e "$MM/--help" ]; then pass "--help: na żadnym komputerze nic nie wykonano"
 else fail "--help: wykonano polecenia" "$(fakelog)"; fi

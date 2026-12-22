@@ -25,6 +25,7 @@ enum CaskUpdateCLI {
                                                 Android Studio) po sprawdzeniu i potwierdzeniu listy; program otwarty
                                                 u ucznia jest pomijany i nigdy nie jest zamykany; programów instalowanych
                                                 z pakietu .pkg i takich, które nie są aplikacją, polecenie nie rusza
+                                                (kod 1, gdy taki program ma nowszą wersję i jest wymieniony w --cask)
     """
 
     nonisolated static let spec = ModuleSpec(flags: ["--quit-running", "--adopt", "--all"], values: ["--cask"], maxPositional: 2,
@@ -138,8 +139,10 @@ enum CaskUpdateCLI {
         let targets = ModuleHosts.changing(a[1], a.command)
         let checked = await inventories(targets, jobs: nil)
         let unknown = reportUnknown(tokens, checked)
-        let incomplete = unknown || checked.count < targets.count
-        printBlocked(CaskOverview(only(tokens, checked)))
+        let overview = CaskOverview(only(tokens, checked))
+        printBlocked(overview)
+        // A program named with --cask that could not be updated is not a success.
+        let incomplete = unknown || checked.count < targets.count || (tokens != nil && !overview.blocked.isEmpty)
         let plan = CaskUpdatePlan(checked, tokens: tokens.map(Set.init))
         guard !plan.isEmpty else {
             if !checked.isEmpty { Console.out("Nie ma programów do zaktualizowania.") }

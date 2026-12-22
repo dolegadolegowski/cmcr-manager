@@ -929,10 +929,12 @@ final class ClassroomModel: ObservableObject {
 
     // MARK: - Delayed power
 
-    func delayedPower(_ model: AppModel, _ action: PowerAction, minutes: Int, warning: String?, _ targets: [Machine]) {
+    func delayedPower(_ model: AppModel, _ action: PowerAction, minutes: Int, warning: String?, evenDuringInstall: Bool,
+                      _ targets: [Machine]) {
         let title = minutes > 0 ? "\(action.label) za \(minutes) min" : action.label
         model.runScript(title, on: targets, section: .power) { _ in
-            minutes > 0 ? Scripts.delayedPower(action, minutes: minutes, warning: warning) : Scripts.power(action)
+            minutes > 0 ? Scripts.delayedPower(action, minutes: minutes, warning: warning, evenDuringInstall: evenDuringInstall)
+                : Scripts.power(action, evenDuringInstall: evenDuringInstall)
         }
     }
 

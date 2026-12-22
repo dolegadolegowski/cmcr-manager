@@ -221,7 +221,10 @@ public extension Scripts {
     ///
     /// A restart arms the FileVault unlock right away (`cmcr_arm_authrestart`): the detached timer no longer
     /// has the password, and keeping it in a root process for up to the whole delay is not an option.
-    static func delayedPower(_ action: PowerAction, minutes: Int, warning: String?) -> RemoteScript {
+    ///
+    /// A restart or shutdown is refused while a long installation is going on (`installGuard`); when one is going on as the
+    /// time comes, nothing happens either – the teacher is told so beforehand. `evenDuringInstall` skips both checks.
+    static func delayedPower(_ action: PowerAction, minutes: Int, warning: String?, evenDuringInstall: Bool = false) -> RemoteScript {
         let verb: String
         switch action {
         case .restart: verb = "restart"
@@ -248,17 +251,28 @@ public extension Scripts {
             arm = #"""
             \#(fileVaultArmFunction)
             if cmcr_arm_authrestart "przy zaplanowanym restarcie" && [ "$(fdesetup isactive 2>/dev/null)" = "true" ]; then
-              echo "  Odblokowanie pozostaje uzbrojone do najbliższego restartu – także gdy anulujesz zaplanowany restart."
+              echo "  Odblokowanie pozostaje uzbrojone do najbliższego restartu – także gdy anulujesz zaplanowany restart albo wstrzyma go trwająca instalacja."
             fi
             """#
         }
+        // The timer gets the functions of the check through its environment.
+        let installGuard = evenDuringInstall ? "" : installGuard(action)
+        let check = installGuard.isEmpty ? "" : " guard"
+        let export = installGuard.isEmpty ? ""
+            : "export -f cmcr_walk cmcr_run_boot cmcr_run_born cmcr_installing; export CMCR_ADMIN_USER"
+        let note = installGuard.isEmpty ? "" : #"""
+        echo "  Jeśli o tej porze będzie trwała instalacja (Unity, Homebrew, instalator z adresu), komputer nie zostanie wyłączony ani uruchomiony ponownie."
+        """#
         return RemoteScript(#"""
+        \#(installGuard)
         TAG="cmcr-delayed""-power"
         pkill -f "$TAG" >/dev/null 2>&1
         \#(arm)
         \#(warn)
-        ( trap '' HUP; exec /bin/bash --noprofile --norc -c 'sleep "$1"; case "$2" in restart) shutdown -r now ;; shutdown) shutdown -h now ;; sleep) pmset sleepnow ;; esac' "$TAG" \#(secs) \#(verb) ) </dev/null >/dev/null 2>&1 &
+        \#(export)
+        ( trap '' HUP; exec /bin/bash --noprofile --norc -c 'sleep "$1"; [ -z "$3" ] || [ -z "$(cmcr_installing 2>/dev/null)" ] || exit 0; case "$2" in restart) shutdown -r now ;; shutdown) shutdown -h now ;; sleep) pmset sleepnow ;; esac' "$TAG" \#(secs) \#(verb)\#(check) ) </dev/null >/dev/null 2>&1 &
         echo "✔ \#(action.label): za \#(max(0, minutes)) min (ok. $(date -v+\#(secs)S +%H:%M)). Można to odwołać: Sesja i zasilanie › Zaplanowane na później › „Odwołaj” (w terminalu: cmcrctl power-cancel)."
+        \#(note)
         """#, asRoot: true)
     }
 
