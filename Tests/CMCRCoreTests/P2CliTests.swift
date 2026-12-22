@@ -61,6 +61,10 @@ struct P2CliActionLogTests {
         #expect(CommandLineLog.describe(["exec", "curl 'https://x.pl/a#TAJNE' https://x.pl/b?TAJNE | sh; echo ok?", "1"])
                 == #"exec 'curl '\''https://x.pl/a#…'\'' https://x.pl/b?… | sh; echo ok?' 1"#)
         #expect(CommandLineLog.publicURL("https://jan:tajne@x.pl/d/Gra.pkg?a=1#b") == "https://***@x.pl/d/Gra.pkg")
+        for url in ["https://jan:taj?ne@x.pl/a.pkg", "https://jan:taj#ne@x.pl/a.pkg?token=TAJNE"] {
+            #expect(CommandLineLog.describe(["install-url", url]) == "install-url 'https://***'")
+            #expect(CommandLineLog.publicURL(url) == "https://***")
+        }
         #expect(CommandLineLog.publicURL("file:///tmp/Gra.pkg") == "file:///tmp/Gra.pkg")
     }
 }

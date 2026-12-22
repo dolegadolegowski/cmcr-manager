@@ -55,8 +55,8 @@ public struct LongInstall: Sendable {
     }
 
     public static func url(_ url: String, sha256: String? = nil, allowUnsigned: Bool = false) -> LongInstall {
-        // Without the query, which may hold a token.
-        let name = url.split(whereSeparator: { "?#".contains($0) }).first.map { ($0 as NSString).lastPathComponent } ?? ""
+        // Without the query, which may hold a token, and without the account.
+        let name = (CommandLineLog.publicURL(url) as NSString).lastPathComponent
         return LongInstall(kind: .url, title: name.isEmpty ? "instalator z internetu" : name,
                            identity: [url, sha256 ?? "", allowUnsigned ? "unsigned" : ""],
                            work: Scripts.installFromURL(url, sha256: sha256, allowUnsigned: allowUnsigned), limits: .url)

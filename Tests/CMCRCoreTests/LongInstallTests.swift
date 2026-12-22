@@ -36,6 +36,8 @@ import Testing
     @Test func theTitleOfAnAddressLeavesOutItsQuery() {
         let i = LongInstall.url("https://example.com/Gra.pkg?token=TAJNE#x")
         #expect(i.title == "Gra.pkg")
+        #expect(LongInstall.url("https://jan:TAJNE@example.com?plik=1").title == "***@example.com")
+        #expect(LongInstall.url("").title == "instalator z internetu" && LongInstall.url("?a").title == "instalator z internetu")
         #expect(!Scripts.followInstall(i, runID: "r").body.contains("TAJNE") && !Scripts.stopInstall(i, runID: "r").body.contains("TAJNE"))
     }
 

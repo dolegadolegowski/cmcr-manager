@@ -45,12 +45,14 @@ public enum CommandLineLog {
 
     /// „https://x.pl/a.pkg?token=…” → „https://x.pl/a.pkg?…”, also for addresses inside a command.
     static func hidingURLQueries(_ text: String) -> String {
-        text.replacingOccurrences(of: #"(://[^\s?#'"]*[?#])[^\s'"]+"#, with: "$1…", options: .regularExpression)
+        // A password with a raw ? or # („konto:ha?sło@…”): the whole address goes, its account would no longer be recognised.
+        text.replacingOccurrences(of: #"(://)[^\s/?#'"]*:[^\s/?#'"]*[?#][^\s/'"]*@[^\s'"]*"#, with: "$1***", options: .regularExpression)
+            .replacingOccurrences(of: #"(://[^\s?#'"]*[?#])[^\s'"]+"#, with: "$1…", options: .regularExpression)
     }
 
     /// An address as it may be shown and logged: without the account, the query and the fragment.
     static func publicURL(_ url: String) -> String {
-        hidingURLPassword(String(url.prefix { $0 != "?" && $0 != "#" }))
+        hidingURLPassword(String(hidingURLQueries(url).prefix { $0 != "?" && $0 != "#" }))
     }
 
     static func hidingURLPassword(_ text: String) -> String {
