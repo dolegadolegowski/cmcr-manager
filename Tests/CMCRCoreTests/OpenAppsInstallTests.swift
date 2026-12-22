@@ -135,7 +135,8 @@ import Testing
         defer { try? FileManager.default.removeItem(at: dir) }
         let apps = dir.path + "/Applications"
         try Self.app("Gra & Co.app", in: dir.appendingPathComponent("root"), version: "2")
-        let pkg = dir.path + "/Gra.pkg", dist = dir.path + "/Zestaw.pkg"
+        // Its name is also that of the component in the distribution package: xar would take it for a regular expression.
+        let pkg = dir.path + "/-Żółta C++ (x) [1].a*b.pkg", dist = dir.path + "/Zestaw.pkg"
         let built = await ProcessRunner.run("/usr/bin/pkgbuild", ["--quiet", "--root", dir.path + "/root/Gra & Co.app", "--identifier",
                                                                   "pl.cmcr.unit.gra", "--version", "2", "--install-location",
                                                                   apps + "/Gra & Co.app", pkg])

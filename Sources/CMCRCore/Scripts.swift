@@ -330,11 +330,13 @@ public enum Scripts {
     # cmcr_pkg_locations PKG – where each component of the package is installed. Only the PackageInfo files are unpacked,
     # into a private folder.
     cmcr_pkg_locations() {
-      local d info
+      local d info re
       d="$(mktemp -d "$CMCR_TMP/pkg-info.XXXXXX")" || return
       xar -tf "$1" 2>/dev/null | grep -E '(^|/)PackageInfo$' | while IFS= read -r info; do
         case "/$info/" in //*|*/../*) continue ;; esac
-        ( cd "$d" && xar -xf "$1" "$info" ) </dev/null >/dev/null 2>&1
+        # xar takes a regular expression, and a name that begins with „-” for an option.
+        re="$(printf '%s\n' "$info" | sed -e 's/[][\\.*^$]/\\&/g' -e 's/^-/[-]/')"
+        ( cd "$d" && xar -xf "$1" "$re" ) </dev/null >/dev/null 2>&1
         [ -f "$d/$info" ] && [ ! -L "$d/$info" ] || continue
         sed -n 's/.*install-location="\([^"]*\)".*/\1/p' "$d/$info" \
           | sed -e "s/&apos;/'/g" -e 's/&quot;/"/g' -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&amp;/\&/g'
