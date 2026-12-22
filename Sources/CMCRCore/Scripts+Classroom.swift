@@ -251,7 +251,7 @@ public extension Scripts {
             arm = #"""
             \#(fileVaultArmFunction)
             if cmcr_arm_authrestart "przy zaplanowanym restarcie" && [ "$(fdesetup isactive 2>/dev/null)" = "true" ]; then
-              echo "  Odblokowanie pozostaje uzbrojone do najbliższego restartu – także gdy anulujesz zaplanowany restart."
+              echo "  Odblokowanie pozostaje uzbrojone do najbliższego restartu – także gdy anulujesz zaplanowany restart albo wstrzyma go trwająca instalacja."
             fi
             """#
         }
