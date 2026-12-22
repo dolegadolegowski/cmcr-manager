@@ -213,6 +213,22 @@ extension AppModel {
         }
     }
 
+    // MARK: - Questions after a check
+
+    /// Asks a question that became possible only after a check in the background: by then another section may be on
+    /// screen, and the view that started the check – with its own confirmation – is gone. A question already on screen
+    /// stays; this one follows it.
+    func askLater(_ request: ConfirmRequest) {
+        waitingQuestions.append(request)
+        showNextQuestion()
+    }
+
+    /// Called again when the question on screen was closed.
+    func showNextQuestion() {
+        guard retryConfirmation == nil, lateQuestion == nil, !waitingQuestions.isEmpty else { return }
+        lateQuestion = waitingQuestions.removeFirst()
+    }
+
     // MARK: - Status re-checks
 
     /// After a password change, hosts that failed to log in (or were never checked) are checked again right away,

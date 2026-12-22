@@ -526,6 +526,9 @@ final class AppModel: ObservableObject {
     var pendingOrigin: PagePart?
     /// Confirmation asked before repeating a confirmed batch (presented by ContentView).
     @Published var retryConfirmation: ConfirmRequest?
+    /// A question that could be asked only after a check of the Macs (`askLater`); presented by ContentView.
+    @Published var lateQuestion: ConfirmRequest?
+    var waitingQuestions: [ConfirmRequest] = []
     /// Last reachability other than `.checking`: a re-check must not make offline hosts count as reachable.
     var settledReachability: [UUID: Reachability] = [:]
     var sleepActivity: NSObjectProtocol?

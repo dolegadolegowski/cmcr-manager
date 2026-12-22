@@ -83,7 +83,8 @@ extension AppModel {
     @discardableResult
     func updateCaskPrograms(_ plan: CaskUpdatePlan) -> Batch? {
         let title = plan.rows.count == 1 ? "Aktualizacja: \(plan.rows[0].name)" : "Aktualizacja programów z Homebrew"
-        return runBatch(title, on: plan.targets, maxParallel: CaskUpdateParallel.limit(maxParallel: settings.maxParallel)) { m, job in
+        // The question may be answered with another section on screen.
+        return runBatch(title, on: plan.targets, section: .updates, maxParallel: CaskUpdateParallel.limit(maxParallel: settings.maxParallel)) { m, job in
             await self.inDownloadSlot(job) {
                 let (r, outcomes) = await Operations.updateCasks(plan.programs[m.id] ?? [], on: m, password: self.password(for: m),
                                                                  settings: self.sshSettings, handle: job.handle,

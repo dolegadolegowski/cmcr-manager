@@ -22,7 +22,8 @@ struct CaskProgramsSection: View {
                 TargetButton(title: "Aktualizuj wszystkie…", icon: "mug.fill", prominent: false) {
                     model.checkCaskPrograms(on: model.selectedMachines) { answers in
                         guard !answers.isEmpty else { return }
-                        ask(CaskUpdatePlan(answers), title: "Zaktualizować wszystkie programy z Homebrew?")
+                        // Minutes may have passed: asked by the window, whatever section is on screen.
+                        ask(CaskUpdatePlan(answers), title: "Zaktualizować wszystkie programy z Homebrew?", present: model.askLater)
                     }
                 }
             }
@@ -36,7 +37,7 @@ struct CaskProgramsSection: View {
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 12)
                     Button {
-                        ask(CaskUpdatePlan(checked, tokens: tokens), title: "Zaktualizować zaznaczone programy?")
+                        ask(CaskUpdatePlan(checked, tokens: tokens), title: "Zaktualizować zaznaczone programy?") { confirm = $0 }
                     } label: {
                         Label("Aktualizuj zaznaczone…", systemImage: "arrow.down.app")
                     }
@@ -93,17 +94,17 @@ struct CaskProgramsSection: View {
         }
     }
 
-    func ask(_ plan: CaskUpdatePlan, title: String) {
+    func ask(_ plan: CaskUpdatePlan, title: String, present: (ConfirmRequest) -> Void) {
         guard !plan.isEmpty else {
             model.notice = AppNotice(title: "Nie ma programów do zaktualizowania",
                                      message: "Programy z Homebrew na sprawdzonych komputerach są aktualne albo nie da się ich zaktualizować "
                                          + "stąd – powody są na liście programów.")
             return
         }
-        confirm = ConfirmRequest(title: title,
-                                 message: plan.confirmation(parallel: CaskUpdateParallel.limit(maxParallel: model.settings.maxParallel)),
-                                 button: "Aktualizuj", destructive: false, details: plan.lines, targets: plan.targets) {
+        present(ConfirmRequest(title: title,
+                               message: plan.confirmation(parallel: CaskUpdateParallel.limit(maxParallel: model.settings.maxParallel)),
+                               button: "Aktualizuj", destructive: false, details: plan.lines, targets: plan.targets) {
             model.updateCaskPrograms(plan)
-        }
+        })
     }
 }

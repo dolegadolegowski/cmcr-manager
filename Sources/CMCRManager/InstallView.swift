@@ -160,15 +160,17 @@ struct InstallView: View {
             let bytes = await installer.size()
             checkingSize = false
             let estimate = ShareEstimate(bytes: bytes, computers: targets.count, speeds: model.measuredSpeeds(targets))
-            confirm = ConfirmRequest(title: once ? "Pobrać \(installer.name) raz i rozesłać?" : "Pobrać \(installer.name) na każdy komputer?",
-                                     message: estimate.internet(once: once) + (once ? " " + estimate.sending : ""),
-                                     button: "Pobierz i zainstaluj", destructive: false, targets: targets) {
+            // Asked by the window: another section may be on screen by now.
+            model.askLater(ConfirmRequest(
+                title: once ? "Pobrać \(installer.name) raz i rozesłać?" : "Pobrać \(installer.name) na każdy komputer?",
+                message: estimate.internet(once: once) + (once ? " " + estimate.sending : ""),
+                button: "Pobierz i zainstaluj", destructive: false, targets: targets) {
                 if once {
                     model.from(.installURL) { model.installOnce(installer, on: targets) }
                 } else {
                     runInstall(.installURL, title, on: targets, direct)
                 }
-            }
+            })
         }
     }
 

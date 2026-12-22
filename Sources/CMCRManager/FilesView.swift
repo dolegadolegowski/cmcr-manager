@@ -43,7 +43,6 @@ private struct FilesPage: View {
                 .environmentObject(model)
         }
         .confirmation($confirm)
-        .spaceQuestion(preflight)
     }
 
     /// Macs the actions run on (selected ones, without the unreachable ones when they are skipped) – the same
@@ -300,14 +299,14 @@ private struct FilesPage: View {
         }
         guard !affected.isEmpty else { return model.tellSilent(silent) }
         let place = RemotePaths.friendlyName(state.collectSource, settings: model.settings).title
-        confirm = ConfirmRequest(
+        model.askLater(ConfirmRequest(
             title: "Zebrać prace i wyczyścić folder?",
             message: "Po skopiowaniu na ten Mac zebrane pliki zostaną trwale usunięte z folderu „\(place)” \(Polish.onComputers(affected.count)): \(names(affected))."
                 + (silent.isEmpty ? "" : " Nie odpowiadają i zostaną pominięte: \(silent.map(\.name).joined(separator: ", "))."),
             button: "Zbierz i wyczyść", targets: affected) {
             // Only the Macs listed in the question: one that wakes up meanwhile is not cleaned unasked.
             model.from(.filesCollect) { state.collect(from: affected) }
-        }
+        })
     }
 
     func names(_ list: [Machine]) -> String {
