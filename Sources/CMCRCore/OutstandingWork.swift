@@ -59,10 +59,12 @@ public struct OutstandingWork: Codable, Equatable, Identifiable, Sendable {
     public var folder: String
     /// The student's folder on the iMac.
     public var source: String
-    public var skipUnityCaches: Bool
+    public var projectFilesOnly: Bool
+    /// The student's Desktop of a Mac prepared from a template, not the cmcr folder (`LessonSource.desktop`).
+    public var isDesktop: Bool
 
     public init(id: UUID = UUID(), machineID: UUID, machineName: String, label: String, date: Date, reason: String,
-                folder: String, source: String, skipUnityCaches: Bool = false) {
+                folder: String, source: String, projectFilesOnly: Bool = false, isDesktop: Bool = false) {
         self.id = id
         self.machineID = machineID
         self.machineName = machineName
@@ -71,7 +73,8 @@ public struct OutstandingWork: Codable, Equatable, Identifiable, Sendable {
         self.reason = reason
         self.folder = folder
         self.source = source
-        self.skipUnityCaches = skipUnityCaches
+        self.projectFilesOnly = projectFilesOnly
+        self.isDesktop = isDesktop
     }
 
     public init(from decoder: Decoder) throws {
@@ -84,7 +87,9 @@ public struct OutstandingWork: Codable, Equatable, Identifiable, Sendable {
         reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
         folder = try c.decode(String.self, forKey: .folder)
         source = try c.decode(String.self, forKey: .source)
-        skipUnityCaches = try c.decodeIfPresent(Bool.self, forKey: .skipUnityCaches) ?? false
+        // Entries of versions before the choice existed were to be collected whole.
+        projectFilesOnly = try c.decodeIfPresent(Bool.self, forKey: .projectFilesOnly) ?? false
+        isDesktop = try c.decodeIfPresent(Bool.self, forKey: .isDesktop) ?? false
     }
 
     public static let unreachableReason = "komputer nie odpowiadał na koniec zajęć"
@@ -131,17 +136,20 @@ public extension SharedListStore where Element == OutstandingWork {
         OutstandingStore(url: directory.appendingPathComponent("outstanding-work.json"), title: "Lista niezebranych prac")
     }
 
-    /// Notes that `machines` still hold the work of the lesson `plan` (one entry per lesson folder and Mac).
+    /// Notes that `machines` still hold the work of the lesson `plan` (one entry per lesson folder, Mac and source).
+    /// `sources`: only these folders were not collected (nil: all that the lesson collects from the Mac).
     @discardableResult
-    func add(_ machines: [Machine], plan: LessonPlan, reason: String) -> String? {
+    func add(_ machines: [Machine], plan: LessonPlan, reason: String, sources: [LessonSource]? = nil) -> String? {
         guard let folder = plan.collectFolder?.path, !machines.isEmpty else { return nil }
-        let source = plan.settings.studentFolder
+        let prepared = PreparedDesktopStore.at(url.deletingLastPathComponent()).load()
         return update { list in
             for m in machines {
-                list.removeAll { $0.machineID == m.id && $0.folder == folder && $0.source == source }
-                list.append(OutstandingWork(machineID: m.id, machineName: m.name, label: plan.end.collectLabel,
-                                            date: plan.startedAt, reason: reason, folder: folder, source: source,
-                                            skipUnityCaches: plan.collectOptions.skipUnityCaches))
+                for s in sources ?? plan.collectSources(on: m.id, prepared: prepared) {
+                    list.removeAll { $0.machineID == m.id && $0.folder == folder && $0.source == s.path }
+                    list.append(OutstandingWork(machineID: m.id, machineName: m.name, label: plan.end.collectLabel,
+                                                date: plan.startedAt, reason: reason, folder: folder, source: s.path,
+                                                projectFilesOnly: plan.collectOptions.projectFilesOnly, isDesktop: s.isDesktop))
+                }
             }
         }
     }
@@ -173,10 +181,11 @@ public extension Operations {
         func say(_ s: String) { onOutput?(.stdout, Data((s + "\n").utf8)) }
         var failure: CommandResult?
         for e in entries {
-            say("▸ Zajęcia: \(e.lesson)")
+            say("▸ Zajęcia: \(e.lesson)" + (e.isDesktop ? " – Biurko" : ""))
+            let source = LessonSource(path: e.source, isDesktop: e.isDesktop)
             let c = await collectDetailed(source: e.source, from: host, into: URL(fileURLWithPath: e.folder, isDirectory: true),
-                                          name: host.name, asRoot: true, cleanAfter: false,
-                                          options: CollectOptions(compress: compress, skipUnityCaches: e.skipUnityCaches),
+                                          name: source.copyName(host.name), asRoot: true, cleanAfter: false,
+                                          options: source.options(CollectOptions(compress: compress, projectFilesOnly: e.projectFilesOnly)),
                                           retry: .lesson, password: password, settings: settings, handle: handle,
                                           onOutput: onOutput, onProgress: onProgress)
             if handle?.isCancelled == true { return .cancelledResult }

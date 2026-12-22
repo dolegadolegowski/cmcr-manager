@@ -408,11 +408,11 @@ final class ClassroomModel: ObservableObject {
         let startedStore = StartedLessonStore.shared
         let startedList = startedStore.load()
         if startedList != started { started = startedList }
-        let materials = SentMaterialsStore.shared
-        _ = materials.load()
+        let materials = SentMaterialsStore.shared, desktops = PreparedDesktopStore.shared
+        _ = (materials.load(), desktops.load())
         guard let model else { return }
         // Once per problem: the list is read again after every Mac, and ConfigStore remembers what it found.
-        for issue in ConfigStore.issues(with: [store.url, startedStore.url, materials.url])
+        for issue in ConfigStore.issues(with: [store.url, startedStore.url, materials.url, desktops.url])
         where reportedIssues.insert(issue).inserted && !model.configIssues.contains(issue) {
             model.configIssues.append(issue)
         }
@@ -429,10 +429,12 @@ final class ClassroomModel: ObservableObject {
         let machines = model.machines.filter { m in entries.contains { $0.machineID == m.id } }
         guard let first = entries.first(where: { e in machines.contains { $0.id == e.machineID } }),
               !outstandingPreflight.isBusy else { return }
-        let unity = entries.allSatisfy(\.skipUnityCaches)
+        let projectFilesOnly = entries.allSatisfy(\.projectFilesOnly)
+        let sources = Dictionary(grouping: entries, by: \.machineID)
+            .mapValues { $0.map { LessonSource(path: $0.source, isDesktop: $0.isDesktop) } }
         outstandingPreflight.start(model, CollectPreflight.Request(
-            targets: machines, source: first.source, folder: { URL(fileURLWithPath: first.folder, isDirectory: true) },
-            skipsUnityCaches: { unity }) { silent in
+            targets: machines, sources: { sources[$0] ?? [] }, folder: { URL(fileURLWithPath: first.folder, isDirectory: true) },
+            projectFilesOnly: { projectFilesOnly }) { silent in
             let compress = model.files.prefs.compressTransfers
             model.runBatch("Zbierz niezebrane prace", on: machines, section: .classroom, operation: { m, job in
                 // Read again: a repeat must not collect what the first attempt already did.
@@ -483,11 +485,14 @@ final class ClassroomModel: ObservableObject {
     private func checkBeforeEnd(_ model: AppModel, targets: [Machine], proceed: @escaping ([Machine]) -> Void) {
         let plan = LessonPlan.end(config.end, settings: model.settings)
         let label = config.end.collectLabel, files = model.files
+        let prepared = PreparedDesktopStore.shared.load()
+        let collects = plan.steps.contains(.collect)
+        let sources: @Sendable (UUID) -> [LessonSource] = { plan.collectSources(on: $0, prepared: prepared) }
         endPreflight.start(model, CollectPreflight.Request(
-            targets: targets, source: plan.steps.contains(.collect) ? model.settings.studentFolder : nil,
+            targets: targets, sources: collects ? sources : nil,
             folder: { LessonPlan.collectFolder(in: files.collectBase, label: label, date: Date()) },
-            skipsUnityCaches: { ClassroomModel.shared.config.end.collectSkipUnityCaches },
-            skipUnityCaches: { ClassroomModel.shared.config.end.collectSkipUnityCaches = true },
+            projectFilesOnly: { ClassroomModel.shared.config.end.collectProjectFilesOnly },
+            useProjectFilesOnly: { ClassroomModel.shared.config.end.collectProjectFilesOnly = true },
             chooseFolder: { files.chooseCollectFolder() }, proceed: proceed))
     }
 
@@ -620,9 +625,67 @@ final class ClassroomModel: ObservableObject {
         }
     }
 
+    /// The template chosen in Zajęcia › Przygotowanie.
+    var template: LessonTemplate? {
+        config.templates.first { $0.id == config.chosenTemplate } ?? config.templates.first
+    }
+
+    /// „Nowy szablon…”: named after its folder.
+    func addTemplate(folder: URL) {
+        let t = LessonTemplate(name: folder.lastPathComponent, folder: folder.path)
+        config.templates.append(t)
+        config.chosenTemplate = t.id
+    }
+
+    func removeTemplate(_ id: UUID) {
+        config.templates.removeAll { $0.id == id }
+        config.chosenTemplate = config.templates.first?.id
+    }
+
+    /// „Przygotuj komputery…”: always asked, because everything on the students' Desktops moves.
+    func prepareConfirmation(_ model: AppModel, _ template: LessonTemplate, targets: [Machine]) -> ConfirmRequest {
+        reloadOutstanding()
+        let plan = LessonPlan.prepare(template, start: config.start, settings: model.settings)
+        let affected = template.wake ? targets : targets.filter { !model.willSkip($0) }
+        var lines = ["Na Biurku każdego ucznia pojawi się folder „\(template.folderOnDesktop)” z plikami szablonu. Wszystko inne "
+            + "z Biurka trafi do folderu „\(LessonTemplate.oldFolder)/\(plan.setAsideStamp)”. Nic nie zostanie usunięte."]
+        let users = affected.filter { !model.status($0).loggedInUsers.isEmpty }.map(\.name)
+        if !users.isEmpty {
+            lines.append("Ktoś jest zalogowany na: \(users.joined(separator: ", ")). Otwarte projekty i pliki z Biurka zmienią miejsce, "
+                         + "więc najpierw poproś o ich zapisanie i zamknięcie.")
+        }
+        let left = outstanding.filter { e in e.isDesktop && targets.contains { $0.id == e.machineID } }
+        if !left.isEmpty {
+            lines.append("Z tych Biurek nie zebrano jeszcze prac: \(OutstandingWork.list(left)). Zbierz je najpierw przyciskiem "
+                         + "„Zbierz teraz” – po przygotowaniu będą w „\(LessonTemplate.oldFolder)”, a stamtąd nie są zbierane.")
+        }
+        return ConfirmRequest(title: "Przygotować komputery do zajęć „\(template.name)”?", message: lines.joined(separator: "\n\n"),
+                              button: left.isEmpty ? "Przygotuj" : "Przygotuj mimo to", destructive: !left.isEmpty,
+                              targets: affected.isEmpty ? targets : affected) { [weak self] in
+            self?.prepareComputers(model, template, targets: targets)
+        }
+    }
+
+    func prepareComputers(_ model: AppModel, _ template: LessonTemplate, targets: [Machine]) {
+        begin(LessonPlan.prepare(template, start: config.start, settings: model.settings), model, targets: targets,
+            files: template.items())
+    }
+
     func startLesson(_ model: AppModel, targets: [Machine]) {
         let plan = LessonPlan.start(config.start, settings: model.settings)
-        guard !plan.steps.isEmpty, !targets.isEmpty else { NSSound.beep(); return }
+        guard let run = begin(plan, model, targets: targets,
+                            files: plan.steps.contains(.materials) ? materials(config.start.materialsFolder) : nil) else { return }
+        // Left-out Macs (off, or skipped for their student) are not part of the lesson.
+        let machines = run.batches.first?.jobs.filter { $0.state != .skipped }.map(\.machine) ?? []
+        model.reportSaveProblem(StartedLessonStore.shared.started(on: machines, date: run.startedAt), in: "lesson-started.json")
+        reloadOutstanding()
+    }
+
+    /// Runs a routine that comes before the lesson; `files` go to every Mac (nil: the routine sends nothing).
+    @discardableResult
+    private func begin(_ plan: LessonPlan, _ model: AppModel, targets: [Machine],
+                     files: Result<[URL], LessonMaterials.Problem>?) -> LessonRun? {
+        guard !plan.steps.isEmpty, !targets.isEmpty else { NSSound.beep(); return nil }
         let run = LessonRun(plan: plan, machines: targets)
         run.phase = "W toku"
         self.run = run
@@ -635,11 +698,10 @@ final class ClassroomModel: ObservableObject {
         }
         var items: [URL] = []
         var materialsProblem: String?
-        if plan.steps.contains(.materials) {
-            switch materials(config.start.materialsFolder) {
-            case .success(let found): items = found
-            case .failure(let problem): materialsProblem = problem.message
-            }
+        switch files {
+        case .success(let found)?: items = found
+        case .failure(let problem)?: materialsProblem = problem.message
+        case nil: break
         }
         // Packed on first use and again for "Powtórz na nieudanych" after the cleanup (a retry reuses the batch's
         // operation, so a one-off archive would already be deleted then).
@@ -647,17 +709,14 @@ final class ClassroomModel: ObservableObject {
         // Macs that are still waking up must not hold back the ones that are ready: waking runs for all Macs at
         // once, the other steps share the usual number of parallel connections.
         let limiter = plan.steps.contains(.wake) ? ConcurrencyLimiter(limit: model.settings.maxParallel) : nil
-        launch(plan, run: run, title: "Rozpoczęcie zajęć", range: nil, model: model, payload: payload,
+        launch(plan, run: run, title: plan.kind.title, range: nil, model: model, payload: payload,
                materialsProblem: materialsProblem, limiter: limiter) { [weak self] _ in
             payload?.discard()          // deferred until no job (a retry included) uses the archive
             run.complete()
             self?.syncLessonState(model)
             model.refreshStatus(targets)
         }
-        // Left-out Macs (off, or skipped for their student) are not part of the lesson.
-        let machines = run.batches.first?.jobs.filter { $0.state != .skipped }.map(\.machine) ?? []
-        model.reportSaveProblem(StartedLessonStore.shared.started(on: machines, date: run.startedAt), in: "lesson-started.json")
-        reloadOutstanding()
+        return run
     }
 
     /// What to do now with `machines`, which nobody warned or asked about because they did not answer then. A student may

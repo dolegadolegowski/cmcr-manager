@@ -7,6 +7,9 @@ public enum ExistingFiles: Equatable, Sendable {
     /// The student's files are never touched: a different version goes beside them as
     /// „projekt (materiały 2026-12-21).txt” (`date`: yyyy-MM-dd on the teacher's Mac). Lesson materials.
     case keep(date: String)
+    /// „Przygotuj komputery”: the sent items become `folder` on the student's Desktop, everything that was there moves
+    /// into `old/<stamp>` (`Scripts.setAside`).
+    case setAside(folder: String, stamp: String)
 
     /// `.keep` with `date` as the teacher's calendar shows it.
     public static func keeping(_ date: Date) -> ExistingFiles {
@@ -59,6 +62,7 @@ extension Scripts {
         switch existing {
         case .replace: return replaceItems
         case .keep(let date): return keepItems(date: date)
+        case .setAside(let folder, let stamp): return setAside(folder: folder, stamp: stamp) + "\n" + keepItems(date: stamp)
         }
     }
 

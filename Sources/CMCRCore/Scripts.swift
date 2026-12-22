@@ -1145,33 +1145,12 @@ public enum Scripts {
         esac
         echo "remote: ls -l $SRC" >&2
         ls -l . >&2
-        # Unity projects (Assets + ProjectSettings side by side): their rebuildable folders are left out. Patterns
-        # for tar --exclude with the wildcard characters of the names escaped and a leading "^": without it bsdtar
-        # matches a pattern at the start of any path component, so "./Library" of a project in the collected folder
-        # itself would also leave out Assets/Library or Kopie/Library (review LAB-09).
         CMCR_EXCL=()
-        if [ \#(options.skipUnityCaches ? 1 : 0) = 1 ]; then
-          cmcr_glob_escape() {
-            local s="$1" o="" c i=0
-            while [ "$i" -lt ${#s} ]; do
-              c="${s:$i:1}"; i=$((i + 1))
-              case "$c" in '*'|'?'|'['|']'|'\') o="$o\\$c" ;; *) o="$o$c" ;; esac
-            done
-            printf '%s' "$o"
-          }
-          while IFS= read -r -d '' ps; do
-            p="${ps%/ProjectSettings}"
-            [ -d "$p/Assets" ] && [ ! -L "$p/Assets" ] || continue
-            skipped=""
-            for c in \#(CollectOptions.unityCacheFolders.joined(separator: " ")); do
-              if [ -e "$p/$c" ] || [ -L "$p/$c" ]; then
-                CMCR_EXCL[${#CMCR_EXCL[@]}]="--exclude"
-                CMCR_EXCL[${#CMCR_EXCL[@]}]="^$(cmcr_glob_escape "$p/$c")"
-                skipped="$skipped${skipped:+, }$c"
-              fi
-            done
-            [ -z "$skipped" ] || echo "Pominięto foldery podręczne Unity ($skipped) w: ${p#./}" >&2
-          done < <(find . -type d -name ProjectSettings -print0 2>/dev/null)
+        if [ \#(options.leavesOutAnything ? 1 : 0) = 1 ]; then
+          # Without the list everything would be sent, also what must stay (the Desktop's „old”).
+          \#(projectFilesCommand("list", options)) > "$CMCR_TMP/leave-out" \
+            || { echo "Nie udało się przejrzeć folderu: $SRC" >&2; exit 2; }
+          if [ -s "$CMCR_TMP/leave-out" ]; then CMCR_EXCL=(-X "$CMCR_TMP/leave-out"); fi
         fi
         if [ \#(options.compress ? 1 : 0) = 1 ]; then
           COPYFILE_DISABLE=1 tar -cf - ${CMCR_EXCL[@]+"${CMCR_EXCL[@]}"} . | gzip -1
@@ -1185,27 +1164,19 @@ public enum Scripts {
 
     /// How much `pullArchive` with the same options would copy: `CMCR-SIZE <KB>` (the files' own sizes, not what they
     /// take on the iMac's disk, where it can tell). Only reads; the same refusal of planted links.
-    public static func folderSize(source: String, asRoot: Bool, skipUnityCaches: Bool) -> RemoteScript {
+    public static func folderSize(source: String, asRoot: Bool, options: CollectOptions) -> RemoteScript {
         RemoteScript(#"""
         SRC=\#(shQuote(source))
         cmcr_require_console "$SRC"
         SRC="${SRC//\{console\}/$CONSOLE_USER}"; SRC="${SRC/#\~/$HOME}"
         [ -d "$SRC" ] || { echo "Brak folderu: $SRC" >&2; exit 2; }
         cmcr_pin_dir "$SRC" || { echo "Brak dostępu do folderu: $SRC" >&2; exit 2; }
-        A=A; du -skA /dev/null >/dev/null 2>&1 || A=""
-        kb() { du -sk$A "$1" 2>/dev/null | awk 'END {print $1 + 0}'; }
-        TOTAL="$(kb .)"
-        if [ \#(skipUnityCaches ? 1 : 0) = 1 ]; then
-          while IFS= read -r -d '' ps; do
-            p="${ps%/ProjectSettings}"
-            [ -d "$p/Assets" ] && [ ! -L "$p/Assets" ] || continue
-            for c in \#(CollectOptions.unityCacheFolders.joined(separator: " ")); do
-              [ -e "$p/$c" ] && [ ! -L "$p/$c" ] && TOTAL=$((TOTAL - $(kb "$p/$c")))
-            done
-          done < <(find . -type d -name ProjectSettings -print0 2>/dev/null)
+        if [ \#(options.leavesOutAnything ? 1 : 0) = 1 ]; then
+          \#(projectFilesCommand("size", options))
+          exit $?
         fi
-        [ "$TOTAL" -gt 0 ] || TOTAL=0
-        echo "CMCR-SIZE $TOTAL"
+        A=A; du -skA /dev/null >/dev/null 2>&1 || A=""
+        echo "CMCR-SIZE $(du -sk$A . 2>/dev/null | awk 'END {print $1 + 0}')"
         """#, asRoot: asRoot)
     }
 

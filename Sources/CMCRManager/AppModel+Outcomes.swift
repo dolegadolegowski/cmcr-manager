@@ -49,7 +49,7 @@ extension Batch {
         let last = (range?.upperBound ?? plan.steps.count) >= plan.steps.count
         continues = !last
         endsLesson = last && plan.kind == .end
-        if last { doneTitle = plan.kind == .end ? "Zajęcia zakończone" : "Zajęcia rozpoczęte" }
+        if last { doneTitle = plan.kind == .end ? "Zajęcia zakończone" : plan.kind == .prepare ? "Komputery przygotowane" : "Zajęcia rozpoczęte" }
     }
 }
 

@@ -130,11 +130,12 @@ final class FilesState: ObservableObject {
     let preflight = CollectPreflight()
 
     func checkBeforeCollecting(from targets: [Machine], then proceed: @escaping ([Machine]) -> Void) {
+        let source = LessonSource(path: app.settings.resolve(collectSource))
         preflight.start(app, CollectPreflight.Request(
-            targets: targets, source: app.settings.resolve(collectSource), asRoot: collectAsRoot,
+            targets: targets, sources: { _ in [source] }, asRoot: collectAsRoot,
             folder: { Operations.collectionFolder(base: self.collectBase, timestamped: self.prefs.collectTimestamped) },
-            skipsUnityCaches: { self.prefs.collectSkipUnityCaches },
-            skipUnityCaches: { self.prefs.collectSkipUnityCaches = true },
+            projectFilesOnly: { self.prefs.collectProjectFilesOnly },
+            useProjectFilesOnly: { self.prefs.collectProjectFilesOnly = true },
             chooseFolder: { self.chooseCollectFolder() }, proceed: proceed))
     }
 
@@ -173,7 +174,7 @@ final class FilesState: ObservableObject {
         let folder = Operations.collectionFolder(base: collectBase, timestamped: prefs.collectTimestamped)
         let asRoot = collectAsRoot
         let clean = collectClean
-        let options = CollectOptions(compress: prefs.compressTransfers, skipUnityCaches: prefs.collectSkipUnityCaches)
+        let options = CollectOptions(compress: prefs.compressTransfers, projectFilesOnly: prefs.collectProjectFilesOnly)
         lastCollection = folder
         prefs.remember(collectSource)
         let title = clean ? "Zbierz prace i wyczyść: \(source)" : "Zbierz prace: \(source)"
