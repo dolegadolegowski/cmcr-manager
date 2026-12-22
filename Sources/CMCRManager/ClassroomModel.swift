@@ -49,6 +49,18 @@ final class LessonRun: ObservableObject, Identifiable, @unchecked Sendable {
         }
     }
 
+    /// What was collected from each Mac (the end of a lesson).
+    @Published var works: [UUID: CollectedWork] = [:]
+
+    /// The note beside a Mac's steps: how much was collected, or that nothing was and the Mac stayed on. `warning`
+    /// marks a student who handed in nothing.
+    func collectNote(_ host: UUID) -> (text: String, warning: Bool)? {
+        if let work = works[host] { return (work.text, !work.handedIn) }
+        guard let i = plan.steps.firstIndex(of: .collect), case .failed = state(host, i) else { return nil }
+        let keepsOn = plan.steps.contains { [.logout, .sleep, .shutdown].contains($0) }
+        return ("nie zebrano prac" + (keepsOn ? " – komputer zostawiono włączony" : ""), true)
+    }
+
     /// The step of `host` that is running now.
     func runningStep(_ host: UUID) -> Int? {
         states[host]?.firstIndex { if case .running = $0 { return true } else { return false } }
@@ -127,9 +139,26 @@ final class LessonRun: ObservableObject, Identifiable, @unchecked Sendable {
         var parts: [String] = []
         if failedHosts > 0 { parts.append("problemy \(Polish.onComputers(failedHosts))") }
         if skippedHosts > 0 { parts.append("pominięto \(Polish.computers(skippedHosts))") }
-        if parts.isEmpty { return ("Gotowe na wszystkich komputerach.", true) }
+        let collects = plan.steps.contains(.collect)
+        // Who handed in nothing matters more than that every step ran.
+        let summary = collects ? CollectedWork.summary(machines.map { ($0.name, works[$0.id]) }) : ""
+        if parts.isEmpty {
+            if works.isEmpty { return ("Gotowe na wszystkich komputerach.", true) }
+            return (summary, works.count == machines.count && works.values.allSatisfy(\.handedIn))
+        }
         let text = parts.joined(separator: ", ")
-        return (text.prefix(1).uppercased() + text.dropFirst() + " – szczegóły w dziale Zadania.", false)
+        var all = text.prefix(1).uppercased() + text.dropFirst() + " – szczegóły w dziale Zadania."
+        if collects {
+            all += " " + summary
+        } else if !unreachableNames.isEmpty {
+            all += " Nie odpowiadały: \(unreachableNames.joined(separator: ", "))."
+        }
+        return (all, false)
+    }
+
+    /// Macs left out because they did not answer.
+    var unreachableNames: [String] {
+        machines.filter { states[$0.id]?.contains(Self.leftOut(loggedIn: false)) ?? false }.map(\.name)
     }
 }
 
@@ -190,6 +219,13 @@ final class ClassroomModel: ObservableObject {
         didSet { if config != oldValue { scheduleSave() } }
     }
     @Published var run: LessonRun?
+    /// Work of earlier lessons that is still on the iMacs (`OutstandingStore`).
+    @Published private(set) var outstanding: [OutstandingWork] = []
+    /// The Macs today's lesson was started on and has not ended on yet (`StartedLessonStore`).
+    @Published private(set) var started: [StartedLesson] = []
+    /// The checks before „Zakończ zajęcia” and „Zbierz teraz”.
+    let endPreflight = CollectPreflight()
+    let outstandingPreflight = CollectPreflight()
     @Published var locks: [UUID: LockInfo] = [:]
     @Published var question: QuestionRound?
     @Published var schedules: [UUID: ScheduleInfo] = [:]
@@ -234,6 +270,7 @@ final class ClassroomModel: ObservableObject {
         self.model = model
         // A damaged classroom.json is reported with the other configuration problems (AUDIT KOM-02).
         if let issue = ClassroomStore.loadIssue, !model.configIssues.contains(issue) { model.configIssues.append(issue) }
+        reloadOutstanding()
         let snapshots = ClassroomStore.loadSnapshots()
         for m in model.machines {
             guard model.statuses[m.id] == nil, let snap = snapshots[m.id] else { continue }
@@ -341,12 +378,206 @@ final class ClassroomModel: ObservableObject {
         }
     }
 
+    // MARK: - Work not collected
+
+    /// Reads the list again (changed by a lesson, Pliki or cmcrctl); a damaged file is reported like the others.
+    func reloadOutstanding() {
+        let store = OutstandingStore.shared
+        let list = store.load()
+        if list != outstanding { outstanding = list }
+        let startedStore = StartedLessonStore.shared
+        let startedList = startedStore.load()
+        if startedList != started { started = startedList }
+        guard let model else { return }
+        let files = [store.url.lastPathComponent, startedStore.url.lastPathComponent]
+        for issue in ConfigStore.loadIssues
+        where files.contains(where: { issue.contains($0) }) && !model.configIssues.contains(issue) {
+            model.configIssues.append(issue)
+        }
+    }
+
+    func removeOutstanding(_ model: AppModel, _ ids: Set<UUID>) {
+        model.reportSaveProblem(OutstandingStore.shared.remove(ids), in: "outstanding-work.json")
+        reloadOutstanding()
+    }
+
+    /// „Zbierz teraz”: only collects `entries` into the folders of their lessons.
+    func collectOutstanding(_ model: AppModel, _ entries: [OutstandingWork]) {
+        let ids = Set(entries.map(\.id))
+        let machines = model.machines.filter { m in entries.contains { $0.machineID == m.id } }
+        guard let first = entries.first(where: { e in machines.contains { $0.id == e.machineID } }),
+              !outstandingPreflight.isBusy else { return }
+        let unity = entries.allSatisfy(\.skipUnityCaches)
+        outstandingPreflight.start(model, CollectPreflight.Request(
+            targets: machines, source: first.source, folder: { URL(fileURLWithPath: first.folder, isDirectory: true) },
+            skipsUnityCaches: { unity }) { silent in
+            let compress = model.files.prefs.compressTransfers
+            model.runBatch("Zbierz niezebrane prace", on: machines, section: .classroom, operation: { m, job in
+                // Read again: a repeat must not collect what the first attempt already did.
+                let mine = OutstandingStore.shared.load().filter { ids.contains($0.id) && $0.machineID == m.id }
+                let r = await Operations.collectOutstanding(mine, from: model.machine(m.id) ?? m, compress: compress,
+                                                            password: model.password(for: m), settings: model.sshSettings,
+                                                            handle: job.handle, onOutput: OutputSink(job).callback,
+                                                            onProgress: CollectProgressBoard.reporter(for: job.id))
+                CollectProgressBoard.clear(job.id)
+                self.reloadOutstanding()
+                return r
+            }, completion: { _ in self.reloadOutstanding() })
+            model.tellSilent(silent)
+        })
+    }
+
     // MARK: - Lesson routines
+
+    /// What a lesson action on `chosen` leaves out: Macs that are on (by their last known state) with a student logged
+    /// in and, for the end of a lesson, the ones it was started on.
+    func scope(_ model: AppModel, chosen: Set<UUID>, ending: Bool) -> LessonScope {
+        LessonScope(machines: model.machines, chosen: chosen, started: ending ? started : []) { m in
+            model.knownReachability(m) == .online && !model.status(m).loggedInUsers.isEmpty
+        }
+    }
+
+    /// „Klasa lub temat” typed by the teacher: from now on it belongs to the coming lesson.
+    func setCollectLabel(_ label: String) {
+        guard label != config.end.collectLabel else { return }      // a text field also reports an unchanged text
+        config.end.collectLabel = label
+        config.end.collectLabelDate = Date()
+    }
+
+    /// „Zakończ zajęcia”: first the checks (Macs thought to be off, free space), then one question if there is
+    /// anything to ask about (`present`).
+    func askToEnd(_ model: AppModel, targets: [Machine], present: @escaping (ConfirmRequest) -> Void) {
+        reloadOutstanding()
+        checkBeforeEnd(model, targets: targets) { [weak self] silent in
+            guard let self else { return }
+            if let request = self.endConfirmation(model, targets: targets, silent: silent) {
+                present(request)
+            } else {
+                self.endLesson(model, targets: targets)
+            }
+        }
+    }
+
+    private func checkBeforeEnd(_ model: AppModel, targets: [Machine], proceed: @escaping ([Machine]) -> Void) {
+        let plan = LessonPlan.end(config.end, settings: model.settings)
+        let label = config.end.collectLabel, files = model.files
+        endPreflight.start(model, CollectPreflight.Request(
+            targets: targets, source: plan.steps.contains(.collect) ? model.settings.studentFolder : nil,
+            folder: { LessonPlan.collectFolder(in: files.collectBase, label: label, date: Date()) },
+            skipsUnityCaches: { ClassroomModel.shared.config.end.collectSkipUnityCaches },
+            skipUnityCaches: { ClassroomModel.shared.config.end.collectSkipUnityCaches = true },
+            chooseFolder: { files.chooseCollectFolder() }, proceed: proceed))
+    }
+
+    /// The question before the end of a lesson: always for a disruptive scenario, and for any scenario when Macs with
+    /// students or ones the lesson was started on are left out – the teacher then chooses which Macs it ends on. nil
+    /// when there is nothing to ask about. `silent`: chosen Macs that do not answer.
+    func endConfirmation(_ model: AppModel, targets: [Machine], silent: [Machine]) -> ConfirmRequest? {
+        let scope = scope(model, chosen: Set(targets.map(\.id)), ending: true)
+        let disruptive = config.end.isDisruptive
+        guard disruptive || !scope.isComplete else { return nil }
+        let plan = LessonPlan.end(config.end, settings: model.settings, collectBase: model.files.collectBase)
+        let off = Set(silent.map(\.id))
+        let reached = targets.filter { !off.contains($0.id) }
+        var lines = [scope.studentsText(), scope.startedText()].compactMap { $0.map { $0 + "." } }
+        if !lines.isEmpty { lines.append("") }
+        lines += plan.steps.map { "• \($0.title)" }
+        if let folder = plan.collectFolder {
+            let label = config.end.collectLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+            lines.append("\nKlasa lub temat: " + (label.isEmpty ? "nie podano"
+                : "„\(label)”" + (config.end.labelIsFromEarlierLesson() ? " – z poprzednich zajęć, sprawdź, czy się zgadza" : "")))
+            lines.append("Prace trafią do folderu: \((folder.path as NSString).abbreviatingWithTildeInPath)")
+        }
+        let users = reached.filter { !model.status($0).loggedInUsers.isEmpty }.count
+        if disruptive, users > 0 || !scope.withStudents.isEmpty {
+            // With a choice of Macs the list below says where somebody is logged in; one number would fit one choice only.
+            lines.append("\n" + (scope.isComplete ? "Zalogowani uczniowie: \(users). " : "")
+                         + "Niezapisane prace w otwartych aplikacjach przepadną.")
+        }
+        if !silent.isEmpty {
+            lines.append("\nNie odpowiadają: \(silent.map(\.name).joined(separator: ", ")). Zostaną pominięte, chyba że zaczną odpowiadać "
+                         + "przed końcem odliczania." + (plan.steps.contains(.collect) ? " Ich prace trafią na listę niezebranych." : ""))
+        }
+        var request = ConfirmRequest(
+            title: scope.isComplete ? "Zakończyć zajęcia \(Polish.onComputers(reached.count))?"
+                : "Zakończyć zajęcia tylko na \(targets.count) z \(Polish.ofComputers(model.machines.count))?",
+            message: lines.joined(separator: "\n"),
+            button: "Zakończ zajęcia", destructive: disruptive, targets: reached.isEmpty ? targets : reached) { [weak self] in
+            self?.endLesson(model, targets: targets)
+        }
+        guard !scope.isComplete else { return request }
+        let chosen = Set((targets + scope.leftOut).map(\.id))
+        let all = model.machines.filter { chosen.contains($0.id) }
+        request.wider = .init(
+            narrowLabel: "Tylko zaznaczone (\(targets.count))",
+            label: (scope.started.isEmpty ? "Także pozostałe z zalogowanymi uczniami"
+                    : "Także pozostałe z uczniami lub z rozpoczętymi zajęciami") + " (razem \(all.count))",
+            targets: all) { [weak self] in
+            // The added Macs were not checked yet. The choices of the sheet hold only during this call: kept for later.
+            let skip = model.pendingSkip, confirmation = model.pendingConfirmation
+            self?.checkBeforeEnd(model, targets: all) { silent in
+                model.perform(skipping: skip?.ids ?? [], reason: skip?.reason ?? .loggedInUser, confirmation: confirmation) {
+                    self?.endLesson(model, targets: all)
+                }
+                model.tellSilent(silent)
+            }
+        }
+        return request
+    }
+
+    /// The lesson ended on every Mac of `run` that was not left out for its logged-in student: they are no longer
+    /// expected at the next end, and the class label belongs to an earlier lesson from now on.
+    private func lessonEnded(_ model: AppModel, _ run: LessonRun) {
+        guard !run.cancelled else { return }
+        let kept = LessonRun.leftOut(loggedIn: true)
+        let ids = run.machines.map(\.id).filter { !(run.states[$0]?.contains(kept) ?? false) }
+        model.reportSaveProblem(StartedLessonStore.shared.ended(on: Set(ids)), in: "lesson-started.json")
+        reloadOutstanding()
+        // Not a label typed for the next class while this lesson was ending.
+        if run.plan.steps.contains(.collect), let typed = config.end.collectLabelDate, typed <= run.startedAt {
+            config.end.collectLabelDate = nil
+        }
+    }
+
+    /// Asks before a lesson on Macs that still hold uncollected work, or whose materials replace the students' files;
+    /// nil when there is nothing to ask about.
+    func startConfirmation(_ model: AppModel, targets: [Machine]) -> ConfirmRequest? {
+        reloadOutstanding()
+        let replace = replaceMaterialsConfirmation(model, targets: targets)
+        let left = outstanding.filter { e in targets.contains { $0.id == e.machineID } }
+        guard !left.isEmpty else { return replace }
+        let message = "Prac z wcześniejszych zajęć nie udało się zebrać: \(OutstandingWork.list(left)). Zbierz je najpierw "
+            + "przyciskiem „Zbierz teraz” – uczniowie na kolejnych zajęciach mogą je zmienić lub usunąć."
+        return ConfirmRequest(
+            title: "Rozpocząć zajęcia mimo niezebranych prac?",
+            message: message + (replace.map { "\n\n" + $0.message } ?? ""),
+            button: replace?.button ?? "Rozpocznij mimo to", destructive: replace != nil,
+            targets: replace?.targets ?? targets.filter { m in left.contains { $0.machineID == m.id } }) { [weak self] in
+            self?.startLesson(model, targets: targets)
+        }
+    }
 
     /// Tells the app whether a lesson routine is still in progress (quitting and closing the last window ask
     /// first, also during the end-of-lesson countdown when no job runs).
     private func syncLessonState(_ model: AppModel) {
         model.lessonInProgress = !(run?.finished ?? true)
+    }
+
+    /// Asks before a lesson whose materials replace the students' files („Zastąp pliki uczniów”); nil when they do not.
+    func replaceMaterialsConfirmation(_ model: AppModel, targets: [Machine]) -> ConfirmRequest? {
+        let plan = LessonPlan.start(config.start, settings: model.settings)
+        // A lesson that wakes the Macs runs on the unreachable ones too.
+        let affected = plan.steps.contains(.wake) ? targets : targets.filter { !model.willSkip($0) }
+        guard plan.replacesStudentFiles, !affected.isEmpty else { return nil }
+        let title = RemotePaths.friendlyName(plan.materialsDestination, settings: model.settings).title
+        return ConfirmRequest(
+            title: "Zastąpić pliki uczniów materiałami?",
+            message: "Pliki o tych samych nazwach w folderze „\(title)” zostaną zastąpione, także te, które uczniowie zmienili, "
+                + "a do folderów o tych samych nazwach zostanie dodana nowa zawartość. "
+                + "Aby zachować prace uczniów, wyłącz „Zastąp pliki uczniów”.",
+            button: "Zastąp i rozpocznij", targets: affected) { [weak self] in
+            self?.startLesson(model, targets: targets)
+        }
     }
 
     func startLesson(_ model: AppModel, targets: [Machine]) {
@@ -383,10 +614,14 @@ final class ClassroomModel: ObservableObject {
             self?.syncLessonState(model)
             model.refreshStatus(targets)
         }
+        // Left-out Macs (off, or skipped for their student) are not part of the lesson.
+        let machines = run.batches.first?.jobs.filter { $0.state != .skipped }.map(\.machine) ?? []
+        model.reportSaveProblem(StartedLessonStore.shared.started(on: machines, date: run.startedAt), in: "lesson-started.json")
+        reloadOutstanding()
     }
 
     func endLesson(_ model: AppModel, targets: [Machine]) {
-        var routine = LessonPlan.end(config.end, settings: model.settings)
+        var routine = LessonPlan.end(config.end, settings: model.settings, collectBase: model.files.collectBase)
         routine.collectOptions.compress = model.files.prefs.compressTransfers
         let plan = routine
         guard !plan.steps.isEmpty, !targets.isEmpty else { NSSound.beep(); return }
@@ -401,6 +636,7 @@ final class ClassroomModel: ObservableObject {
         self.run = run
         syncLessonState(model)
         let finish = { [weak self] in
+            self?.lessonEnded(model, run)
             run.complete()
             self?.syncLessonState(model)
             model.refreshStatus(targets)
@@ -430,6 +666,9 @@ final class ClassroomModel: ObservableObject {
                     try? await Task.sleep(nanoseconds: 500_000_000)
                 }
                 run.countdownEnd = nil
+                // A Mac that was off for the warning and answers now takes part; nobody's work is left behind for a
+                // state that is out of date.
+                if !run.cancelled { _ = await model.recheckUnreachable(targets) }
                 rest()
             }
         }
@@ -469,6 +708,7 @@ final class ClassroomModel: ObservableObject {
             let host = self.lessonHost(model.machine(m.id) ?? m, model)
             let steps: @MainActor (URL?, String?) async -> CommandResult = { materials, problem in
                 let r = await LessonRunner.run(plan, on: host, ssh: ss, materials: materials, materialsProblem: problem,
+                                               memory: .shared,
                                                range: range, limiter: limiter,
                                                handle: job.handle, onOutput: OutputSink(job).callback,
                                                onProgress: Self.progressReporter(run: run, host: m.id, job: job.id),
@@ -477,8 +717,11 @@ final class ClassroomModel: ObservableObject {
                 }, onTransfer: { p in
                     job.receiveTransfer(p)
                     DispatchQueue.main.async { run.transfers[m.id] = p }
+                }, onCollected: { work in
+                    DispatchQueue.main.async { run.works[m.id] = work }
                 })
                 CollectProgressBoard.clear(job.id)
+                self.reloadOutstanding()
                 return r
             }
             guard let payload else { return await steps(nil, materialsProblem) }
@@ -498,6 +741,19 @@ final class ClassroomModel: ObservableObject {
         for job in batch.jobs where job.state == .skipped {
             let state = LessonRun.leftOut(loggedIn: job.skipReason == .loggedInUser)
             for i in range ?? 0..<plan.steps.count { run.update(job.machine.id, i, state) }
+        }
+        let steps = range ?? 0..<plan.steps.count
+        guard let collect = plan.steps.firstIndex(of: .collect), steps.contains(collect) else { return }
+        // Its work stays on the Mac: remembered, so that it can be collected once the Mac answers.
+        let silent = batch.jobs.filter { $0.state == .skipped && $0.skipReason != .loggedInUser }.map(\.machine)
+        model.reportSaveProblem(OutstandingStore.shared.add(silent, plan: plan, reason: OutstandingWork.unreachableReason),
+                                in: "outstanding-work.json")
+        reloadOutstanding()
+        // Back after the warning: it was not left out of the lesson.
+        for job in batch.jobs where job.state != .skipped {
+            for i in 0..<steps.lowerBound where run.state(job.machine.id, i) == LessonRun.leftOut(loggedIn: false) {
+                run.update(job.machine.id, i, .skipped("komputer nie odpowiadał"))
+            }
         }
     }
 

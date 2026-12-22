@@ -5,9 +5,10 @@ public enum Operations {
     public typealias Output = @Sendable (OutputChannel, Data) -> Void
 
     /// cmcr-push: upload a payload archive and unpack it into `destination`. `onProgress` follows the upload
-    /// (bytes, speed, time left); the job's output gets „✔ Wysłano … w … (… MB/s)” when it is done.
+    /// (bytes, speed, time left); the job's output gets „✔ Wysłano … w … (… MB/s)” when it is done. `existing` says
+    /// what happens to files that are already there.
     public static func push(payload: URL, to host: Machine, destination: String, owner: String, mode: String,
-                            asRoot: Bool, password: String?, settings: SSHSettings,
+                            asRoot: Bool, existing: ExistingFiles = .replace, password: String?, settings: SSHSettings,
                             handle: ProcessHandle? = nil, onOutput: Output? = nil,
                             onProgress: TransferHandler? = nil) async -> CommandResult {
         let (target, up) = await send(payload, what: "→ Wysyłanie", to: host, password: password, settings: settings,
@@ -15,7 +16,7 @@ public enum Operations {
         guard up.succeeded else { return up }
         onOutput?(.stdout, Data("→ Rozpakowywanie na komputerze…\n".utf8))
         let r = await SSH.run(Scripts.pushFinalize(remoteTar: target.tar, destination: destination, owner: owner,
-                                                   mode: mode, asRoot: asRoot),
+                                                   mode: mode, asRoot: asRoot, existing: existing),
                               on: host, password: password, settings: settings, handle: handle, onOutput: onOutput)
         if !r.succeeded { await discardUpload(target, on: host, password: password, settings: settings) }
         return r

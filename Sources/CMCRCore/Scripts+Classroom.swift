@@ -389,7 +389,9 @@ public extension Scripts {
     /// the apps macOS 13+ runs from the system cryptex (Safari).
     /// With nobody at the screen it does not report success: code 3 (nobody logged in, the lesson step is
     /// skipped), or code 1 when a student's session runs in the background – its apps stay open.
-    static func quitAllApps() -> RemoteScript {
+    /// Returns once the processes have ended – apps save on the way out, and the work is collected next – or after
+    /// `wait` seconds with `stillRunningMarker` and the names of the apps still open.
+    static func quitAllApps(wait: Int = quitWait) -> RemoteScript {
         RemoteScript(#"""
         if [ -z "$CONSOLE_USER" ]; then
           \#(backgroundSessionCheck(what: "jej aplikacji nie zamknięto"))
@@ -400,9 +402,25 @@ public extension Scripts {
           if (p ~ /^(\/Applications\/|\/System\/Applications\/|\/System\/Volumes\/Preboot\/Cryptexes\/App\/System\/Applications\/|\/System\/Cryptexes\/App\/System\/Applications\/|\/Users\/[^\/]+\/Applications\/)/ && p ~ /\.app\/Contents\/MacOS\/[^\/]+$/ && p !~ /\.app\/.*\.app\//) print $1
         }')"
         if [ -z "$PIDS" ]; then echo "Brak otwartych aplikacji."; exit 0; fi
-        asroot kill -TERM $PIDS && echo "✔ Zamknięto aplikacje użytkownika $CONSOLE_USER (PID: $(echo $PIDS))."
+        asroot kill -TERM $PIDS || exit $?
+        LIST="$(echo $PIDS | tr ' ' ',')"
+        i=0; OPEN="$(ps -o pid= -p "$LIST" 2>/dev/null)"
+        while [ -n "$OPEN" ] && [ $i -lt \#(max(1, wait) * 2) ]; do
+          sleep 0.5; i=$((i + 1))
+          OPEN="$(ps -o pid= -p "$LIST" 2>/dev/null)"
+        done
+        if [ -n "$OPEN" ]; then
+          echo "\#(stillRunningMarker)"
+          echo "⚠︎ Po \#(max(1, wait)) s nadal działa: $(cmcr_ps -o comm= -p "$(echo $OPEN | tr ' ' ',')" 2>/dev/null | sed 's|.*/||' | sort -u | paste -sd, - | sed 's/,/, /g')."
+          exit 0
+        fi
+        echo "✔ Zamknięto aplikacje użytkownika $CONSOLE_USER (PID: $(echo $PIDS))."
         """#)
     }
+
+    /// How long (seconds) closing the apps waits for them to end before the work is collected.
+    static let quitWait = 15
+    internal static let stillRunningMarker = "CMCR:STILL-RUNNING"
 
     /// For scripts that act in the session at the screen, when there is none: a session left in the background
     /// after "Switch User" (other than the administrator's own) is reported with `what` and code 1, since nothing

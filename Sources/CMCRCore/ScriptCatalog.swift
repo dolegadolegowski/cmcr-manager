@@ -78,6 +78,9 @@ public enum ScriptCatalog {
             Sample(name: "pushFinalize(upload)", script: Scripts.pushFinalize(remoteTar: UploadTarget.make().tar,
                                                                               destination: "~/Public", owner: "", mode: "",
                                                                               asRoot: false)),
+            Sample(name: "pushFinalize(keep)", script: Scripts.pushFinalize(remoteTar: "/tmp/\(a).tar", destination: "/Users/{console}/\(a)",
+                                                                            owner: a, mode: "777", asRoot: true,
+                                                                            existing: .keep(date: "2026-12-21"))),
             Sample(name: "receiveUpload", script: Scripts.receiveUpload(dir: UploadTarget.make().dir, expectedBytes: 123_456)),
             Sample(name: "pullArchive", script: Scripts.pullArchive(source: "/Users/{console}/\(a)", asRoot: false)),
             Sample(name: "pullArchive(unity,plain)", script: Scripts.pullArchive(
@@ -156,6 +159,9 @@ public enum ScriptCatalog {
             Sample(name: "renameComputer", script: Scripts.renameComputer(computerName: a, localHostName: "imac04")),
             Sample(name: "appVersion", script: Scripts.appVersion(a)),
             Sample(name: "quitAllApps", script: Scripts.quitAllApps()),
+            Sample(name: "folderSize", script: Scripts.folderSize(source: a, asRoot: true, skipUnityCaches: true)),
+            Sample(name: "folderSize(all)", script: Scripts.folderSize(source: "/Users/{console}/Desktop", asRoot: false,
+                                                                       skipUnityCaches: false)),
             Sample(name: "ping", script: Scripts.ping()),
             // App updates through Homebrew casks (Scripts+CaskUpdates.swift)
             Sample(name: "caskStatus", script: Scripts.caskStatus([.androidStudio, CaskApp(token: "visual-studio-code",

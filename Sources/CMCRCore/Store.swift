@@ -360,6 +360,30 @@ public enum ConfigStore {
         }
     }
 
+    /// `save` for files that only their owner may read (0600 from the first byte): written next to `url`, then renamed.
+    static func savePrivately<T: Encodable>(_ value: T, to url: URL) -> String? {
+        if loadState.withValue({ $0.protected.contains(url.path) }) {
+            return "Nie można zapisać \(url.path): plik jest uszkodzony, a nie udało się zachować jego kopii."
+        }
+        ensureDirectory(url.deletingLastPathComponent())
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let temp = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString)")
+        do {
+            let data = try enc.encode(value)
+            let fd = Darwin.open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+            let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            try file.write(contentsOf: data)
+            try file.close()
+            guard rename(temp.path, url.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+            return nil
+        } catch {
+            unlink(temp.path)
+            return failedSave(url, error)
+        }
+    }
+
     private static func failedSave(_ url: URL, _ error: Error) -> String {
         let message = "Nie można zapisać \(url.path): \(error.localizedDescription)"
         loadState.withValue { $0.lastSaveError = message }

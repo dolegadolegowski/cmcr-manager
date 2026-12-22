@@ -64,6 +64,7 @@ struct ClassroomView: View {
             if tab != .attention && lockedCount > 0 {
                 lockedNotice
             }
+            if !classroom.outstanding.isEmpty { OutstandingWorkBar(confirm: $confirm) }
             ScrollViewReader { proxy in
                 Form {
                     switch tab {
@@ -98,6 +99,8 @@ struct ClassroomView: View {
             if tab != .attention { AttentionShortcuts() }
         }
         .confirmation($confirm)
+        // cmcrctl may have started or ended a lesson meanwhile.
+        .onAppear { classroom.reloadOutstanding() }
     }
 
     private var lockedCount: Int { model.machines.filter { classroom.isLocked($0.id) }.count }
@@ -172,6 +175,14 @@ private struct StartLessonSection: View {
                     ForEach(LessonStartConfig.Destination.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
                 .padding(.leading, 28)
+                Toggle(isOn: c.replaceMaterials) {
+                    Text("Zastąp pliki uczniów")
+                    Text(c.wrappedValue.replaceMaterials
+                         ? "Pliki o tych samych nazwach zostaną nadpisane, także te, które uczeń zmienił."
+                         : "Pliki zmienione przez ucznia zostają, a materiały trafią obok jako np. „\(besideExample)”.")
+                }
+                .padding(.leading, 28)
+                .help("Wyłączone: praca ucznia nigdy nie jest nadpisywana. Włączone: przed rozpoczęciem zajęć pojawi się pytanie o potwierdzenie.")
             }
 
             Toggle(isOn: c.openApps) {
@@ -206,6 +217,7 @@ private struct StartLessonSection: View {
                 .padding(.leading, 28)
             }
 
+            LessonScopeNotice(scope: classroom.scope(model, chosen: model.selection, ending: false))
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(summary)
@@ -220,9 +232,12 @@ private struct StartLessonSection: View {
                 .foregroundStyle(.secondary)
                 Spacer(minLength: 8)
                 Button {
-                    classroom.startLesson(model, targets: model.selectedMachines)
+                    start()
                 } label: {
-                    Label("Rozpocznij zajęcia", systemImage: "play.fill")
+                    // The ellipsis: replacing the students' files and leaving work uncollected are confirmed first.
+                    let asks = plan.replacesStudentFiles || classroom.outstanding.contains { model.selection.contains($0.machineID) }
+                    Label(LessonScope.buttonTitle("Rozpocznij zajęcia", chosen: model.selectedMachines.count, of: model.machines.count)
+                          + (asks ? "…" : ""), systemImage: "play.fill")
                 }
                 .buttonStyle(.borderedProminent)
                 .fixedSize()
@@ -235,6 +250,21 @@ private struct StartLessonSection: View {
             Text("Kroki wykonują się po kolei na każdym komputerze; postęp zobaczysz poniżej i w dziale Zadania.")
                 .foregroundStyle(.secondary)
         }
+    }
+
+    /// How a file put beside the student's one is named today.
+    var besideExample: String {
+        guard case .keep(let date) = ExistingFiles.keeping(Date()) else { return "" }
+        return "projekt (materiały \(date)).txt"
+    }
+
+    func start() {
+        let list = model.selectedMachines
+        guard let request = classroom.startConfirmation(model, targets: list) else {
+            classroom.startLesson(model, targets: list)
+            return
+        }
+        confirm = request
     }
 
     var plan: LessonPlan { LessonPlan.start(c.wrappedValue, settings: model.settings) }
@@ -301,9 +331,50 @@ private struct CompressTransfersToggle: View {
     }
 }
 
+/// Where the end of the lesson puts the work: the folder chosen in Pliki › Zbierz prace, with a new one per lesson.
+private struct CollectDestinationRow: View {
+    @EnvironmentObject var model: AppModel
+    @ObservedObject var files: FilesState
+    let label: String
+
+    var body: some View {
+        LabeledContent {
+            HStack {
+                Text(preview)
+                    .font(.callout.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(preview)
+                Button {
+                    model.openLocalFolder(files.collectBase)
+                } label: {
+                    Label("Pokaż w Finderze", systemImage: "folder")
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .help("Otwórz folder z zebranymi pracami")
+                Button("Zmień…") {
+                    files.chooseCollectFolder()
+                }
+                .help("Wybierz folder na tym Macu, do którego trafią zebrane prace")
+            }
+        } label: {
+            Text("Zapisz w")
+            Text("Ten sam folder co w Pliki › Zbierz prace.")
+        }
+    }
+
+    private var preview: String {
+        let url = LessonPlan.collectFolder(in: files.collectBase, label: label, date: Date())
+        return (url.appendingPathComponent("<komputer>").path as NSString).abbreviatingWithTildeInPath
+    }
+}
+
 private struct EndLessonSection: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject private var classroom = ClassroomModel.shared
+    @ObservedObject private var preflight = ClassroomModel.shared.endPreflight
     @Binding var confirm: ConfirmRequest?
 
     private var c: Binding<LessonEndConfig> { $classroom.config.end }
@@ -351,7 +422,7 @@ private struct EndLessonSection: View {
                           caption: "Kopia folderu cmcr każdego ucznia trafi na ten Mac.")
             }
             if c.wrappedValue.collect {
-                TextField("Klasa lub temat", text: c.collectLabel, prompt: Text("opcjonalnie, np. 3A Unity"))
+                CollectLabelRow()
                     .padding(.leading, 28)
                 Toggle(isOn: c.collectSkipUnityCaches) {
                     Text("Pomijaj foldery podręczne Unity")
@@ -361,24 +432,8 @@ private struct EndLessonSection: View {
                 .padding(.leading, 28)
                 CompressTransfersToggle(files: model.files)
                     .padding(.leading, 28)
-                LabeledContent("Zapisz w") {
-                    HStack {
-                        Text(collectPreview)
-                            .font(.callout.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Button {
-                            model.openLocalFolder((model.settings.localFolder as NSString).appendingPathComponent("zebrane"))
-                        } label: {
-                            Label("Pokaż w Finderze", systemImage: "folder")
-                        }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .help("Otwórz folder z zebranymi pracami")
-                    }
-                }
-                .padding(.leading, 28)
+                CollectDestinationRow(files: model.files, label: c.wrappedValue.collectLabel)
+                    .padding(.leading, 28)
             }
 
             Toggle(isOn: Binding(get: { c.wrappedValue.collect && c.wrappedValue.cleanShared },
@@ -410,12 +465,15 @@ private struct EndLessonSection: View {
                     .foregroundStyle(.orange)
             }
 
+            let scope = classroom.scope(model, chosen: model.selection, ending: true)
+            LessonScopeNotice(scope: scope)
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(summary)
                     if model.selection.isEmpty {
                         SelectFirstHint()
                     }
+                    PreflightProgress(preflight: preflight)
                 }
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -424,18 +482,21 @@ private struct EndLessonSection: View {
                 Button(role: disruptive ? .destructive : nil) {
                     askToEnd()
                 } label: {
-                    Label(disruptive ? "Zakończ zajęcia…" : "Zakończ zajęcia", systemImage: "flag.checkered")
+                    Label(LessonScope.buttonTitle("Zakończ zajęcia", chosen: model.selectedMachines.count, of: model.machines.count)
+                          + (disruptive || !scope.isComplete ? "…" : ""), systemImage: "flag.checkered")
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(disruptive ? .red : nil)
                 .fixedSize()
-                .disabled(model.actionTargets.isEmpty || plan.steps.isEmpty || running)
+                // Also when every Mac seems to be off: they are checked again first.
+                .disabled(model.selection.isEmpty || plan.steps.isEmpty || running || preflight.isBusy)
                 .help(buttonHelp)
             }
+            .spaceQuestion(preflight)
         } header: {
             Label("Zakończ zajęcia", systemImage: "flag.checkered")
         } footer: {
-            Text("Folder cmcr ucznia jest czyszczony tylko razem ze zbieraniem prac i tylko na komputerach, z których udało się je zebrać. Gdy zbieranie się nie uda, folder Pobrane rzeczy też zostaje nietknięty. Aplikacje są zamykane przed zbieraniem prac.")
+            Text("Folder cmcr ucznia jest czyszczony tylko razem ze zbieraniem prac i tylko na komputerach, z których udało się je zebrać. Gdy zbieranie się nie uda, nic nie jest czyszczone, a komputer zostaje włączony i zalogowany. Aplikacje są zamykane przed zbieraniem prac.")
                 .foregroundStyle(.secondary)
         }
     }
@@ -448,14 +509,9 @@ private struct EndLessonSection: View {
         let n = model.actionTargets.count
         if model.selection.isEmpty { return "Najpierw zaznacz komputery na liście." }
         if plan.steps.isEmpty { return "Włącz przynajmniej jeden krok." }
-        if n == 0 { return "Wszystkie zaznaczone komputery są niedostępne – odśwież stan komputerów." }
+        if n == 0 { return "Wszystkie zaznaczone komputery wyglądają na niedostępne – najpierw zostaną sprawdzone jeszcze raz." }
         return "Wykona zaznaczone kroki \(Polish.onComputers(n))"
-            + (c.wrappedValue.isDisruptive ? " – najpierw poprosi o potwierdzenie." : ".")
-    }
-
-    var collectPreview: String {
-        let url = LessonPlan.collectFolder(base: model.settings.localFolder, label: c.wrappedValue.collectLabel, date: Date())
-        return (url.appendingPathComponent("<komputer>").path as NSString).abbreviatingWithTildeInPath
+            + (c.wrappedValue.isDisruptive || !classroom.scope(model, chosen: model.selection, ending: true).isComplete ? " – najpierw poprosi o potwierdzenie." : ".")
     }
 
     var summary: String {
@@ -465,21 +521,65 @@ private struct EndLessonSection: View {
     }
 
     func askToEnd() {
-        let targets = model.selectedMachines
-        guard c.wrappedValue.isDisruptive else {
-            classroom.endLesson(model, targets: targets)
-            return
+        classroom.askToEnd(model, targets: model.selectedMachines) { confirm = $0 }
+    }
+}
+
+/// „Klasa lub temat”, which names the folder of the collected work: a label left by an earlier lesson says so.
+private struct CollectLabelRow: View {
+    @ObservedObject private var classroom = ClassroomModel.shared
+
+    var body: some View {
+        let earlier = classroom.config.end.labelIsFromEarlierLesson()
+        VStack(alignment: .leading, spacing: 4) {
+            TextField("Klasa lub temat", text: Binding(get: { classroom.config.end.collectLabel }, set: { classroom.setCollectLabel($0) }),
+                      prompt: Text("opcjonalnie, np. 3A Unity"))
+            if earlier {
+                HStack(spacing: 8) {
+                    Label("Z poprzednich zajęć – popraw, jeśli to inna klasa.", systemImage: "clock.arrow.circlepath")
+                        .foregroundStyle(.orange)
+                    Spacer(minLength: 8)
+                    Button("Wyczyść") { classroom.setCollectLabel("") }
+                        .controlSize(.small)
+                        .help("Usuń nazwę klasy z poprzednich zajęć")
+                        .accessibilityLabel("Wyczyść pole Klasa lub temat")
+                }
+                .font(.callout)
+            }
         }
-        let reached = model.actionTargets
-        let n = reached.count
-        let users = reached.filter { !model.status($0).loggedInUsers.isEmpty }.count
-        var lines = plan.steps.map { "• \($0.title)" }
-        if users > 0 { lines.append("\nZalogowani uczniowie: \(users). Niezapisane prace w otwartych aplikacjach przepadną.") }
-        confirm = ConfirmRequest(
-            title: "Zakończyć zajęcia \(Polish.onComputers(n))?",
-            message: lines.joined(separator: "\n"),
-            button: "Zakończ zajęcia") {
-            classroom.endLesson(model, targets: targets)
+    }
+}
+
+/// The orange lines above a lesson button: students (or Macs the lesson was started on) that the selection leaves out.
+private struct LessonScopeNotice: View {
+    @EnvironmentObject var model: AppModel
+    let scope: LessonScope
+
+    var body: some View {
+        if !scope.isComplete, !model.selection.isEmpty {
+            HStack(spacing: 12) {
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(zip([scope.studentsText(limit: 4), scope.startedText(limit: 4)],
+                                          [scope.studentsText(), scope.startedText()]).enumerated()), id: \.offset) { _, line in
+                            if let short = line.0, let full = line.1 {
+                                Text(short)
+                                    .help(full)
+                                    .accessibilityLabel("Uwaga. \(full)")
+                            }
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true)
+                }
+                .foregroundStyle(.orange)
+                Spacer(minLength: 8)
+                Button("Zaznacz wszystkie") { model.selection = Set(model.machines.map(\.id)) }
+                    .fixedSize()
+                    .help("Zaznacz wszystkie komputery z listy (⇧⌘A)")
+            }
+            .font(.callout)
         }
     }
 }
@@ -576,6 +676,17 @@ private struct LessonProgressSection: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .help(text)
+                        } else if let note = run.collectNote(m.id) {
+                            Label {
+                                Text(note.text)
+                            } icon: {
+                                if note.warning { Image(systemName: "exclamationmark.triangle.fill") }
+                            }
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(note.warning ? Color.orange : Color.secondary)
+                            .lineLimit(1)
+                            .help(note.text)
                         }
                     }
                 }

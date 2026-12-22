@@ -6,13 +6,14 @@ struct FilesView: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
-        FilesPage(state: model.files)
+        FilesPage(state: model.files, preflight: model.files.preflight)
     }
 }
 
 private struct FilesPage: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject var state: FilesState
+    @ObservedObject var preflight: CollectPreflight
     @ViewState private var picker: RemoteFolderRequest?
     @ViewState private var confirm: ConfirmRequest?
 
@@ -44,6 +45,7 @@ private struct FilesPage: View {
                 .environmentObject(model)
         }
         .confirmation($confirm)
+        .spaceQuestion(preflight)
     }
 
     /// Macs the actions run on (selected ones, without the unreachable ones when they are skipped) – the same
@@ -97,9 +99,11 @@ private struct FilesPage: View {
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 12)
                 Button {
-                    state.push(to: targets)
+                    let list = targets
+                    confirm = state.pushConfirmation(to: state.destination, on: list) { state.push(to: list) }
                 } label: {
-                    Label(reachable.isEmpty ? "Wyślij pliki" : "Wyślij na \(Polish.computers(reachable.count))",
+                    // The ellipsis: the question about replaced files comes first.
+                    Label(reachable.isEmpty ? "Wyślij pliki…" : "Wyślij na \(Polish.computers(reachable.count))…",
                           systemImage: "paperplane.fill")
                 }
                 .buttonStyle(.borderedProminent)
@@ -224,11 +228,11 @@ private struct FilesPage: View {
                 }
                 Spacer(minLength: 12)
                 Button {
-                    if let url = Pickers.folder() { state.collectBase = (url.path as NSString).abbreviatingWithTildeInPath }
+                    state.chooseCollectFolder()
                 } label: {
                     Label("Zmień…", systemImage: "folder")
                 }
-                .help("Wybierz folder na tym Macu, do którego trafią zebrane prace")
+                .help("Wybierz folder na tym Macu, do którego trafią zebrane prace – także przy kończeniu zajęć i w cmcrctl")
             }
             Toggle(isOn: $state.prefs.collectTimestamped) {
                 Text("Osobny folder z datą i godziną dla każdego zbierania")
@@ -261,6 +265,7 @@ private struct FilesPage: View {
                 }
                 .help("Otwiera w Finderze folder z ostatnio zebranymi pracami")
                 Spacer(minLength: 12)
+                PreflightProgress(preflight: preflight)
                 Button(role: state.collectClean ? .destructive : nil) {
                     collect()
                 } label: {
@@ -271,7 +276,8 @@ private struct FilesPage: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(state.collectClean ? .red : nil)
-                .disabled(reachable.isEmpty || state.collectSource.isEmpty)
+                // Also when every Mac seems to be off: they are checked again first.
+                .disabled(targets.isEmpty || state.collectSource.isEmpty || preflight.isBusy)
                 .help(targetHelp(state.collectClean ? "Zbierz prace i wyczyść folder (z potwierdzeniem)" : "Zbierz prace"))
             }
         } header: {
@@ -281,17 +287,26 @@ private struct FilesPage: View {
 
     func collect() {
         let list = targets
+        state.checkBeforeCollecting(from: list) { silent in confirmCollecting(list, silent: silent) }
+    }
+
+    func confirmCollecting(_ list: [Machine], silent: [Machine]) {
+        let off = Set(silent.map(\.id))
+        let affected = list.filter { !off.contains($0.id) }
         guard state.collectClean else {
             state.collect(from: list)
+            model.tellSilent(silent)
             return
         }
+        guard !affected.isEmpty else { return model.tellSilent(silent) }
         let place = RemotePaths.friendlyName(state.collectSource, settings: model.settings).title
-        let affected = reachable
         confirm = ConfirmRequest(
             title: "Zebrać prace i wyczyścić folder?",
-            message: "Po skopiowaniu na ten Mac zebrane pliki zostaną trwale usunięte z folderu „\(place)” \(Polish.onComputers(affected.count)): \(names(affected)).",
-            button: "Zbierz i wyczyść") {
-            state.collect(from: list)
+            message: "Po skopiowaniu na ten Mac zebrane pliki zostaną trwale usunięte z folderu „\(place)” \(Polish.onComputers(affected.count)): \(names(affected))."
+                + (silent.isEmpty ? "" : " Nie odpowiadają i zostaną pominięte: \(silent.map(\.name).joined(separator: ", "))."),
+            button: "Zbierz i wyczyść", targets: affected) {
+            // Only the Macs listed in the question: one that wakes up meanwhile is not cleaned unasked.
+            state.collect(from: affected)
         }
     }
 
@@ -352,6 +367,13 @@ private struct FilesPage: View {
 
     // MARK: cmcr-helpers convention
 
+    func confirmConvention(includeAll: Bool) {
+        let list = targets
+        confirm = state.pushConfirmation(to: model.settings.sharedFolder, on: list) {
+            model.pushConvention(on: list, includeAll: includeAll)
+        }
+    }
+
     var conventionSection: some View {
         let local = (expandTilde(model.settings.localFolder) as NSString).abbreviatingWithTildeInPath
         let shared = RemotePaths.friendlyName(model.settings.sharedFolder, settings: model.settings).title
@@ -373,11 +395,11 @@ private struct FilesPage: View {
             }
             FormActionRow("Wyślij do: \(shared)",
                           caption: "Jak cmcr-push: właściciel \(model.settings.studentUser), wszyscy mogą zmieniać pliki.") {
-                TargetButton(title: "Tylko foldery komputerów", icon: "arrow.up.circle", prominent: false) {
-                    model.pushConvention(on: targets, includeAll: false)
+                TargetButton(title: "Tylko foldery komputerów…", icon: "arrow.up.circle", prominent: false) {
+                    confirmConvention(includeAll: false)
                 }
-                TargetButton(title: "Wyślij wszystko", icon: "arrow.up.circle.fill", prominent: false) {
-                    model.pushConvention(on: targets, includeAll: true)
+                TargetButton(title: "Wyślij wszystko…", icon: "arrow.up.circle.fill", prominent: false) {
+                    confirmConvention(includeAll: true)
                 }
             }
             FormActionRow("Pobierz z: \(shared)",

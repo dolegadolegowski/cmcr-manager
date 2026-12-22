@@ -251,6 +251,9 @@ public struct LessonStartConfig: Codable, Equatable, Sendable {
     public var sendMaterials = false
     public var materialsFolder = ""
     public var destination: Destination = .sharedFolder
+    /// „Zastąp pliki uczniów”: the materials replace files of the same name. Off: the student's file stays and the
+    /// materials go beside it (`ExistingFiles.keep`).
+    public var replaceMaterials = false
     public var openApps = false
     public var apps = ""
     public var greet = true
@@ -268,6 +271,7 @@ public struct LessonStartConfig: Codable, Equatable, Sendable {
         sendMaterials = try c.decodeIfPresent(Bool.self, forKey: .sendMaterials) ?? d.sendMaterials
         materialsFolder = try c.decodeIfPresent(String.self, forKey: .materialsFolder) ?? d.materialsFolder
         destination = try c.choice(Destination.self, forKey: .destination, fallback: d.destination, decoder: decoder)
+        replaceMaterials = try c.decodeIfPresent(Bool.self, forKey: .replaceMaterials) ?? d.replaceMaterials
         openApps = try c.decodeIfPresent(Bool.self, forKey: .openApps) ?? d.openApps
         apps = try c.decodeIfPresent(String.self, forKey: .apps) ?? d.apps
         greet = try c.decodeIfPresent(Bool.self, forKey: .greet) ?? d.greet
@@ -303,6 +307,8 @@ public struct LessonEndConfig: Codable, Equatable, Sendable {
     public var warnText = "Za chwilę koniec zajęć – zapisz pracę w folderze cmcr."
     public var collect = true
     public var collectLabel = ""
+    /// When `collectLabel` was typed; nil once a lesson ended with it (and in files from older versions).
+    public var collectLabelDate: Date?
     /// „Pomijaj foldery podręczne Unity” (Library, Temp, Logs, obj of a Unity project): off unless chosen.
     public var collectSkipUnityCaches = false
     public var quitApps = false
@@ -323,6 +329,7 @@ public struct LessonEndConfig: Codable, Equatable, Sendable {
         warnText = try c.decodeIfPresent(String.self, forKey: .warnText) ?? d.warnText
         collect = try c.decodeIfPresent(Bool.self, forKey: .collect) ?? d.collect
         collectLabel = try c.decodeIfPresent(String.self, forKey: .collectLabel) ?? d.collectLabel
+        collectLabelDate = try c.decodeIfPresent(Date.self, forKey: .collectLabelDate)
         collectSkipUnityCaches = try c.decodeIfPresent(Bool.self, forKey: .collectSkipUnityCaches)
             ?? d.collectSkipUnityCaches
         quitApps = try c.decodeIfPresent(Bool.self, forKey: .quitApps) ?? d.quitApps
@@ -335,6 +342,12 @@ public struct LessonEndConfig: Codable, Equatable, Sendable {
     }
 
     public var appList: [String] { LessonStartConfig.splitList(apps) }
+
+    /// The class label was left by an earlier lesson: typed on another day, or a lesson already ended with it.
+    public func labelIsFromEarlierLesson(now: Date = Date()) -> Bool {
+        guard !collectLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return collectLabelDate.map { !Calendar.current.isDate($0, inSameDayAs: now) } ?? true
+    }
 
     /// True when the routine deletes files or ends the session (needs an explicit confirmation).
     public var isDisruptive: Bool { (cleanShared && collect) || cleanDownloads || logout || power != .none || quitApps }

@@ -74,18 +74,32 @@ public extension Operations {
     /// the cleanup all use it (they used to walk the copy three times). `onProgress` hears how much has arrived
     /// (once a second, with the speed), the unpacking and the cleanup.
     static func collectDetailed(source: String, from host: Machine, into folder: URL, name: String, asRoot: Bool,
-                                cleanAfter: Bool, options: CollectOptions = CollectOptions(), password: String?,
+                                cleanAfter: Bool, options: CollectOptions = CollectOptions(),
+                                retry: CollectRetry = .standard, disk: DiskSpace = .live, password: String?,
                                 settings: SSHSettings, handle: ProcessHandle? = nil, onOutput: Output? = nil,
                                 onProgress: CollectProgressHandler? = nil) async -> CollectOutcome {
         let fm = FileManager.default
-        let tmp = fm.temporaryDirectory.appendingPathComponent("cmcr-collect-\(UUID().uuidString).tar")
-        defer { try? fm.removeItem(at: tmp) }
-        let started = Date()
-        let r = await downloadWatched(tmp, compressed: options.compress, onProgress: onProgress) {
-            await SSH.run(Scripts.pullArchive(source: source, asRoot: asRoot, options: options), on: host,
-                          password: password, settings: settings, stdoutFile: tmp, handle: handle, onOutput: onOutput)
+        var archive: URL?
+        defer { if let archive { try? fm.removeItem(at: archive) } }
+        var started = Date()
+        var full = false
+        let r = await retry.run(handle: handle, onOutput: onOutput, stop: { full }) {
+            // An archive of its own for every attempt: what a lost connection left is never continued or unpacked.
+            if let archive { try? fm.removeItem(at: archive) }
+            let file = fm.temporaryDirectory.appendingPathComponent("cmcr-collect-\(UUID().uuidString).tar")
+            archive = file
+            started = Date()
+            let r = await downloadWatched(file, compressed: options.compress, onProgress: onProgress) {
+                await SSH.run(Scripts.pullArchive(source: source, asRoot: asRoot, options: options), on: host,
+                              password: password, settings: settings, stdoutFile: file, handle: handle, onOutput: onOutput)
+            }
+            // ssh cannot write the archive on a full disk and only reports a broken session.
+            full = disk.isFull(at: fm.temporaryDirectory, after: r)
+            return r
         }
-        guard r.succeeded else { return CollectOutcome(result: r) }
+        guard r.succeeded, let tmp = archive else {
+            return CollectOutcome(result: full ? DiskSpace.fullFailure(at: fm.temporaryDirectory) : r)
+        }
         let received = Payload.size(of: tmp)
         let transfer = Date().timeIntervalSince(started)
         onProgress?(CollectProgress(phase: .unpacking, bytes: received, compressed: options.compress))
@@ -94,11 +108,13 @@ public extension Operations {
         do {
             try fm.createDirectory(at: staging, withIntermediateDirectories: true)
         } catch {
+            if DiskSpace.isFull(error) { return CollectOutcome(result: DiskSpace.fullFailure(at: folder)) }
             return CollectOutcome(result: .failure("Nie można utworzyć \(folder.path): \(error.localizedDescription)"))
         }
         if let x = await unpackUntrusted(tmp, into: staging) {
+            let full = disk.isFull(at: folder, after: x)      // before the unfinished copy gives its space back
             try? fm.removeItem(at: staging)
-            return CollectOutcome(result: x)
+            return CollectOutcome(result: full ? DiskSpace.fullFailure(at: folder) : x)
         }
         let items = ((try? fm.contentsOfDirectory(atPath: staging.path)) ?? []).sorted()
         if items.isEmpty {

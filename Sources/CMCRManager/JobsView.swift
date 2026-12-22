@@ -374,7 +374,7 @@ struct BatchDetailView: View {
             let jobs = batch.jobs.filter { ids.contains($0.id) }
             if !jobs.isEmpty {
                 Button {
-                    model.selection = Set(jobs.map(\.machine.id)).intersection(model.machines.map(\.id))
+                    model.changeSelection(to: Set(jobs.map(\.machine.id)).intersection(model.machines.map(\.id)))
                 } label: {
                     Label("Zaznacz na liście komputerów", systemImage: "checkmark.square")
                 }
@@ -622,7 +622,7 @@ struct HistoryDetailView: View {
                 let failedIDs = Set(batch.records.filter { !$0.succeeded }.map(\.hostID))
                 let existing = model.machines.filter { failedIDs.contains($0.id) }
                 Button {
-                    model.selection = Set(existing.map(\.id))
+                    model.changeSelection(to: Set(existing.map(\.id)))
                 } label: {
                     Label("Zaznacz nieudane", systemImage: "checkmark.square")
                 }

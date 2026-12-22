@@ -561,7 +561,29 @@ profiles() {
 export -f pkgutil profiles 2>/dev/null
 # With $CMCR_E2E_WORK/tar.addfile: right after a folder was packed (tar -cf - .), a file appears in it – a student
 # saving work between collecting and cleaning at the end of a lesson (AUDIT ZAJ-01). One time only.
+# $CMCR_E2E_WORK/tar.drop (a number): that many times the connection breaks off while a folder is being packed: the
+# first bytes are sent, then this session's sshd is killed. Every packing is counted in $CMCR_E2E_WORK/tar.packed.
+_e2e_drop_connection() {
+  local p=$$ name
+  while [ "${p:-1}" -gt 1 ]; do
+    name="$(command ps -o comm= -p "$p" 2>/dev/null)"
+    case "$name" in *sshd*) kill -9 "$p"; return ;; esac
+    p="$(command ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"
+  done
+}
 tar() {
+  if [ "${1:-}" = -cf ] && [ -e "${CMCR_E2E_WORK:-/nonexistent}/tar.drop" ]; then
+    echo x >> "$CMCR_E2E_WORK/tar.packed"
+    local left; left="$(cat "$CMCR_E2E_WORK/tar.drop")"
+    if [ "${left:-0}" -gt 0 ]; then
+      echo $((left - 1)) > "$CMCR_E2E_WORK/tar.drop"
+      command tar "$@" | head -c 700
+      sleep 0.3
+      _e2e_drop_connection
+      sleep 1
+      return 1
+    fi
+  fi
   # $CMCR_E2E_WORK/tar.mode: log the mode of each unpacked archive (uploads wait in /tmp, AUDIT PLI-02).
   if [ "${1:-}" = -xf ] && [ -e "${CMCR_E2E_WORK:-/nonexistent}/tar.mode" ]; then
     command stat -f 'tar-mode %Lp %N' "$2" >> "$CMCR_E2E_WORK/tar.mode"
@@ -586,7 +608,7 @@ ps() {
   fi
   return $rc
 }
-export -f _e2e_log sudo screencapture tccutil _e2e_agent_dir _e2e_agent_pid _e2e_agent_start _e2e_agent_stop \
+export -f _e2e_log _e2e_drop_connection sudo screencapture tccutil _e2e_agent_dir _e2e_agent_pid _e2e_agent_start _e2e_agent_stop \
   _e2e_agent_launchctl launchctl shutdown reboot halt pmset softwareupdate installer tar ps \
   _e2e_su_run sysctl sw_vers log \
   chown systemsetup scutil dseditgroup visudo spctl defaults brew mas osascript fdesetup stat diskutil dscl \

@@ -11,11 +11,13 @@ enum BrowseCLI {
       cmcrctl rename nr ścieżka nowa-nazwa [--root]   zmień nazwę pliku lub folderu
       cmcrctl get nr ścieżka… katalog [--root]  pobierz wybrane elementy (z jednego folderu)
       cmcrctl collect KOMP [--from folder] [--to katalog] [--no-date] [--clean] [--root] [--no-compress]
-                   [--skip-unity-cache] [--no-progress]
+                   [--skip-unity-cache] [--ignore-space] [--no-progress]
                                                 zbierz prace do <katalog>/<data godzina>/<host> (z folderów
                                                 prywatnych konta, np. Biurka, zawsze jako root – jak w aplikacji);
                                                 --no-compress: bez kompresji gzip mimo ustawienia w aplikacji;
                                                 --skip-unity-cache: bez Library, Temp, Logs i obj projektów Unity;
+                                                najpierw sprawdzane jest wolne miejsce na tym Macu
+                                                (--ignore-space: zbieraj mimo jego braku);
                                                 w terminalu co 5 s postęp (pobieranie, czyszczenie),
                                                 --no-progress go wyłącza
     """
@@ -28,7 +30,7 @@ enum BrowseCLI {
         "rename": ModuleSpec(flags: ["--root"], maxPositional: 3),
         "get": ModuleSpec(flags: ["--root"]),
         "collect": ModuleSpec(flags: ["--no-date", "--clean", "--root", "--no-compress", "--skip-unity-cache",
-                                      "--no-progress"],
+                                      "--no-progress", "--ignore-space"],
                               values: ["--from", "--to"],
                               maxPositional: 1,
                               parallel: true),
@@ -137,7 +139,7 @@ enum BrowseCLI {
 
         case "collect":
             guard a.positional.count == 1 else {
-                use("cmcrctl collect KOMP [--from folder] [--to katalog] [--no-date] [--clean] [--root] [--no-compress] [--skip-unity-cache] [--no-progress]")
+                use("cmcrctl collect KOMP [--from folder] [--to katalog] [--no-date] [--clean] [--root] [--no-compress] [--skip-unity-cache] [--ignore-space] [--no-progress]")
             }
             let list = legacyCLI.targets(a[0])
             let prefs = FilesPreferences.load()
@@ -153,6 +155,9 @@ enum BrowseCLI {
                 CLI.confirm("Zebrać prace z \(source) i usunąć zebrane pliki z komputerów: \(ModuleHosts.names(list))?",
                             yes: a.yes)
             }
+            await ClassroomCLI.checkSpace(source: source, folder: folder, hosts: list, asRoot: collectAsRoot,
+                                          skipUnityCaches: options.skipUnityCaches, parallel: a.jobs ?? 1,
+                                          ignore: a.has("--ignore-space"), ssh: ssh)
             logAction(list)
             Console.out("Zbieranie prac z \(source) do \(folder.path)"
                         + (collectAsRoot && !asRoot ? " (jako root – folder prywatny konta)" : ""))
@@ -163,6 +168,10 @@ enum BrowseCLI {
                                              password: Keychain.password(for: io.host), settings: ssh,
                                              handle: handle, onOutput: io.stream,
                                              onProgress: CollectTerminalProgress.reporter(io.host.name))
+                }
+                if r.succeeded {
+                    let earlier = OutstandingStore.shared.collected(io.host.id, source: source)
+                    if !earlier.isEmpty { io.out("Z listy niezebranych prac zdjęto: \(OutstandingWork.list(earlier)).") }
                 }
                 return report(r, io)
             }

@@ -585,7 +585,11 @@ final class AppModel: ObservableObject {
     }
 
     /// Opens windows from code that has no SwiftUI environment (notifications); set by the first window.
-    var openWindowAction: OpenWindowAction?
+    var openWindowAction: OpenWindowAction? {
+        didSet { openScreenWindow = openWindowAction.map { open in { open(id: ScreenWindowView.windowID, value: $0) } } }
+    }
+    /// Opens the screen of one Mac in its own window (`ScreenWindowView`).
+    var openScreenWindow: ((UUID) -> Void)?
     private var backgroundRefresh: Task<Void, Never>?
 
     /// One refresh of the overview every 2 minutes for the whole app, whichever window is open – also with only the
@@ -839,6 +843,14 @@ final class AppModel: ObservableObject {
     /// Macs waiting for their automatic sample, and the loop that measures them one at a time.
     var speedQueue: [UUID] = []
     var speedDrain: Task<Void, Never>?
+    // Checks before collecting work (CollectPreflight); the app's tests replace them.
+    var portProbe: @Sendable (Machine, SSHSettings) async -> Bool? = { await SSH.portAnswers($0, settings: $1) }
+    var diskSpace = DiskSpace.live
+    lazy var folderSizes: @MainActor (_ source: String, _ hosts: [Machine], _ asRoot: Bool, _ skipUnityCaches: Bool,
+                                      _ handle: ProcessHandle) async -> [UUID: Int64] = { [unowned self] source, hosts, asRoot, skip, handle in
+        await CollectSpace.measure(source, on: hosts.map { ($0, self.password(for: $0)) }, asRoot: asRoot,
+                                   skipUnityCaches: skip, settings: self.sshSettings, handle: handle)
+    }
     /// Replaces the measurement in the app's tests.
     var speedRunnerOverride: ((Machine, Int, Bool, ProcessHandle?) async -> SpeedTestOutcome)?
     /// A status check is running: the automatic speed test waits for the round to end.
@@ -961,6 +973,7 @@ final class AppModel: ObservableObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.syncWithOtherPrograms()
+                ClassroomModel.shared.reloadOutstanding()
                 guard let self, Date().timeIntervalSince(self.lastQuietRefresh) > 120 else { return }
                 self.nextQuietProbe = [:]
                 self.refreshStatus(quietly: true)

@@ -247,6 +247,15 @@ struct ConfirmRequest: Identifiable {
     /// Starts with "Pomiń komputery z zalogowanym użytkownikiem" switched on (a retry of a batch that skipped them).
     var skipLoggedIn = false
     let action: () -> Void
+    /// More Macs than the teacher selected, offered as a choice in the sheet.
+    var wider: Wider?
+
+    struct Wider {
+        let narrowLabel: String
+        let label: String
+        let targets: [Machine]
+        let action: () -> Void
+    }
 }
 
 extension View {
@@ -289,17 +298,21 @@ private struct ConfirmationModifier: ViewModifier {
 struct ConfirmSheet: View {
     @EnvironmentObject var model: AppModel
     let request: ConfirmRequest
-    let targets: [Machine]
+    let narrowTargets: [Machine]
     let close: () -> Void
     @ViewState private var skipLoggedIn: Bool
+    /// `ConfirmRequest.wider` was chosen.
+    @ViewState private var takesWider = false
     @ViewState private var acknowledged = false
 
     init(request: ConfirmRequest, targets: [Machine], close: @escaping () -> Void) {
         self.request = request
-        self.targets = targets
+        narrowTargets = targets
         self.close = close
         _skipLoggedIn = ViewState(initialValue: request.skipLoggedIn)
     }
+
+    var targets: [Machine] { takesWider ? request.wider?.targets ?? narrowTargets : narrowTargets }
 
     /// From this many Macs on, a destructive action needs an explicit "Rozumiem".
     static let acknowledgeFrom = 5
@@ -326,6 +339,15 @@ struct ConfirmSheet: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            }
+            if let wider = request.wider {
+                Picker("Na których komputerach", selection: $takesWider) {
+                    Text(wider.narrowLabel).tag(false)
+                    Text(wider.label).tag(true)
+                }
+                .pickerStyle(.radioGroup)
+                // „Rozumiem” was about the other number of Macs.
+                .onChange(of: takesWider) { _, _ in acknowledged = false }
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text("Działanie obejmie \(Polish.computers(effective.count)):")
@@ -406,7 +428,7 @@ struct ConfirmSheet: View {
 
     func confirm() {
         let skip = skipLoggedIn ? Set(withUser.map(\.id)) : []
-        let action = request.action
+        let action = takesWider ? request.wider?.action ?? request.action : request.action
         let confirmation = BatchConfirmation(button: request.button, destructive: request.destructive)
         close()
         model.perform(skipping: skip, reason: .loggedInUser, confirmation: confirmation, action)

@@ -1,0 +1,163 @@
+import Foundation
+import Testing
+@testable import CMCRCore
+@testable import CMCRManager
+
+/// Answers of the port probe that a test changes while the app runs.
+private final class Probe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var on: Set<UUID> = []
+    func wake(_ m: Machine) { lock.withLock { _ = on.insert(m.id) } }
+    func answers(_ m: Machine) -> Bool { lock.withLock { on.contains(m.id) } }
+}
+
+/// The end of a lesson and work that was not collected; one test at a time: the lesson model is shared.
+extension AppLogicTests {
+    private func collectPlan(warn: Bool) {
+        endPlan()
+        classroom.config.end.warn = warn
+        classroom.config.end.collect = true
+        classroom.config.end.collectLabel = "3A"
+    }
+
+    /// A model with Macs known to be off, a probe and a temporary folder for the work.
+    private func model(off: [Machine], _ all: [Machine], probe: Probe) -> AppModel {
+        OutstandingStore.shared.update { $0 = [] }
+        let model = AppTestEnvironment.makeModel(all)
+        model.settings.localFolder = FileManager.default.temporaryDirectory.appendingPathComponent("cmcr-app-\(UUID().uuidString)").path
+        model.portProbe = { m, _ in probe.answers(m) }
+        model.skipUnreachable = true
+        var gone = HostStatus()
+        gone.reachability = .offline
+        for m in off { model.statuses[m.id] = gone }
+        return model
+    }
+
+    private func cleanUp(_ model: AppModel) {
+        try? FileManager.default.removeItem(atPath: model.settings.localFolder)
+        OutstandingStore.shared.update { $0 = [] }
+        classroom.reloadOutstanding()
+    }
+
+    @Test func aMacThatIsOffAtTheEndIsNamedAndRemembered() async throws {
+        let a = AppTestEnvironment.closedHost("imac01"), b = AppTestEnvironment.closedHost("imac07")
+        let model = model(off: [b], [a, b], probe: Probe())
+        defer { cleanUp(model) }
+        collectPlan(warn: false)
+        classroom.endLesson(model, targets: [a, b])
+        let run = try #require(classroom.run)
+        #expect(await AppTestEnvironment.wait { run.finished })
+        #expect(run.unreachableNames == ["imac07"])
+        #expect(run.outcome.text.contains("Nie zebrano: imac01, imac07."), "\(run.outcome.text)")
+        // imac01 refuses the connection: its collection failed, nobody was logged out.
+        #expect(run.state(a.id, 1) == .skipped("nie zebrano prac – komputer zostawiono włączony"))
+        #expect(run.collectNote(a.id)?.text == "nie zebrano prac – komputer zostawiono włączony")
+        classroom.reloadOutstanding()
+        #expect(Set(classroom.outstanding.map(\.machineName)) == ["imac01", "imac07"])
+        #expect(classroom.outstanding.first { $0.machineID == b.id }?.reason == OutstandingWork.unreachableReason)
+
+        // The next lesson on such a Mac asks first; another Mac does not.
+        classroom.config.start = LessonStartConfig()
+        let question = try #require(classroom.startConfirmation(model, targets: [b]))
+        #expect(question.message.contains("imac07 (3A, "))
+        #expect(question.targets?.map(\.id) == [b.id])
+        #expect(classroom.startConfirmation(model, targets: [AppTestEnvironment.closedHost("imac02")]) == nil)
+
+        // „Zbierz teraz” only collects, and what failed again stays on the list.
+        let before = model.batches.count
+        model.folderSizes = { _, _, _, _, _ in [:] }
+        classroom.collectOutstanding(model, classroom.outstanding)
+        #expect(await AppTestEnvironment.wait { model.batches.count > before && model.batches[0].finished })
+        #expect(model.batches[0].title == "Zbierz niezebrane prace")
+        #expect(classroom.outstanding.count == 2)
+    }
+
+    @Test func aMacThatAnswersAfterTheCountdownTakesPart() async throws {
+        let a = AppTestEnvironment.closedHost("imac01"), b = AppTestEnvironment.closedHost("imac02")
+        let probe = Probe()
+        let model = model(off: [a, b], [a, b], probe: probe)
+        defer { cleanUp(model) }
+        collectPlan(warn: true)
+        try await finishEndLesson(model) {
+            classroom.endLesson(model, targets: [a, b])
+            probe.wake(a)
+        }
+        let rest = try #require(model.batches.first { $0.title == "Zakończenie zajęć" })
+        #expect(rest.jobs.first { $0.machine.id == a.id }?.state == .failed, "komputer, który odpowiada, pominięto")
+        #expect(rest.jobs.first { $0.machine.id == b.id }?.state == .skipped)
+        #expect(classroom.run?.unreachableNames == ["imac02"])
+    }
+
+    @Test func tooLittleSpaceIsAQuestionBeforeAnythingStarts() async throws {
+        let a = AppTestEnvironment.closedHost("imac01"), b = AppTestEnvironment.closedHost("imac02")
+        let model = model(off: [], [a, b], probe: Probe())
+        defer { cleanUp(model) }
+        model.diskSpace = DiskSpace { _ in 10_000_000_000 }
+        // imac02 cannot be measured; without the Unity caches the work is small.
+        model.folderSizes = { _, _, _, skip, _ in [a.id: skip ? 1_000_000_000 : 40_000_000_000] }
+        let preflight = CollectPreflight()
+        var skip = false, started = 0
+        let request = CollectPreflight.Request(targets: [a, b], source: "/Users/student/Public/cmcr",
+                                               skipsUnityCaches: { skip }, skipUnityCaches: { skip = true },
+                                               chooseFolder: {}) { _ in started += 1 }
+        preflight.start(model, request)
+        #expect(await AppTestEnvironment.wait { preflight.question != nil })
+        let q = try #require(preflight.question)
+        #expect(q.shortage.unknown == ["imac02"] && q.canSkipUnityCaches && q.canChooseFolder)
+        #expect(started == 0 && model.batches.isEmpty)
+        preflight.cancel()
+        #expect(!preflight.isBusy && started == 0)
+
+        preflight.start(model, request)
+        #expect(await AppTestEnvironment.wait { preflight.question != nil })
+        preflight.goOnAnyway()
+        #expect(started == 1 && !preflight.isBusy)
+
+        preflight.start(model, request)
+        #expect(await AppTestEnvironment.wait { preflight.question != nil })
+        preflight.skipUnityCaches()
+        #expect(await AppTestEnvironment.wait { started == 2 })
+        #expect(skip && preflight.question == nil)
+
+        // Nothing could be measured: nothing blocks.
+        model.folderSizes = { _, _, _, _, _ in [:] }
+        preflight.start(model, request)
+        #expect(await AppTestEnvironment.wait { started == 3 })
+    }
+
+    @Test func theFolderChosenInPlikiIsUsedByTheEndOfTheLessonInTheApp() async throws {
+        let a = AppTestEnvironment.closedHost("imac01")
+        let model = model(off: [], [a], probe: Probe())
+        let before = model.files.prefs
+        defer { model.files.prefs = before; cleanUp(model) }
+        let chosen = model.settings.localFolder + "/inny"
+        model.files.collectBase = chosen
+        collectPlan(warn: false)
+        classroom.endLesson(model, targets: [a])
+        let run = try #require(classroom.run)
+        #expect(run.plan.collectFolder?.deletingLastPathComponent().path == chosen)
+        #expect(await AppTestEnvironment.wait { run.finished })
+    }
+}
+
+@MainActor
+@Suite struct LessonOutcomeTests {
+    @Test func theSummarySaysWhoHandedInNothing() {
+        let machines = ["imac01", "imac05", "imac09"].map { Machine(name: $0, address: "\($0).invalid", user: "a") }
+        var end = LessonEndConfig()
+        end.warn = false
+        end.collect = true
+        end.logout = true
+        let run = LessonRun(plan: LessonPlan.end(end, settings: AppSettings()), machines: machines)
+        for m in machines { for i in run.plan.steps.indices { run.update(m.id, i, .done("ok")) } }
+        for m in machines { run.works[m.id] = CollectedWork(files: 3, bytes: 1_200_000, verdict: .work) }
+        #expect(run.outcome.text == "Zebrano z 3 komputerów." && run.outcome.clean)
+        #expect(run.collectNote(machines[0].id)?.text == "3 pliki, 1,2 MB")
+        run.works[machines[1].id] = CollectedWork(files: 0, bytes: 0, verdict: .empty)
+        run.works[machines[2].id] = CollectedWork(files: 2, bytes: 14_000, verdict: .onlyMaterials)
+        #expect(run.outcome.text == "Zebrano z 1 komputera; bez pracy ucznia: imac05, imac09.")
+        #expect(!run.outcome.clean)
+        #expect(run.collectNote(machines[1].id)?.warning == true)
+        #expect(run.collectNote(machines[2].id)?.text == "tylko materiały (2 pliki, 14 KB)")
+    }
+}

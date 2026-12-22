@@ -209,7 +209,7 @@ struct DashboardView: View {
         // A tile without Macs selects nothing: clicking it must not clear the checked Macs (AUDIT KOM-08).
         return StatTile(title: title, value: value, icon: icon, color: color,
                         active: !ids.isEmpty && ids == model.selection, help: help) {
-            if !ids.isEmpty { model.selection = ids }
+            if !ids.isEmpty { model.changeSelection(to: ids) }
         }
         .disabled(ids.isEmpty)
     }
