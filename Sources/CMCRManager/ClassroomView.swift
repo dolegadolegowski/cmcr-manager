@@ -441,7 +441,7 @@ private struct EndLessonSection: View {
                 .padding(.leading, 28)
                 Toggle(isOn: c.collectDesktop) {
                     Text("Zbierz też Biurko")
-                    Text("Tylko z komputerów przygotowanych dziś z szablonu, bez folderu „\(LessonTemplate.oldFolder)”.")
+                    Text("Tylko z komputerów przygotowanych z szablonu, bez folderu „\(LessonTemplate.oldFolder)”.")
                 }
                 .help("Uczniowie pracują wtedy w folderze na Biurku. Kopia trafi do osobnego folderu „<komputer> – Biurko”.")
                 .padding(.leading, 28)

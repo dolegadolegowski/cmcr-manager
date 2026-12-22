@@ -20,7 +20,7 @@ enum ClassroomCLI {
       cmcrctl lesson end KOMP [--to katalog] [--project-files|--all-files] [--ignore-space] [--no-wait] [--yes]
                                                       --project-files: bez plików, które program odtworzy sam
                                                       (Library i buildy Unity, node_modules…), --all-files: wszystko;
-                                                      z komputerów przygotowanych tego dnia z szablonu zbierane jest
+                                                      z komputerów przygotowanych z szablonu zbierane jest
                                                       też Biurko (bez folderu old);
                                                       prace trafiają do folderu wybranego w Pliki › Zbierz prace
                                                       (--to: do innego), najpierw sprawdzane jest wolne miejsce na tym
@@ -553,7 +553,7 @@ enum ClassroomCLI {
         guard let shortage = CollectSpace.shortage(sizes: hosts.map { ($0.name, sizes[$0.id]) }, folder: folder,
                                                    parallel: parallel) else { return }
         Console.err("⚠ Za mało miejsca na zebrane prace. \(shortage.message)")
-        Console.err("  Możesz zbierać tylko pliki projektów (--project-files), wybrać inny folder (--to katalog) "
+        Console.err("  Możesz " + (options.projectFilesOnly ? "" : "zbierać tylko pliki projektów (--project-files), ") + "wybrać inny folder (--to katalog) "
                     + "albo zbierać mimo to (--ignore-space).")
         guard isatty(STDIN_FILENO) != 0 else { fail("✘ Niczego nie zebrano ani nie zamknięto.") }
         CLI.confirm("Zbierać mimo to?", yes: false)
@@ -596,6 +596,9 @@ enum ClassroomCLI {
                         + "Pliki o tych samych nazwach w \(plan.materialsDestination) zostaną nadpisane, także te, które uczniowie zmienili.", yes: yes)
         }
         if let template {
+            let listed = Set(left.filter(\.isDesktop).map(\.machineID))
+            let waiting = memory.prepared.uncollected(on: hosts).filter { !listed.contains($0.id) }
+            if !waiting.isEmpty { Console.err("⚠ \(PreparedDesktop.uncollectedNote(waiting))") }
             CLI.confirm("Przygotować Biurka na: \(ModuleHosts.names(hosts))? Pojawi się na nich folder „\(template.folderOnDesktop)”, "
                         + "a wszystko inne trafi do „\(LessonTemplate.oldFolder)/\(plan.setAsideStamp)” (nic nie zostanie usunięte). "
                         + "Projekty otwarte teraz przez uczniów zmienią miejsce.", yes: yes)

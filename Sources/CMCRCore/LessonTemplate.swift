@@ -69,7 +69,8 @@ public struct LessonTemplate: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// The Desktop of a Mac was prepared from a template: what is on it now (without „old”) belongs to that day's lesson.
+/// The Desktop of a Mac was prepared from a template: what is on it now (without „old”) belongs to the next lesson, also
+/// when the room was prepared the day before.
 public struct PreparedDesktop: Codable, Equatable, Sendable {
     public var machineID: UUID
     /// The student's Desktop on the iMac.
@@ -78,6 +79,8 @@ public struct PreparedDesktop: Codable, Equatable, Sendable {
     public var name: String
     public var folder: String
     public var date: Date
+    /// When the Desktop was collected; nil: its work is still only on the iMac.
+    public var collectedAt: Date?
 
     public init(machineID: UUID, desktop: String, name: String, folder: String, date: Date) {
         self.machineID = machineID
@@ -85,6 +88,15 @@ public struct PreparedDesktop: Codable, Equatable, Sendable {
         self.name = name
         self.folder = folder
         self.date = date
+    }
+}
+
+public extension PreparedDesktop {
+    /// Before another preparation: these Desktops were prepared and no lesson was ended on them since.
+    static func uncollectedNote(_ machines: [Machine]) -> String {
+        "Od poprzedniego przygotowania nie zebrano prac z Biurek: \(machines.map(\.name).joined(separator: ", ")). "
+            + "Jeśli odbyły się tam zajęcia, najpierw je zakończ (ze zbieraniem prac) – to, co trafi do "
+            + "„\(LessonTemplate.oldFolder)”, nie jest potem zbierane."
     }
 }
 
@@ -103,6 +115,27 @@ public extension SharedListStore where Element == PreparedDesktop {
             list.removeAll { $0.machineID == desktop.machineID }
             list.append(desktop)
         }
+    }
+
+    /// The Desktop of Mac `id` was collected.
+    @discardableResult
+    func collected(_ id: UUID, at date: Date = Date()) -> String? {
+        update { list in
+            for i in list.indices where list[i].machineID == id { list[i].collectedAt = date }
+        }
+    }
+
+    /// Another lesson starts on Mac `id`: a Desktop collected before belongs to the earlier one. One that was not
+    /// collected stays, whether it was prepared for this lesson or still holds work.
+    func nextLesson(on id: UUID) {
+        guard load().contains(where: { $0.machineID == id && $0.collectedAt != nil }) else { return }
+        update { $0.removeAll { $0.machineID == id && $0.collectedAt != nil } }
+    }
+
+    /// The Desktops of `machines` prepared earlier and never collected.
+    func uncollected(on machines: [Machine]) -> [Machine] {
+        let waiting = Set(load().filter { $0.collectedAt == nil }.map(\.machineID))
+        return machines.filter { waiting.contains($0.id) }
     }
 }
 
@@ -158,13 +191,14 @@ public extension LessonPlan {
         return f.string(from: startedAt)
     }
 
-    /// What this lesson collects from Mac `id`: the cmcr folder and, when it was prepared from a template that day, the
+    /// What this lesson collects from Mac `id`: the cmcr folder and, when it was prepared from a template, the
     /// Desktop – the whole of it, so that a renamed lesson folder or a file saved beside it is not lost.
+    /// A collected Desktop is collected again only on the same day (the end of the lesson repeated).
     func collectSources(on id: UUID, prepared: [PreparedDesktop]) -> [LessonSource] {
         guard steps.contains(.collect) else { return [] }
         var sources = [LessonSource(path: settings.studentFolder)]
         if end.collectDesktop, let p = prepared.last(where: { $0.machineID == id }),
-           p.date <= startedAt, Calendar.current.isDate(p.date, inSameDayAs: startedAt) {
+           p.date <= startedAt, p.collectedAt.map({ Calendar.current.isDate($0, inSameDayAs: startedAt) }) ?? true {
             sources.append(LessonSource(path: p.desktop, isDesktop: true,
                                         materials: (URL(fileURLWithPath: p.folder, isDirectory: true), p.name)))
         }
@@ -176,6 +210,8 @@ public extension LessonPlan {
 public struct SetAsideResult: Equatable, Sendable {
     public var moved: Int
     public var left: Int
+    /// The subfolder of the Desktop they went to: „old/2026-12-22_10-15”.
+    public var folder: String?
     static let linePrefix = "Na Biurku: przeniesiono "
 
     public init?(output: String) {
@@ -183,6 +219,9 @@ public struct SetAsideResult: Equatable, Sendable {
         let n = line.split(whereSeparator: { !("0"..."9").contains($0) }).prefix(2).compactMap { Int($0) }
         guard n.count == 2 else { return nil }
         (moved, left) = (n[0], n[1])
+        if let open = line.range(of: "(folder „"), let close = line.range(of: "”)", range: open.upperBound..<line.endIndex) {
+            folder = String(line[open.upperBound..<close.lowerBound])
+        }
     }
 }
 
@@ -209,7 +248,7 @@ extension Scripts {
     ///   get root to move files anywhere the student could not.
     /// - Items are moved with rename(2) – links as links, open files stay open – and never deleted or replaced.
     /// - Hidden items stay (`.DS_Store`, `.localized`). One that cannot be moved (locked in the Finder) stays and is named;
-    ///   only an earlier folder with the lesson's own name stops the preparation.
+    ///   only an earlier folder with the lesson's own name stops the preparation, before anything moved.
     static let setAsideProgram = #"""
     use strict;
     use Fcntl ":mode";
@@ -236,6 +275,13 @@ extension Scripts {
       next if @o && $s[0] == $o[0] && $s[1] == $o[1];     # „old” itself, however it is spelled
       push @items, $n;
     }
+    # The earlier folder with the lesson's name first: when it cannot move, nothing else has.
+    my @l = lstat "./$lesson";
+    my $first = "";
+    if (@l) {
+      for my $n (@items) { my @s = lstat "./$n" or next; if ($s[0] == $l[0] && $s[1] == $l[1]) { $first = $n; last } }
+      @items = ($first, grep { $_ ne $first } @items) if $first ne "";
+    }
     closedir $h;
     my ($moved, $left, $to) = (0, 0, "");
     if (@items) {
@@ -248,6 +294,12 @@ extension Scripts {
       $to ne "" or stop("za dużo folderów w „$old”. Niczego nie przeniesiono.");
       for my $n (@items) {
         if (rename "./$n", "$to/$n") { $moved++; print "→ $to/", shown($n), "\n"; next }
+        if ($n eq $first) {
+          my $why = "$!";
+          rmdir $to;
+          rmdir $old unless @o;
+          stop("„$lesson” z wcześniejszych zajęć nie dało się przenieść ($why). Niczego nie przeniesiono.");
+        }
         $left++;
         print STDERR "⚠︎ zostało na Biurku: ", shown($n), " ($!)\n";
       }

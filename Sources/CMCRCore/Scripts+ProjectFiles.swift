@@ -1,9 +1,12 @@
 import Foundation
 
 extension Scripts {
+    /// Starts the line about work saved into „old” during the lesson.
+    static let changedAsidePrefix = "⚠︎ Nie zebrano plików z „"
+
     /// Finds what `CollectOptions` leaves out of a collected folder. Runs in the pinned folder (its current folder) and
-    /// only reads names. Arguments: `list` or `size`, whether only the projects' own files are wanted (1/0), then names
-    /// to leave out at the top of the folder.
+    /// only reads names. Arguments: `list` or `size`, whether only the projects' own files are wanted (1/0), then the
+    /// folders at the top whose `<date>` subfolders („Przygotuj komputery”) are left out.
     ///
     /// - `list`: stdout gets one pattern a line for `tar -X`, stderr what was left out and where.
     /// - `size`: stdout gets `CMCR-SIZE <KB>`, the files that stay.
@@ -15,6 +18,7 @@ extension Scripts {
     use strict;
     no warnings "recursion";
     use Fcntl ":mode";
+    use POSIX ();
     my ($what, $rules, @top) = @ARGV;
     my %top = map { lc($_) => 1 } @top;
     my $bytes = 0;
@@ -26,7 +30,8 @@ extension Scripts {
       my $any = sub { my $re = shift; return scalar grep { $_ =~ $re } @$names };
       my $folder = sub { my $n = $has{$_[0]}; return defined $n && -d "$dir/$n" };
       my %out;
-      my $drop = sub { for (@_) { $out{$has{$_}} = 1 if defined $has{$_} } };
+      # Only folders: a file with such a name is the student's.
+      my $drop = sub { for (@_) { $out{$has{$_}} = 1 if $folder->($_) && !-l "$dir/$has{$_}" } };
       my $unity = $folder->("assets") && !-l "$dir/$has{assets}" && $folder->("projectsettings");
       if ($unity) {
         $drop->(qw(library temp logs obj build builds memorycaptures .vs .gradle));
@@ -39,18 +44,68 @@ extension Scripts {
         my $l = "$dir/$has{library}";
         $drop->("library") if -e "$l/ArtifactDB" || -e "$l/SourceAssetDB" || -d "$l/PackageCache";
       }
-      $drop->(qw(node_modules __pycache__ .pytest_cache .mypy_cache .gradle .dart_tool));
+      $drop->("node_modules") if defined $has{"package.json"};
+      $drop->(qw(__pycache__ .pytest_cache .mypy_cache .gradle .dart_tool));
       $drop->(qw(build .cxx)) if $any->(qr/\A(?:build|settings)\.gradle(?:\.kts)?\z/i);
       $drop->("build") if defined $has{"pubspec.yaml"};
       $drop->("target") if defined $has{"pom.xml"} || defined $has{"cargo.toml"};
       $drop->(qw(bin obj)) if !$unity && $any->(qr/\.csproj\z/i);
-      $drop->("out") if $any->(qr/\A\.idea\z|\.iml\z/i);
+      # Not every IDE of the family makes "out": in PyCharm it is the student's folder.
+      $drop->("out") if $any->(qr/\A\.idea\z|\.iml\z/i) && (-d "$dir/out/production" || -d "$dir/out/test" || -d "$dir/out/artifacts");
+      # A Python environment. Its folder may be the project itself (python3 -m venv .), so only its own parts.
+      if (defined $has{"pyvenv.cfg"}) {
+        $drop->("bin") if -e "$dir/bin/activate" || -l "$dir/bin/python3" || -e "$dir/bin/python3";
+        $drop->(qw(lib lib64)) if glob_python("$dir/lib");
+        my @inc = entries("$dir/include");
+        $drop->("include") if !@inc || glob_python("$dir/include");
+      }
       $drop->(qw(deriveddata build)) if $any->(qr/\.xcodeproj\z/i);
       $drop->("pods") if defined $has{podfile};
       $drop->(".build") if defined $has{"package.swift"};
       $drop->(qw(.godot .import)) if defined $has{"project.godot"};
       $drop->(qw(binaries intermediate deriveddatacache saved)) if $any->(qr/\.uproject\z/i);
       return \%out;
+    }
+
+    sub entries {
+      opendir(my $h, $_[0]) or return ();
+      return sort grep { $_ ne "." && $_ ne ".." } readdir $h;
+    }
+
+    # Whether the folder holds "python3.12" or the like.
+    sub glob_python { return scalar grep { /\Apython\d/ } entries($_[0]) }
+
+    # The folders "Przygotuj komputery" made in "old" and named after the date.
+    my $stamp = qr/\A(\d{4})-(\d\d)-(\d\d)_(\d\d)-(\d\d)(?: \d+)?\z/;
+    sub set_aside { my $dir = shift; return grep { $_ =~ $stamp && -d "$dir/$_" && !-l "$dir/$_" } entries($dir) }
+
+    # Work a program kept saving into "old" because the document was open when the Desktop was prepared: named, so that
+    # the teacher can fetch it. Only the last preparation; five minutes are for programs that save when they quit.
+    sub tell_changed {
+      my $dir = shift;
+      my @all = set_aside($dir) or return;
+      my $last = $all[-1];
+      my ($y, $mo, $d, $h, $mi) = $last =~ $stamp;
+      my $since = POSIX::mktime(0, $mi, $h, $d, $mo - 1, $y - 1900, 0, 0, -1);
+      return unless defined $since;
+      my @found;
+      my @todo = ("$dir/$last");
+      while (@todo && @found < 4) {
+        my $at = shift @todo;
+        my @names = entries($at);
+        my $out = rebuilt($at, \@names);
+        for my $n (@names) {
+          next if $out->{$n} || $n =~ /\A\./;
+          my @s = lstat "$at/$n" or next;
+          if (S_ISDIR($s[2])) { push @todo, "$at/$n" }
+          elsif (S_ISREG($s[2]) && $s[9] > $since + 300) { push @found, shown(substr("$at/$n", length("$dir/$last/"))) }
+        }
+      }
+      return unless @found;
+      my $more = @found > 3 ? " i inne" : "";
+      print STDERR "\#(changedAsidePrefix)", shown(substr("$dir/$last", 2)), "” (zmienione po przygotowaniu komputera): ",
+        join(", ", @found[0 .. ($#found > 2 ? 2 : $#found)]), "$more\n";
+      return;
     }
 
     sub shown { my $s = shift; $s =~ s/[\x00-\x1f\x7f]/?/g; return $s }
@@ -69,20 +124,24 @@ extension Scripts {
 
     sub walk {
       my $dir = shift;
-      opendir(my $h, $dir) or return;
-      my @names = sort grep { $_ ne "." && $_ ne ".." } readdir $h;
-      closedir $h;
+      my @names = entries($dir);
+      my $aside = $dir =~ m{\A\./([^/]+)\z} && $top{lc $1};
       my $out = $rules ? rebuilt($dir, \@names) : {};
       my @told;
       for my $n (@names) {
         my $path = "$dir/$n";
-        next if $dir eq "." && $top{lc $n} && leave_out($path);
         my @s = lstat $path or next;
         my $folder = S_ISDIR($s[2]);
-        # A Python environment is known by the file inside it.
-        if ($out->{$n} || ($rules && $folder && -e "$path/pyvenv.cfg")) {
+        if ($out->{$n}) {
           if (leave_out($path)) { push @told, shown($n); next }
         }
+        if ($folder && $dir eq "." && $top{lc $n}) {
+          # Only what the preparation put there; anything else in it is work.
+          my %made = map { $_ => 1 } set_aside($path);
+          tell_changed($path) if $what eq "list";
+          next if !(grep { !$made{$_} && $_ !~ /\A\.(?:DS_Store|localized)\z/ } entries($path)) && leave_out($path);
+        }
+        next if $aside && $folder && $n =~ $stamp && leave_out($path);
         $bytes += $s[7] if S_ISREG($s[2]);
         walk($path) if $folder;
       }

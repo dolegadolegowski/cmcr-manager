@@ -23,6 +23,8 @@ final class LessonRun: ObservableObject, Identifiable, @unchecked Sendable {
     var restScheduled = false
     /// Macs on which the warning before the end of the lesson was not shown (off then, or it failed).
     var unwarned: Set<UUID> = []
+    /// The student folders already collected per Mac, for one interrupted between two of them.
+    var collectedPaths: [UUID: Set<String>] = [:]
     /// Macs left alone because they answered too late (`ClassroomModel.checkLate`), and why.
     @Published var late: [UUID: String] = [:]
 
@@ -562,8 +564,14 @@ final class ClassroomModel: ObservableObject {
             if case .done = run.state(m.id, collect) { return false }
             return state == .cancelled
         }.map(\.0)
-        model.reportSaveProblem(OutstandingStore.shared.add(left, plan: run.plan, reason: OutstandingWork.interruptedReason),
-                                in: "outstanding-work.json")
+        let prepared = PreparedDesktopStore.shared.load()
+        for m in left {
+            let missed = run.plan.collectSources(on: m.id, prepared: prepared)
+                .filter { !(run.collectedPaths[m.id]?.contains($0.path) ?? false) }
+            guard !missed.isEmpty else { continue }
+            model.reportSaveProblem(OutstandingStore.shared.add([m], plan: run.plan, reason: OutstandingWork.interruptedReason,
+                                                                sources: missed), in: "outstanding-work.json")
+        }
         reloadOutstanding()
     }
 
@@ -656,8 +664,13 @@ final class ClassroomModel: ObservableObject {
         }
         let left = outstanding.filter { e in e.isDesktop && targets.contains { $0.id == e.machineID } }
         if !left.isEmpty {
-            lines.append("Z tych Biurek nie zebrano jeszcze prac: \(OutstandingWork.list(left)). Zbierz je najpierw przyciskiem "
-                         + "„Zbierz teraz” – po przygotowaniu będą w „\(LessonTemplate.oldFolder)”, a stamtąd nie są zbierane.")
+            lines.append("Z tych Biurek nie zebrano jeszcze prac: \(OutstandingWork.list(left)). Zbierzesz je przyciskiem "
+                         + "„Zbierz teraz” – także później, bo lista będzie wskazywać folder „\(LessonTemplate.oldFolder)”.")
+        }
+        let listed = Set(left.map(\.machineID))
+        let waiting = PreparedDesktopStore.shared.uncollected(on: targets).filter { !listed.contains($0.id) }
+        if !waiting.isEmpty {
+            lines.append(PreparedDesktop.uncollectedNote(waiting))
         }
         return ConfirmRequest(title: "Przygotować komputery do zajęć „\(template.name)”?", message: lines.joined(separator: "\n\n"),
                               button: left.isEmpty ? "Przygotuj" : "Przygotuj mimo to", destructive: !left.isEmpty,
@@ -866,6 +879,8 @@ final class ClassroomModel: ObservableObject {
                     DispatchQueue.main.async { run.transfers[m.id] = p }
                 }, onCollected: { work in
                     DispatchQueue.main.async { run.works[m.id] = work }
+                }, onSource: { source in
+                    DispatchQueue.main.async { run.collectedPaths[m.id, default: []].insert(source.path) }
                 })
                 CollectProgressBoard.clear(job.id)
                 self.reloadOutstanding()

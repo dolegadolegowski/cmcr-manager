@@ -51,7 +51,7 @@ struct OutstandingWorkBar: View {
 
     private func row(_ e: OutstandingWork) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(e.machineName).fontWeight(.medium).frame(width: 90, alignment: .leading)
+            Text(e.place).fontWeight(.medium).frame(width: 130, alignment: .leading)
             VStack(alignment: .leading, spacing: 1) {
                 Text(e.lesson)
                 Text(model.machine(e.machineID) == nil ? "komputera nie ma już na liście" : e.reason)
@@ -64,7 +64,7 @@ struct OutstandingWorkBar: View {
             Button("Usuń z listy…") {
                 confirm = ConfirmRequest(
                     title: "Usunąć z listy niezebranych prac?",
-                    message: "\(e.machineName), zajęcia: \(e.lesson). Prace nie zostaną zebrane, a aplikacja przestanie o nich "
+                    message: "\(e.place), zajęcia: \(e.lesson). Prace nie zostaną zebrane, a aplikacja przestanie o nich "
                         + "przypominać. Pliki na komputerze ucznia zostaną na miejscu.",
                     button: "Usuń z listy", targets: []) {
                     classroom.removeOutstanding(model, [e.id])

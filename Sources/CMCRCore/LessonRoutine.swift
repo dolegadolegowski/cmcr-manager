@@ -186,13 +186,15 @@ public enum LessonRunner {
     /// lesson does not end as „Gotowe” while the students got nothing (AUDIT ZAJ-03). With a `limiter`, every step
     /// except waking runs inside one of its slots, so Macs that are still waking up do not hold back the others.
     /// `onTransfer` follows the upload of the materials (bytes, speed, time left). `memory` keeps what was not
-    /// collected and which materials were sent; `onCollected` hears what was collected.
+    /// collected and which materials were sent; `onCollected` hears what was collected, `onSource` each
+    /// collected folder – also when the other one failed or was interrupted.
     public static func run(_ plan: LessonPlan, on host: Host, ssh: SSHSettings, materials: URL?,
                            materialsProblem: String? = nil, memory: LessonMemory? = nil,
                            range: Range<Int>? = nil, limiter: ConcurrencyLimiter? = nil, handle: ProcessHandle? = nil,
                            onOutput: Operations.Output? = nil, onProgress: ProgressUpdate? = nil,
                            onStep: StepUpdate? = nil, onTransfer: TransferHandler? = nil,
-                           onCollected: (@Sendable (CollectedWork) -> Void)? = nil) async -> CommandResult {
+                           onCollected: (@Sendable (CollectedWork) -> Void)? = nil,
+                           onSource: (@Sendable (LessonSource) -> Void)? = nil) async -> CommandResult {
         let indices = range ?? 0..<plan.steps.count
         let context = StepContext()
         context.memory = memory
@@ -247,7 +249,11 @@ public enum LessonRunner {
             onStep?(i, state)
             if step == .collect {
                 for source in context.sources {
-                    let earlier = memory?.outstanding.collected(host.machine.id, source: source.path) ?? []
+                    onSource?(source)
+                    // Work from before the last preparation is not on the Desktop any more.
+                    let since = source.isDesktop ? memory?.prepared.load().last { $0.machineID == host.machine.id }?.date : nil
+                    let earlier = memory?.outstanding.collected(host.machine.id, source: source.path, since: since ?? .distantPast) ?? []
+                    if source.isDesktop, let problem = memory?.prepared.collected(host.machine.id) { say("⚠︎ \(problem)") }
                     let others = earlier.filter { $0.folder != plan.collectFolder?.path }
                     if !others.isEmpty {
                         say("Z listy niezebranych prac zdjęto: \(OutstandingWork.list(others)) – ten sam folder ucznia właśnie zebrano.")
@@ -280,10 +286,27 @@ public enum LessonRunner {
                 break
             }
         }
+        if plan.kind == .start, !unreachable { memory?.prepared.nextLesson(on: host.machine.id) }
         if holdsSlot { await limiter?.release() }
         if handle?.isCancelled == true { return CommandResult(exitCode: 130, cancelled: true) }
         if failures.isEmpty { return CommandResult(exitCode: 0, stdout: Data("Wszystkie kroki wykonane.\n".utf8)) }
         return CommandResult(exitCode: 1, stderr: Data((failures.joined(separator: "\n") + "\n").utf8))
+    }
+
+    /// Set from a transfer callback, read after it.
+    final class LockedFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        func set() { lock.lock(); value = true; lock.unlock() }
+        var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
+    }
+
+    /// The output of a step's commands, to look for a remark in it.
+    final class OutputLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var data = Data()
+        func add(_ d: Data) { lock.lock(); data.append(d); lock.unlock() }
+        var text: String { lock.lock(); defer { lock.unlock() }; return String(decoding: data, as: UTF8.self) }
     }
 
     /// What one Mac's steps hand on to the later ones.
@@ -335,18 +358,29 @@ public enum LessonRunner {
             if let materialsProblem { return .failed(materialsProblem) }
             guard let template = plan.template, let materials else { return .failed("brak plików szablonu") }
             let name = template.folderOnDesktop
+            let uploaded = LockedFlag()
             let r = await Operations.push(payload: materials, to: m, destination: plan.desktop, owner: plan.settings.studentUser,
                                           mode: "", asRoot: true, existing: .setAside(folder: name, stamp: plan.setAsideStamp),
-                                          password: pw, settings: ssh, handle: handle, onOutput: onOutput, onProgress: onTransfer)
-            guard r.succeeded else { return .failed(SSH.diagnose(r).1) }
-            var text = "na Biurku jest „\(name)”"
-            if let old = SetAsideResult(output: r.stdoutText) {
-                if old.moved > 0 { text += ", do „\(LessonTemplate.oldFolder)” przeniesiono: \(old.moved)" }
-                if old.left > 0 { text += ", nie dało się przenieść: \(old.left)" }
+                                          password: pw, settings: ssh, handle: handle, onOutput: onOutput) { p in
+                if p.isDone { uploaded.set() }
+                onTransfer?(p)
             }
-            if let problem = context.memory?.prepared.prepared(PreparedDesktop(
+            let old = SetAsideResult(output: r.stdoutText)
+            if let folder = old?.folder,
+               let problem = context.memory?.outstanding.movedAside(m.id, desktop: plan.desktop, to: plan.desktop + "/" + folder) {
+                onOutput?(.stderr, Data("⚠︎ \(problem)\n".utf8))
+            }
+            // Also when it failed after the upload: the connection may have dropped with the folder already in place, and
+            // the students work on that Desktop. One noted needlessly is only collected too.
+            if r.succeeded || uploaded.isSet, let problem = context.memory?.prepared.prepared(PreparedDesktop(
                 machineID: m.id, desktop: plan.desktop, name: name, folder: expandTilde(template.folder), date: plan.startedAt)) {
                 onOutput?(.stderr, Data("⚠︎ \(problem)\n".utf8))
+            }
+            guard r.succeeded else { return .failed(SSH.diagnose(r).1) }
+            var text = "na Biurku jest „\(name)”"
+            if let old {
+                if old.moved > 0 { text += ", do „\(LessonTemplate.oldFolder)” przeniesiono: \(old.moved)" }
+                if old.left > 0 { text += ", nie dało się przenieść: \(old.left)" }
             }
             return .done(text)
 
@@ -373,13 +407,15 @@ public enum LessonRunner {
             guard let base = plan.collectFolder else { return .skipped("brak folderu docelowego") }
             var problems: [String] = [], parts: [CollectedWork] = [], anything = false
             let sources = plan.collectSources(on: m.id, prepared: context.memory?.prepared.load() ?? [])
+            let log = OutputLog()
             for source in sources {
                 // As „Zbierz prace” in Pliki: a new folder per Mac (never merged into an earlier copy), and the list of
                 // collected files for the cleanup below.
                 let c = await Operations.collectDetailed(source: source.path, from: m, into: base,
                                                          name: source.copyName(m.name), asRoot: true, cleanAfter: false,
                                                          options: source.options(plan.collectOptions), retry: .lesson,
-                                                         password: pw, settings: ssh, handle: handle, onOutput: onOutput,
+                                                         password: pw, settings: ssh, handle: handle,
+                                                         onOutput: { log.add($1); onOutput?($0, $1) },
                                                          onProgress: onProgress)
                 guard c.result.succeeded else {
                     context.missed.append(source)
@@ -402,11 +438,13 @@ public enum LessonRunner {
             guard problems.isEmpty else { return .failed(problems.joined(separator: "; ")) }
             let work = CollectedWork.together(parts)
             context.work = work
-            guard anything else { return .done("folder ucznia był pusty") }
+            let aside = log.text.contains(Scripts.changedAsidePrefix)
+                ? " – uwaga: uczeń zapisywał też w „\(LessonTemplate.oldFolder)” na Biurku, tych plików nie zebrano (nazwy w wyjściu zadania)" : ""
+            guard anything else { return .done("folder ucznia był pusty" + aside) }
             var text = "zebrano \(Polish.files(work.files)) (\(CollectProgress.size(work.bytes)))"
             if work.verdict == .empty { text += " – folder ucznia jest pusty" }
             if work.verdict == .onlyMaterials { text += " – tylko niezmienione materiały nauczyciela, bez pracy ucznia" }
-            return .done(text)
+            return .done(text + aside)
 
         case .quitApps:
             if plan.end.quitAllApps {

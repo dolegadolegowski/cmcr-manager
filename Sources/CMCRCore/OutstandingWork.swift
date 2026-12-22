@@ -117,9 +117,12 @@ public struct OutstandingWork: Codable, Equatable, Identifiable, Sendable {
         return (clean.isEmpty ? "" : clean + ", ") + f.string(from: date)
     }
 
+    /// „imac05”, for its Desktop „imac05 – Biurko”: one Mac can have both on the list.
+    public var place: String { LessonSource(path: source, isDesktop: isDesktop).copyName(machineName) }
+
     /// „imac05 (3A, 21.12.2026 14:30), imac09 (…)”.
     public static func list(_ entries: [OutstandingWork]) -> String {
-        entries.map { "\($0.machineName) (\($0.lesson))" }.joined(separator: ", ")
+        entries.map { "\($0.place) (\($0.lesson))" }.joined(separator: ", ")
     }
 
     /// Next to „Zbierz teraz”: the students share one account.
@@ -155,17 +158,30 @@ public extension SharedListStore where Element == OutstandingWork {
     }
 
     /// `source` of Mac `id` was collected (in a lesson, Pliki or cmcrctl): earlier work waiting in the same folder came
-    /// with it. Returns the entries removed.
+    /// with it. Entries from before `since` stay (a Desktop prepared again since then). Returns the entries removed.
     @discardableResult
-    func collected(_ id: UUID, source: String) -> [OutstandingWork] {
+    func collected(_ id: UUID, source: String, since: Date = .distantPast) -> [OutstandingWork] {
+        let came: (OutstandingWork) -> Bool = { $0.machineID == id && $0.source == source && $0.date >= since }
         // Nearly always there is nothing: no lock and no write then.
-        guard load().contains(where: { $0.machineID == id && $0.source == source }) else { return [] }
+        guard load().contains(where: came) else { return [] }
         var removed: [OutstandingWork] = []
         update { list in
-            removed = list.filter { $0.machineID == id && $0.source == source }
-            list.removeAll { $0.machineID == id && $0.source == source }
+            removed = list.filter(came)
+            list.removeAll(where: came)
         }
         return removed
+    }
+
+    /// The preparation of Mac `id` moved the Desktop's items to `folder`: work not collected from it is there now.
+    @discardableResult
+    func movedAside(_ id: UUID, desktop: String, to folder: String) -> String? {
+        guard load().contains(where: { $0.machineID == id && $0.source == desktop }) else { return nil }
+        return update { list in
+            for i in list.indices where list[i].machineID == id && list[i].source == desktop {
+                list[i].source = folder
+                list[i].isDesktop = true
+            }
+        }
     }
 
     @discardableResult
@@ -191,6 +207,10 @@ public extension Operations {
             if handle?.isCancelled == true { return .cancelledResult }
             if c.result.succeeded {
                 if c.folder == nil { say("Folder ucznia jest pusty – nie ma już czego zbierać, wpis zdjęto z listy niezebranych prac.") }
+                let desktops = PreparedDesktopStore.at(store.url.deletingLastPathComponent())
+                if desktops.load().contains(where: { $0.machineID == e.machineID && $0.desktop == e.source && $0.date <= e.date }) {
+                    desktops.collected(e.machineID)
+                }
                 if let problem = store.remove([e.id]) { onOutput?(.stderr, Data("⚠︎ \(problem)\n".utf8)) }
             } else {
                 failure = c.result
