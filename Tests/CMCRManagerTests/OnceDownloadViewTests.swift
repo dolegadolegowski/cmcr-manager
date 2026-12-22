@@ -48,4 +48,14 @@ import Testing
         _ = await shared.useIfAvailable { _, _ in CommandResult(exitCode: 1) }
         #expect(count.lock.withLock { count.n } == 2)
     }
+
+    @Test func modelsThatCanBeSent() {
+        let a = Machine(name: "a", address: "a.invalid", user: "a"), b = Machine(name: "b", address: "b.invalid", user: "b")
+        var s = LMStudioHostState()
+        s.models = [LMStudioModel(key: "q/m", path: "Pub/M/x.gguf", sizeBytes: 1), LMStudioModel(key: "q/m@2", path: "Pub/M/y.gguf", sizeBytes: 1),
+                    LMStudioModel(key: "wbudowany", path: "x.gguf")]
+        let origins = LMStudioOrigin.all([a, b], states: [b.id: s], local: nil)
+        #expect(origins.map(\.name) == ["b"] && origins.first?.models.map(\.folder) == ["Pub/M"])
+        #expect(LMStudioOrigin.all([a], states: [:], local: s).map(\.name) == ["Ten Mac"])
+    }
 }
