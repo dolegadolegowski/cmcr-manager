@@ -373,9 +373,12 @@ public enum RemoteCancelOutcome: Sendable, Equatable {
     /// Whether a job log reports a stop on the Mac that may have left the command running (its message is written
     /// to the job's output by `SSH.run`).
     public static func mayStillRun(in log: String) -> Bool {
-        log.contains(RemoteCancelOutcome.stillRunning.message) || log.contains(RemoteCancelOutcome.unsupported.message)
+        log.contains(finishesByItself) || log.contains(RemoteCancelOutcome.stillRunning.message) || log.contains(RemoteCancelOutcome.unsupported.message)
             || log.contains("Nie udało się połączyć, aby zatrzymać polecenie")
     }
+
+    /// Said when a long installation was not stopped half-way (`Scripts.stopInstall`).
+    static let finishesByItself = "dokończy się samo na komputerze"
 
     init(_ r: CommandResult) {
         let out = r.stdoutText

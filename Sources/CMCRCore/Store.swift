@@ -182,6 +182,11 @@ public enum ConfigStore {
     /// silently: its original is kept next to it as `<name>.<date>.bak`.
     public static var loadIssues: [String] { loadState.withValue { $0.issues } }
 
+    /// Those of the problems that are about one of `files`.
+    public static func issues(with files: [URL]) -> [String] {
+        loadIssues.filter { issue in files.contains { issue.contains($0.lastPathComponent) } }
+    }
+
     public static var lastSaveError: String? { loadState.withValue { $0.lastSaveError } }
 
     public static func clearLoadIssues() { loadState.withValue { $0.issues = [] } }
@@ -307,7 +312,10 @@ public enum ConfigStore {
         let name = url.lastPathComponent
         let existing = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
             .filter { $0.lastPathComponent.hasPrefix(name + ".") && $0.pathExtension == "bak" }
-        if let same = existing.first(where: { (try? Data(contentsOf: $0)) == data }) { return same }
+        if let same = existing.first(where: { (try? Data(contentsOf: $0)) == data }) {
+            // By the path given, not the resolved one of the listing: the same problem has the same text every time.
+            return dir.appendingPathComponent(same.lastPathComponent)
+        }
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyyMMdd-HHmmss"
@@ -356,6 +364,30 @@ public enum ConfigStore {
             loadState.withValue { $0.lastSaveError = nil }
             return nil
         } catch {
+            return failedSave(url, error)
+        }
+    }
+
+    /// `save` for files that only their owner may read (0600 from the first byte): written next to `url`, then renamed.
+    static func savePrivately<T: Encodable>(_ value: T, to url: URL) -> String? {
+        if loadState.withValue({ $0.protected.contains(url.path) }) {
+            return "Nie można zapisać \(url.path): plik jest uszkodzony, a nie udało się zachować jego kopii."
+        }
+        ensureDirectory(url.deletingLastPathComponent())
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let temp = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString)")
+        do {
+            let data = try enc.encode(value)
+            let fd = Darwin.open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+            let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            try file.write(contentsOf: data)
+            try file.close()
+            guard rename(temp.path, url.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+            return nil
+        } catch {
+            unlink(temp.path)
             return failedSave(url, error)
         }
     }

@@ -3,12 +3,20 @@ import CMCRCore
 import SwiftUI
 import UserNotifications
 
-/// Short message shown at the bottom of the window right after an action starts.
+/// Short message shown at the bottom of the window right after an action starts and when it ends.
 struct ActionToast: Identifiable, Equatable {
+    enum Kind { case info, success, failure }
+
     let id = UUID()
     let message: String
     var icon = "play.circle.fill"
     var batchID: UUID?
+    var kind = Kind.info
+    /// The selection before an action changed it: offered as „Przywróć poprzednie zaznaczenie”.
+    var previousSelection: Set<UUID>?
+
+    /// Long enough to read the message and reach the button.
+    var seconds: Double { previousSelection == nil ? 4.5 : 12 }
 }
 
 extension Job.State {
@@ -55,8 +63,15 @@ extension Job {
 }
 
 extension Batch {
-    /// The operator chose to leave out Macs with a logged-in user.
-    var skippedLoggedIn: Bool { jobs.contains { $0.skipReason == .loggedInUser } }
+    /// The operator chose to leave out Macs with a logged-in user, or the end of a lesson did (`Job.SkipReason.late`).
+    var skippedLoggedIn: Bool {
+        jobs.contains {
+            switch $0.skipReason {
+            case .loggedInUser, .late: return true
+            case .unreachable, nil: return false
+            }
+        }
+    }
 }
 
 extension AppModel {
@@ -83,6 +98,34 @@ extension AppModel {
         for (id, st) in statuses where st.reachability != .checking && settledReachability[id] != st.reachability {
             settledReachability[id] = st.reachability
         }
+    }
+
+    /// An action changes the selection by itself (a state tile, „Zaznacz nieudane”, „Aplikacje…”): it is said and can
+    /// be undone, because the selection decides what every later action runs on.
+    func changeSelection(to ids: Set<UUID>) {
+        let before = selection
+        selection = ids
+        guard before != ids, !before.isEmpty else { return }
+        let names = selectedMachines
+        let what = names.count == 1 ? names[0].name : Polish.computers(names.count)
+        showToast(ActionToast(message: "Zmieniono zaznaczenie: \(what) (poprzednio \(before.count))",
+                              icon: "checkmark.square", previousSelection: before))
+    }
+
+    func restoreSelection(_ ids: Set<UUID>) {
+        selection = ids.intersection(machines.map(\.id))
+        toast = nil
+    }
+
+    /// „Podgląd ekranu”: one Mac opens in its own window and the selection stays; several show in Podgląd ekranów,
+    /// which shows the selected Macs.
+    func showScreens(_ ids: Set<UUID>) {
+        if ids.count == 1, let id = ids.first, let openScreenWindow {
+            openScreenWindow(id)
+            return
+        }
+        changeSelection(to: ids)
+        section = .screens
     }
 
     func pruneSelection() {
@@ -114,11 +157,12 @@ extension AppModel {
         let files = urls.filter(\.isFileURL)
         guard !files.isEmpty else { return false }
         for url in files where !pushItems.contains(url) { pushItems.append(url) }
+        let before = selection
         if !selection.contains(m.id) { selection = [m.id] }
         section = .files
         let target = selection.count == 1 ? m.name : Polish.computers(selection.count)
         showToast(ActionToast(message: "Dodano \(Polish.files(files.count)) do wysłania (cel: \(target)) – sprawdź folder docelowy i wyślij.",
-                        icon: "tray.and.arrow.up"))
+                        icon: "tray.and.arrow.up", previousSelection: before.isEmpty || before == selection ? nil : before))
         return true
     }
 
@@ -127,8 +171,14 @@ extension AppModel {
     /// Nested calls (a lesson phase started inside the confirmed action) restore the outer values afterwards.
     func perform(skipping ids: Set<UUID>, reason: Job.SkipReason, confirmation: BatchConfirmation? = nil,
                  _ action: () -> Void) {
+        perform(skipping: Dictionary(ids.map { ($0, reason) }, uniquingKeysWith: { first, _ in first }),
+                confirmation: confirmation, action)
+    }
+
+    /// The same with a reason of its own for every Mac.
+    func perform(skipping reasons: [UUID: Job.SkipReason], confirmation: BatchConfirmation? = nil, _ action: () -> Void) {
         let outer = (pendingSkip, pendingConfirmation)
-        pendingSkip = ids.isEmpty ? nil : (ids, reason)
+        pendingSkip = reasons.isEmpty ? nil : reasons
         pendingConfirmation = confirmation
         defer { (pendingSkip, pendingConfirmation) = outer }
         action()
@@ -161,6 +211,22 @@ extension AppModel {
             skipLoggedIn: batch.skippedLoggedIn) {
             rerun(hosts)
         }
+    }
+
+    // MARK: - Questions after a check
+
+    /// Asks a question that became possible only after a check in the background: by then another section may be on
+    /// screen, and the view that started the check – with its own confirmation – is gone. A question already on screen
+    /// stays; this one follows it.
+    func askLater(_ request: ConfirmRequest) {
+        waitingQuestions.append(request)
+        showNextQuestion()
+    }
+
+    /// Called again when the question on screen was closed.
+    func showNextQuestion() {
+        guard retryConfirmation == nil, lateQuestion == nil, !waitingQuestions.isEmpty else { return }
+        lateQuestion = waitingQuestions.removeFirst()
     }
 
     // MARK: - Status re-checks
@@ -225,14 +291,15 @@ extension AppModel {
     /// Selects the hosts where the batch did not succeed.
     func selectProblems(of batch: Batch) {
         let ids = Set(batch.problemMachines.map(\.id)).intersection(machines.map(\.id))
-        if !ids.isEmpty { selection = ids }
+        if !ids.isEmpty { changeSelection(to: ids) }
     }
 
     func showToast(_ toast: ActionToast) {
         self.toast = toast
+        speak(toast.message, false)
         toastTask?.cancel()
         toastTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 4_500_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(toast.seconds * 1_000_000_000))
             if !Task.isCancelled, self.toast?.id == toast.id { self.toast = nil }
         }
     }
@@ -247,10 +314,6 @@ extension AppModel {
         var message = "Uruchomiono „\(batch.title)” \(Polish.onComputers(started))"
         if batch.skipped > 0 { message += " · pominięto \(batch.skipped)" }
         showToast(ActionToast(message: message, batchID: batch.id))
-    }
-
-    func batchFinished(_ batch: Batch) {
-        if batch.duration >= 30, !NSApp.isActive { JobNotifier.post(batch) }
     }
 
     /// Writes the job to the persistent history; the in-memory log is trimmed once the full one is on disk.
@@ -312,147 +375,7 @@ enum TargetUIState {
 
 // MARK: - Payload shared by a batch and its retries
 
-/// Archive of local files used by every job of a batch and of its retries: packed on first use, packed again
-/// when a retry needs it after cleanup, and deleted once its batch finished and no job uses it.
-final class SharedPayload: @unchecked Sendable {
-    /// Jobs that wait for the archive and want to show the packing („Pakowanie… 1,2 GB”); one tar serves them all.
-    private final class PackingListeners: @unchecked Sendable {
-        private let lock = NSLock()
-        private var handlers: [UUID: TransferHandler] = [:]
-        func add(_ h: @escaping TransferHandler) -> UUID {
-            let id = UUID()
-            lock.withLock { handlers[id] = h }
-            return id
-        }
-        func remove(_ id: UUID) { lock.withLock { _ = handlers.removeValue(forKey: id) } }
-        func send(_ p: TransferProgress) { lock.withLock { Array(handlers.values) }.forEach { $0(p) } }
-    }
-
-    private actor Store {
-        let items: [URL]
-        let packing: PackingListeners
-        var file: URL?
-        var building: Task<Result<URL, PayloadFailure>, Never>?
-        /// Stops tar once every job waiting for the archive was interrupted (AUDIT WSP-04).
-        var buildHandle = ProcessHandle()
-        /// Jobs waiting for the archive being packed, with their handles (nil: cannot be interrupted).
-        var waiters: [UUID: ProcessHandle?] = [:]
-        var users = 0
-        var discardWhenIdle = false
-
-        init(_ items: [URL], packing: PackingListeners) {
-            self.items = items
-            self.packing = packing
-        }
-
-        func acquire(_ handle: ProcessHandle?) async -> Result<URL, PayloadFailure> {
-            users += 1
-            discardWhenIdle = false
-            if let file, FileManager.default.fileExists(atPath: file.path) { return .success(file) }
-            let id = UUID()
-            waiters[id] = handle
-            defer { waiters[id] = nil }
-            if let building { return await building.value }
-            let items = self.items
-            if buildHandle.isCancelled { buildHandle = ProcessHandle() }
-            let packing = buildHandle
-            let listeners = self.packing
-            let task = Task { () -> Result<URL, PayloadFailure> in
-                switch await Payload.make(items, handle: packing, onProgress: { listeners.send($0) }) {
-                case .success(let url): return .success(url)
-                case .failure(let error): return .failure(PayloadFailure(message: error.localizedDescription))
-                }
-            }
-            building = task
-            let result = await task.value
-            building = nil
-            if case .success(let url) = result { file = url }
-            return result
-        }
-
-        /// A job was interrupted: when every job still waiting for the archive is, packing stops.
-        func waiterCancelled() {
-            guard building != nil, !waiters.isEmpty, waiters.values.allSatisfy({ $0?.isCancelled == true }) else { return }
-            buildHandle.cancel()
-        }
-
-        func release() {
-            users = max(0, users - 1)
-            if users == 0 && discardWhenIdle { removeFile() }
-        }
-
-        func discard() {
-            discardWhenIdle = true
-            if users == 0 { removeFile() }
-        }
-
-        private func removeFile() {
-            if let file { try? FileManager.default.removeItem(at: file) }
-            file = nil
-            discardWhenIdle = false
-        }
-    }
-
-    struct PayloadFailure: Error { let message: String }
-
-    private let store: Store
-    private let packing = PackingListeners()
-
-    init(_ items: [URL]) { store = Store(items, packing: packing) }
-
-    /// The archive for one job; an interrupted job does not wait for the packing to finish. `onPacking` follows
-    /// the packing while this job waits for it.
-    @MainActor
-    private func acquire(for handle: ProcessHandle?, onPacking: TransferHandler?) async -> Result<URL, PayloadFailure> {
-        let store = self.store
-        let token = handle?.addCancelAction { await store.waiterCancelled() }
-        let listener = onPacking.map { packing.add($0) }
-        let result = await store.acquire(handle)
-        if let listener { packing.remove(listener) }
-        if let token { handle?.removeCancelAction(token) }
-        return result
-    }
-
-    @MainActor
-    func use(handle: ProcessHandle? = nil, onPacking: TransferHandler? = nil,
-             _ body: @MainActor (URL) async -> CommandResult) async -> CommandResult {
-        let acquired = await acquire(for: handle, onPacking: onPacking)
-        if handle?.isCancelled == true {
-            await store.release()
-            return .cancelledResult
-        }
-        switch acquired {
-        case .failure(let failure):
-            await store.release()
-            return .failure(failure.message)
-        case .success(let url):
-            let result = await body(url)
-            await store.release()
-            return result
-        }
-    }
-
-    /// Like `use`, but a packing failure does not stop the job: `body` gets nil and the reason (a lesson then
-    /// skips only its materials step and still wakes the Mac, opens apps and greets).
-    @MainActor
-    func useIfAvailable(handle: ProcessHandle? = nil, onPacking: TransferHandler? = nil,
-                        _ body: @MainActor (URL?, String?) async -> CommandResult) async -> CommandResult {
-        let acquired = await acquire(for: handle, onPacking: onPacking)
-        if handle?.isCancelled == true {
-            await store.release()
-            return .cancelledResult
-        }
-        switch acquired {
-        case .failure(let failure):
-            await store.release()
-            return await body(nil, failure.message)
-        case .success(let url):
-            let result = await body(url, nil)
-            await store.release()
-            return result
-        }
-    }
-
+extension SharedPayload {
     /// `useIfAvailable` for a job of a lesson: the job shows the packing while it waits for the archive, and nothing
     /// of it once `body` runs – the steps before the upload (waking the Mac) show their own output, not a frozen
     /// „Pakowanie… 120 MB”, and so do the steps after materials that could not be packed (przegląd LAB-19).
@@ -463,16 +386,31 @@ final class SharedPayload: @unchecked Sendable {
             return await body(url, failure)
         }
     }
-
-    func discard() {
-        Task { await store.discard() }
-    }
 }
 
 // MARK: - Notifications
 
-/// Completion notifications for long batches finished while the app is in the background.
+/// Notifications about batches finished while the app is in the background.
 enum JobNotifier {
+    /// Successes shorter than this are not notified.
+    static let longEnough: TimeInterval = 30
+
+    /// Every failure, the end of a lesson, and a success that took long; nothing the teacher stopped.
+    static func shouldPost(_ batch: Batch, appIsActive: Bool) -> Bool {
+        guard !appIsActive else { return false }
+        switch batch.ending {
+        case .stopped: return false
+        case .failed: return true
+        case .succeeded: return batch.endsLesson || batch.duration >= longEnough
+        case .nothingRan: return batch.endsLesson
+        }
+    }
+
+    static func title(for batch: Batch) -> String {
+        if batch.endsLesson { return batch.failed > 0 ? "Zajęcia zakończone z błędami" : "Zajęcia zakończone" }
+        return batch.failed > 0 ? "Zakończono z błędami: \(batch.title)" : "Zakończono: \(batch.title)"
+    }
+
     private final class Router: NSObject, UNUserNotificationCenterDelegate {
         func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                     withCompletionHandler completionHandler: @escaping () -> Void) {
@@ -515,7 +453,7 @@ enum JobNotifier {
 
     static func post(_ batch: Batch) {
         guard isAvailable else { return }
-        let title = batch.failed > 0 ? "Zakończono z błędami: \(batch.title)" : "Zakończono: \(batch.title)"
+        let title = title(for: batch)
         let body = body(for: batch)
         let id = batch.id.uuidString
         let center = UNUserNotificationCenter.current()

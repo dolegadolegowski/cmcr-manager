@@ -58,6 +58,15 @@ public struct CollectOutcome: Sendable {
         self.folder = folder
         self.manifest = manifest
     }
+
+    /// Why nothing was collected: the connection problem, or the last line the script or this Mac reported („Brak
+    /// folderu: …”, no space left) instead of a bare exit code.
+    public var problem: String {
+        let text = SSH.diagnose(result).1
+        guard text.hasPrefix("Polecenie zakończone") else { return text }
+        let last = result.stderrText.split(whereSeparator: \.isNewline).last { !$0.allSatisfy(\.isWhitespace) }
+        return last.map { $0.trimmingCharacters(in: .whitespaces) } ?? text
+    }
 }
 
 /// The lists `Scripts.removeCollected` hands to the iMac: the folders it enters (`dirs`, "" = the collected folder

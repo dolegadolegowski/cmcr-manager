@@ -50,7 +50,7 @@ stop_delayed_power() { delayed_power | xargs kill 2>/dev/null; }
 
 section "cmcrctl – pomoc poleceń (--help, -h niczego nie wykonują)"
 clear_fakelog
-MM_HELP=(lock unlock rename rename-computer "lesson end" "lesson start" "schedule clear" "schedule set" power-cancel
+MM_HELP=(lock unlock rename rename-computer "lesson end" "lesson start" outstanding "outstanding collect" "schedule clear" "schedule set" power-cancel
          filevault report "ask Pytanie" "app-version Safari" rm mkdir exists collect get ls install install-url screen-watch
          screen-agent "screen-agent install" "screen-agent permission" "screen-agent remove")
 [ "$MM_POWER" = 1 ] && MM_HELP+=("power-later shutdown 5")
@@ -68,6 +68,8 @@ done
 out="$(mm lock help </dev/null)"; code=$?
 expect_code "lock help: kod 0" "$code" 0 "$out"
 expect "lock help: pomoc polecenia" "$out" "cmcrctl lock KOMP" "Kody wyjścia"
+expect_not "install --help: bez zdania z pomocy unity" "$(mm install --help)" "install i modules"
+expect_not "collect --help: bez zdania z pomocy outstanding" "$(mm collect --help)" "collect tylko zbiera"
 expect "rename --help: obie formy" "$(mm rename --help)" "rename nr ścieżka nowa-nazwa" "rename KOMP [--name"
 if [ -z "$(fakelog)" ] && [ ! -e "$MM/--help" ]; then pass "--help: na żadnym komputerze nic nie wykonano"
 else fail "--help: wykonano polecenia" "$(fakelog)"; fi

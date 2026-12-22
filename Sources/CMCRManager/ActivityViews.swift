@@ -38,7 +38,7 @@ struct NativeSearchField: NSViewRepresentable {
 
 // MARK: - ActionToast
 
-/// "Uruchomiono … na 6 komputerach · Pokaż" right after an action starts.
+/// „Uruchomiono … na 6 komputerach” right after an action starts, „Wysłano pliki: 14 komputerów” when it ends well.
 struct ActionToastOverlay: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -46,55 +46,146 @@ struct ActionToastOverlay: View {
     var body: some View {
         ZStack {
             if let toast = model.toast {
-                ActionToastView(toast: toast)
+                ActionToastView(toast: toast) { model.toast = nil }
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     .padding(.bottom, 36)
+                    .padding(.horizontal, 12)
             }
         }
         .animation(reduceMotion ? nil : .spring(duration: 0.3), value: model.toast)
     }
 }
 
+/// Actions that failed, below the page of the main window until closed: they take room of their own, so they neither
+/// cover the results nor get covered by the next message. Only the newest are shown, the others as a number.
+struct FailureToasts: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    static let shown = 2
+
+    var body: some View {
+        let failures = model.failureToasts
+        let hidden = failures.dropLast(Self.shown)
+        VStack(spacing: 6) {
+            if let newestHidden = hidden.last {
+                HStack(spacing: 10) {
+                    Text("Wcześniejsze działania z błędami: \(hidden.count)")
+                        .foregroundStyle(.secondary)
+                    Button("Otwórz Zadania") { model.showJobs(newestHidden.batchID) }
+                    Button("Zamknij wszystkie") { model.closeFailureToasts() }
+                        .help("Zamyka powiadomienia o błędach – wyniki zostają w dziale Zadania")
+                }
+                .controlSize(.small)
+            }
+            ForEach(failures.suffix(Self.shown)) { toast in
+                ActionToastView(toast: toast) { model.closeFailureToasts([toast.id]) }
+                    .transition(.opacity)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, failures.isEmpty ? 0 : 8)
+        .frame(maxWidth: .infinity)
+        .animation(reduceMotion ? nil : .default, value: failures)
+    }
+}
+
 private struct ActionToastView: View {
     @EnvironmentObject var model: AppModel
     let toast: ActionToast
+    let close: () -> Void
+
+    private var color: Color {
+        switch toast.kind {
+        case .success: return .green
+        case .failure: return .red
+        case .info: return toast.icon.hasPrefix("exclamationmark") ? .orange : .accentColor
+        }
+    }
+
+    /// The Macs „Powtórz na nieudanych” runs on, as in the results box.
+    private var retryable: (batch: Batch, machines: [Machine])? {
+        guard toast.kind == .failure, let batch = model.batch(toast.batchID), batch.rerun != nil else { return nil }
+        let machines = batch.retryableMachines
+        return machines.isEmpty ? nil : (batch, machines)
+    }
 
     var body: some View {
-        let content = HStack(spacing: 10) {
-            Image(systemName: toast.icon)
-                .foregroundStyle(toast.icon.hasPrefix("exclamationmark") ? Color.orange : Color.accentColor)
-                .imageScale(.large)
-                .accessibilityHidden(true)
-            Text(toast.message)
-                .lineLimit(2)
-                .frame(maxWidth: 460, alignment: .leading)
-            if let id = toast.batchID, model.section != .jobs {
-                Button("Pokaż wyniki") {
-                    model.toast = nil
-                    model.showJobs(id)
+        // In a narrow column the buttons go under the text.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                message
+                buttons
+                closeButton
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    message
+                    closeButton
                 }
-                .help("Otwiera wyniki z każdego komputera w dziale Zadania")
+                HStack(spacing: 10) { buttons }
             }
-            Button {
-                model.toast = nil
-            } label: {
-                Label("Zamknij", systemImage: "xmark")
-            }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-            .help("Zamknij powiadomienie")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .modifier(ToastBackground(failure: toast.kind == .failure))
         .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(.isStaticText)
+    }
 
-        if #available(macOS 26, *) {
-            content.glassEffect(.regular, in: .capsule)
+    @ViewBuilder private var message: some View {
+        Image(systemName: toast.icon)
+            .foregroundStyle(color)
+            .imageScale(.large)
+            .accessibilityHidden(true)
+        Text(toast.message)
+            .lineLimit(toast.kind == .failure ? 3 : 2)
+            .frame(maxWidth: 460, alignment: .leading)
+            .help(toast.message)
+    }
+
+    @ViewBuilder private var buttons: some View {
+        if let previous = toast.previousSelection {
+            Button("Przywróć poprzednie zaznaczenie (\(previous.count))") { model.restoreSelection(previous) }
+                .help("Zaznacz znowu komputery, które były zaznaczone przed tą zmianą")
+        }
+        if let id = toast.batchID, model.section != .jobs || model.focusedBatchID != id {
+            Button("Pokaż") {
+                close()
+                model.showJobs(id)
+            }
+            .help("Otwiera wyniki z każdego komputera w dziale Zadania")
+        }
+        if let (batch, machines) = retryable {
+            // A confirmed action asks again; the toast goes away once it is really repeated (`failureHandled`).
+            Button("Powtórz na nieudanych\(batch.confirmation == nil ? "" : "…")") { model.retry(batch, on: machines) }
+                .help("Uruchamia to samo jeszcze raz \(Polish.onComputers(machines.count)): "
+                      + machines.map(\.name).joined(separator: ", "))
+        }
+    }
+
+    private var closeButton: some View {
+        Button(action: close) {
+            Label("Zamknij", systemImage: "xmark")
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .help("Zamknij powiadomienie")
+    }
+}
+
+private struct ToastBackground: ViewModifier {
+    let failure: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: failure ? 10 : 20, style: .continuous)
+        let padded = content.padding(.horizontal, 14).padding(.vertical, 10)
+        if failure {
+            padded
+                .background(Color.red.opacity(0.08), in: shape)
+                .overlay(shape.strokeBorder(Color.red.opacity(0.5)))
+        } else if #available(macOS 26, *) {
+            padded.glassEffect(.regular, in: shape)
         } else {
-            content
-                .background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().stroke(Color.secondary.opacity(0.2)))
+            padded
+                .background(.regularMaterial, in: shape)
+                .overlay(shape.stroke(Color.secondary.opacity(0.2)))
                 .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
         }
     }
@@ -112,15 +203,22 @@ struct ActivityToolbarButton: View {
         Button {
             showing.toggle()
         } label: {
-            if running > 0 {
-                Label("W toku: \(running)", systemImage: "hourglass")
+            let title = running > 0 ? "W toku: \(running)" : "Aktywność"
+            let symbol = running > 0 ? "hourglass" : "list.bullet.rectangle"
+            if model.unseenFailures.isEmpty {
+                Label(title, systemImage: symbol)
             } else {
-                Label("Aktywność", systemImage: "list.bullet.rectangle")
+                Label {
+                    Text(title)
+                } icon: {
+                    Image(nsImage: FailureBadge.toolbarImage(symbol: symbol, count: model.unseenFailures.count))
+                }
             }
         }
-        .help(running > 0 ? "W toku: \(Polish.jobs(running)). Kliknij, aby zobaczyć postęp lub przerwać."
-                          : "Ostatnie działania i ich wyniki")
-        .accessibilityLabel(running > 0 ? "Działania w toku: \(running)" : "Ostatnie działania")
+        .help([running > 0 ? "W toku: \(Polish.jobs(running)). Kliknij, aby zobaczyć postęp lub przerwać."
+                           : "Ostatnie działania i ich wyniki", model.unseenFailuresText].compactMap { $0 }.joined(separator: "\n"))
+        .accessibilityLabel([running > 0 ? "Działania w toku: \(running)" : "Ostatnie działania", model.unseenFailuresText]
+            .compactMap { $0 }.joined(separator: ". "))
         .popover(isPresented: $showing, arrowEdge: .bottom) {
             ActivityPopover(close: { showing = false })
                 .environmentObject(model)
@@ -131,6 +229,14 @@ struct ActivityToolbarButton: View {
 private struct ActivityPopover: View {
     @EnvironmentObject var model: AppModel
     let close: () -> Void
+    /// Older failures nobody has looked at are listed too, and stay listed once they count as seen.
+    @ViewState private var older: Set<UUID> = []
+
+    static let recent = 8
+
+    private var shown: [Batch] {
+        model.batches.enumerated().filter { $0.offset < Self.recent || older.contains($0.element.id) }.map(\.element)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -145,7 +251,7 @@ private struct ActivityPopover: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(model.batches.prefix(8)) { batch in
+                        ForEach(shown) { batch in
                             ActivityRow(batch: batch) {
                                 close()
                                 model.showJobs(batch.id)
@@ -168,6 +274,11 @@ private struct ActivityPopover: View {
             .padding(10)
         }
         .frame(width: 380)
+        .onChange(of: model.unseenFailures, initial: true) { _, unseen in
+            guard !unseen.isEmpty else { return }
+            older.formUnion(unseen)
+            model.failuresSeen(unseen)
+        }
     }
 }
 

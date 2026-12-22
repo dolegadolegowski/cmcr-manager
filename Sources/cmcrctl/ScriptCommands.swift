@@ -10,14 +10,18 @@ enum ScriptCommands {
                                                 zainstaluj programy (.pkg/.dmg/.zip/.app) jako root; bez
                                                 --allow-unsigned tylko z ważnym podpisem i notaryzacją Apple;
                                                 --no-progress: bez wiersza postępu wysyłania w terminalu
-      cmcrctl install-url https://… KOMP [--sha256 SUMA] [--allow-unsigned]
-                                                pobierz instalator na iMacu (tylko https) i zainstaluj
+      cmcrctl install-url https://… KOMP [--sha256 SUMA] [--allow-unsigned] [--once]
+                                                pobierz instalator na iMacu (tylko https) i zainstaluj;
+                                                działa dalej mimo zerwanego połączenia, naraz pobierają
+                                                najwyżej 3 komputery (-j N: inna liczba);
+                                                --once: pobierz raz na ten Mac, pokaż sumę SHA-256
+                                                i roześlij (najwyżej na 3 komputery naraz)
     """
 
     /// `--root` is accepted for compatibility: installing always runs as root.
     nonisolated static let specs: [String: ModuleSpec] = [
         "install": ModuleSpec(flags: ["--root", "--allow-unsigned", "--no-progress"], parallel: true),
-        "install-url": ModuleSpec(flags: ["--root", "--allow-unsigned"], values: ["--sha256"], maxPositional: 2, parallel: true),
+        "install-url": ModuleSpec(flags: ["--root", "--allow-unsigned", "--once", "--no-progress"], values: ["--sha256"], maxPositional: 2, parallel: true),
         "unity": UnityCLI.spec,
         "lms": LMStudioCLI.spec,
         "cask-update": CaskUpdateCLI.spec,
@@ -91,7 +95,7 @@ enum ScriptCommands {
 
     static func installURL(_ a: ModuleArguments) async -> Int32 {
         guard let url = a[0], url.contains("://") else {
-            moduleUsageError(a.command, "Użycie: cmcrctl install-url https://… KOMP [--sha256 SUMA] [--allow-unsigned]")
+            moduleUsageError(a.command, "Użycie: cmcrctl install-url https://… KOMP [--sha256 SUMA] [--allow-unsigned] [--once]")
         }
         guard Scripts.isSecureDownloadURL(url) else {
             moduleUsageError(a.command, "Dozwolone są tylko adresy https:// (lub file://) – przez http:// ktoś w sieci "
@@ -104,10 +108,44 @@ enum ScriptCommands {
             return hex
         }
         let allowUnsigned = a.has("--allow-unsigned")
-        let targets = ModuleHosts.changing(a[1], a.command)
-        return await runEach(targets, a, ssh: sshSettings) { _ in
-            Scripts.installFromURL(url, sha256: sha256, allowUnsigned: allowUnsigned)
+        if a.has("--once") {
+            do { return await installOnce(a, try OnceInstaller(url, sha256: sha256), allowUnsigned: allowUnsigned) } catch {
+                moduleUsageError(a.command, "--once: \(error.localizedDescription)")
+            }
         }
+        let targets = ModuleHosts.changing(a[1], a.command)
+        logAction(targets)
+        let codes = await runInstalls(targets, jobs: a.jobs, prefix: a.prefix, settings: settings, ssh: sshSettings,
+                                      .url(url, sha256: sha256, allowUnsigned: allowUnsigned))
+        return codes.allSatisfy { $0 == ExitCode.success } ? ExitCode.success : ExitCode.failure
+    }
+
+    /// `install-url --once`: one download to this Mac, then sent to the iMacs and installed like a local file.
+    static func installOnce(_ a: ModuleArguments, _ installer: OnceInstaller, allowUnsigned: Bool) async -> Int32 {
+        let targets = ModuleHosts.changing(a[1], a.command)
+        let estimate = ShareEstimate(bytes: await installer.size(), computers: targets.count, speeds: measuredSpeeds(targets))
+        Console.out(estimate.internet(once: true))
+        Console.out(estimate.sending)
+        logAction(targets)
+        let share = OnceShare(installer)
+        let ssh = sshSettings
+        var b = a
+        b.jobs = min(a.jobs ?? SendSlots.limit, SendSlots.limit)
+        let code = await eachHost(targets, b) { io in
+            let r = await Interruption.shared.job(on: io.host) { handle in
+                await share.install(on: io.host, allowUnsigned: allowUnsigned, password: Keychain.password(for: io.host), settings: ssh,
+                                    handle: handle, onOutput: io.stream, onProgress: io.transfer)
+            }
+            return io.report(r)
+        }
+        await share.discardNow()
+        return code
+    }
+
+    /// The last measured speed of each Mac (the app's speed tests are kept with the Mac's last status).
+    static func measuredSpeeds(_ hosts: [Machine]) -> [Double?] {
+        let known = ClassroomStore.loadSnapshots()
+        return hosts.map { known[$0.id]?.speed?.upMbps }
     }
 
     /// `_builder` only: the remote exit code is kept, the e2e suites check the codes of the script builders.
@@ -202,6 +240,37 @@ enum ScriptCommands {
         case "android-sdk": script = Scripts.androidSDK(unityVersion: arg(0), apiLevels: Array(a.dropFirst()))
         // App updates through Homebrew casks (Scripts+CaskUpdates.swift), with short limits for the tests (seconds).
         case "cask-status": script = Scripts.caskStatus([.androidStudio], updateSeconds: option("--update-timeout", 90))
+        case "brew-formula": script = Scripts.brewFormulaUpgrade()
+        // _builder long unity|modules|sdk|brew|formulae|url HOST-args… – a long installation with short limits (seconds).
+        case "long":
+            var l = LongInstallLimits(stallSeconds: option("--stall", 600), maxSeconds: option("--max", 3600),
+                                      heartbeatSeconds: option("--heartbeat", 1))
+            l.graceSeconds = option("--grace", l.graceSeconds)
+            l.maxLogBytes = option("--log", l.maxLogBytes)
+            let unsigned = flag("--allow-unsigned")
+            let rest = Array(a.dropFirst(2))
+            let install: LongInstall
+            switch arg(0) {
+            case "unity": install = .unityEditor(version: arg(1), modules: rest)
+            case "modules": install = .unityModules(version: arg(1), modules: rest)
+            case "sdk": install = .androidSDK(unityVersion: arg(1), apiLevels: rest)
+            case "formulae": install = .brewFormulaUpgrade()
+            case "url": install = .url(arg(1), allowUnsigned: unsigned)
+            default:
+                guard let brew = LongInstall.brew(arg(1)) else { fail("To nie jest instalacja: brew \(arg(1))") }
+                install = brew
+            }
+            return await runInstalls(legacyCLI.targets(spec), jobs: 1, prefix: false, settings: settings, ssh: sshSettings,
+                                     keepCode: true, limits: l, install).max() ?? 0
+        case "lms-receive":
+            // _builder lms-receive HOST FOLDER MANIFEST-FILE BYTES TAR – what lms send does on the receiving Mac.
+            let files = ((try? String(contentsOfFile: arg(1), encoding: .utf8)) ?? "").trimmingCharacters(in: .newlines)
+            script = Scripts.lmStudioModelReceive(folder: arg(0), manifest: files, bytes: Int64(arg(2)) ?? 0, studentUser: settings.studentUser)
+            guard let h = legacyCLI.targets(spec).first else { fail("Podaj komputer.") }
+            return rawCode(await SSH.run(script, on: h, password: Keychain.password(for: h), settings: sshSettings,
+                                         stdinFile: URL(fileURLWithPath: arg(3)), onOutput: Console.printer))
+        case "upload-space": script = Scripts.uploadSpace(bytes: Int64(arg(0)) ?? 0)
+        case "cask-inventory": script = Scripts.caskInventory(updateSeconds: option("--update-timeout", 90))
         case "cask-upgrade":
             var l = CaskUpgradeLimits()
             l.stallSeconds = option("--stall", l.stallSeconds)
@@ -218,7 +287,13 @@ enum ScriptCommands {
                 users = a[i + 1].split(separator: ",").map(String.init)
                 a.removeSubrange(i...(i + 1))
             }
-            script = Scripts.caskUpgrade(.androidStudio, running: flag("--quit-running") ? .quit(users: users) : .skip,
+            // --program TOKEN NAME.app: any other program, as the check of the Mac describes it.
+            var app = CaskApp.androidStudio
+            if let i = a.firstIndex(of: "--program"), i + 2 < a.count {
+                app = CaskApp(token: a[i + 1], appName: a[i + 2], title: (a[i + 2] as NSString).deletingPathExtension)
+                a.removeSubrange(i...(i + 2))
+            }
+            script = Scripts.caskUpgrade(app, running: flag("--quit-running") ? .quit(users: users) : .skip,
                                          adoptManual: flag("--adopt"), limits: l)
         case "screen-sharing": script = Scripts.enableScreenSharing()
         // CMCR Screen Agent (docs/screen-agent.md): the scripts behind `cmcrctl screen-agent` with their own exit codes.

@@ -8,7 +8,7 @@ import Foundation
 /// Every command that changes something on the iMacs runs its remote work as a registered job (AUDIT REV-36) – `run`
 /// for one script, `job` for the file, install and lesson operations that take a ProcessHandle: exec, push, pull,
 /// clean, open-app, quit-app, open-url, kill, uninstall, brew, updates install, cask-update install, message, logout,
-/// power, install, install-url, mkdir, rm, rename, get, collect, lock, unlock, ask, schedule set/clear, power-later,
+/// power, install, install-url, unity install|modules, lms send, mkdir, rm, rename, get, collect, lock, unlock, ask, schedule set/clear, power-later,
 /// power-cancel, rename-computer, lesson, screen-agent install|permission|remove and setup (and `ls ŚCIEŻKA KOMP` and updates
 /// history, which share runScript; updates status too, where an interruption stops only the watching – the update
 /// goes on). Their
@@ -170,6 +170,7 @@ final class Interruption: @unchecked Sendable {
         // The second Ctrl-C, or nothing runs: ends at once, as before – without leaving the packed files behind.
         guard let jobs, !jobs.isEmpty else {
             packed.forEach { unlink($0.path) }
+            PrivateTemp.discardAll()
             exit(128 + sig)
         }
         let hosts = jobs.compactMap(\.host?.name)

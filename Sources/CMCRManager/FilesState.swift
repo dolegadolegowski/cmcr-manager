@@ -122,6 +122,22 @@ final class FilesState: ObservableObject {
         set { prefs.collectFolder = newValue == RemotePaths.join(app.settings.localFolder, "zebrane") ? "" : newValue }
     }
 
+    func chooseCollectFolder() {
+        if let url = Pickers.folder() { collectBase = (url.path as NSString).abbreviatingWithTildeInPath }
+    }
+
+    /// The checks before „Zbierz prace”: Macs thought to be off, free space on this Mac.
+    let preflight = CollectPreflight()
+
+    func checkBeforeCollecting(from targets: [Machine], then proceed: @escaping ([Machine]) -> Void) {
+        preflight.start(app, CollectPreflight.Request(
+            targets: targets, source: app.settings.resolve(collectSource), asRoot: collectAsRoot,
+            folder: { Operations.collectionFolder(base: self.collectBase, timestamped: self.prefs.collectTimestamped) },
+            skipsUnityCaches: { self.prefs.collectSkipUnityCaches },
+            skipUnityCaches: { self.prefs.collectSkipUnityCaches = true },
+            chooseFolder: { self.chooseCollectFolder() }, proceed: proceed))
+    }
+
     /// Where the next "Zbierz prace" run would write (shown as an example to the teacher).
     var nextCollectionExample: String {
         let folder = Operations.collectionFolder(base: collectBase, timestamped: prefs.collectTimestamped)
@@ -131,6 +147,18 @@ final class FilesState: ObservableObject {
     }
 
     // MARK: - Actions
+
+    /// Asks before a push from Pliki, as the file browser does before an upload into a folder it has not listed
+    /// (`uploadConfirmation`): files with the same names are replaced, folders merged. What the Macs hold is not
+    /// known here, so the question always comes, with the Macs listed.
+    func pushConfirmation(to destination: String, on targets: [Machine], action: @escaping () -> Void) -> ConfirmRequest {
+        let title = RemotePaths.friendlyName(destination, settings: app.settings).title
+        return ConfirmRequest(
+            title: "Wysłać do folderu „\(title)”?",
+            message: "Pliki o tych samych nazwach w folderze „\(title)” zostaną zastąpione, także te, które zmienił uczeń, "
+                + "a do folderów o tych samych nazwach zostanie dodana nowa zawartość.",
+            button: "Wyślij", targets: targets.filter { !app.willSkip($0) }, action: action)
+    }
 
     func push(to targets: [Machine]) {
         app.pushFiles(app.pushItems, destination: destination, owner: app.ownerString(owner, custom: customOwner),
@@ -149,7 +177,7 @@ final class FilesState: ObservableObject {
         lastCollection = folder
         prefs.remember(collectSource)
         let title = clean ? "Zbierz prace i wyczyść: \(source)" : "Zbierz prace: \(source)"
-        app.runBatch(title, on: targets, section: .files) { m, job in
+        app.runBatch(title, on: targets, section: .files, doneTitle: "Zakończono zbieranie prac") { m, job in
             let (r, _) = await Operations.collect(source: source, from: m, into: folder, name: m.name, asRoot: asRoot,
                                                   cleanAfter: clean, options: options,
                                                   password: self.app.password(for: m),
@@ -157,6 +185,11 @@ final class FilesState: ObservableObject {
                                                   onOutput: OutputSink(job).callback,
                                                   onProgress: CollectProgressBoard.reporter(for: job.id))
             CollectProgressBoard.clear(job.id)
+            if r.succeeded {
+                let earlier = OutstandingStore.shared.collected(m.id, source: source)
+                if !earlier.isEmpty { job.note("Z listy niezebranych prac zdjęto: \(OutstandingWork.list(earlier)).") }
+                ClassroomModel.shared.reloadOutstanding()
+            }
             return r
         }
     }

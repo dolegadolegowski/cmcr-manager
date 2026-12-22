@@ -52,7 +52,9 @@ Aplikacje
                                            (LaunchDaemons/Agents) i wpis pakietu; najpierw podgląd i pytanie;
                                            --dry-run: tylko podgląd; --with-package-files: także pozostałe pliki
                                            pakietu .pkg. Aplikacji systemowych, Apple i CMCR nie usuwa
-  brew "argumenty" KOMP                    Homebrew, np.: cmcrctl brew "install --cask firefox" all
+  brew "argumenty" KOMP                    Homebrew, np.: cmcrctl brew "install --cask firefox" all;
+                                           install, reinstall i upgrade działają dalej mimo zerwanego
+                                           połączenia, naraz najwyżej 3 komputery (-j N: inna liczba)
   screenshot nr plik.jpg                   zrzut ekranu zalogowanego użytkownika
 
 Aktualizacje macOS
@@ -69,8 +71,10 @@ Sesja i zasilanie
   message "tytuł" "treść" KOMP [--notification]   okno z wiadomością (lub powiadomienie)
   logout KOMP [--force]                    poproś o wylogowanie (aplikacje mogą zapytać o zapis);
                                            --force: wyloguj natychmiast (także sesje w tle)
-  power restart|shutdown|sleep|display-sleep KOMP
-                                           uruchom ponownie | wyłącz | uśpij | uśpij ekran
+  power restart|shutdown|sleep|display-sleep KOMP [--force]
+                                           uruchom ponownie | wyłącz | uśpij | uśpij ekran; komputer, na którym
+                                           trwa instalacja (Unity, Homebrew, instalator z adresu), nie jest
+                                           wyłączany (kod 1) – --force: wyłącz lub uruchom ponownie mimo to
   wake KOMP [--wait] [--dry-run]           obudź przez sieć (Wake-on-LAN, wymaga adresu MAC; najpierw MAC
                                            karty Ethernet); --wait: czekaj do 3 min, aż komputery odpowiedzą
 
@@ -276,7 +280,7 @@ struct CLI: Sendable {
         return (list.count > 8 ? shown + " …" : shown) + " (\(plural(list.count, "komputer", "komputery", "komputerów")))"
     }
 
-    func header(_ host: Machine) -> String { "== \(host.name) (\(host.destination)) ==" }
+    @Sendable func header(_ host: Machine) -> String { "== \(host.name) (\(host.destination)) ==" }
 
     /// Streams one remote script per host under a header; the common shape of most commands. `note` may add a
     /// hint for the terminal under a host's result – below the reason of a failure (AUDIT REV-38) – e.g. the
@@ -581,7 +585,12 @@ struct CLI: Sendable {
         }
         let list = targets(args[2])
         logAction(list)
-        return await runScript(on: list) { _ in Scripts.brew(arguments) }
+        guard let install = LongInstall.brew(arguments) else {
+            return await runScript(on: list) { _ in Scripts.brew(arguments) }
+        }
+        let title = header
+        return combine(await runInstalls(list, jobs: args.jobs, prefix: prefixLines, settings: settings, ssh: sshSettings(),
+                                         header: title, install))
     }
 
     func screenshot() async -> Int32 {
@@ -747,15 +756,18 @@ struct CLI: Sendable {
             "display-sleep": .displaySleep, "displaysleep": .displaySleep,
         ]
         guard let name = args[1], let action = actions[name.lowercased()] else {
-            usageError("Użycie: cmcrctl power restart|shutdown|sleep|display-sleep KOMP")
+            usageError("Użycie: cmcrctl power restart|shutdown|sleep|display-sleep KOMP [--force]")
         }
-        args.expect("power", options: Self.parallel, positional: 3)
+        args.expect("power", options: Self.parallel.union(["--force"]), positional: 3)
+        let now = force
+        if now, action != .restart, action != .shutdown { usageError("Opcja --force działa tylko z „power restart” i „power shutdown”.") }
         let list = targets(args[2])
         if action != .displaySleep {
-            confirm("\(action.label): \(names(list))? Zalogowani użytkownicy mogą stracić niezapisane dane.")
+            confirm("\(action.label): \(names(list))? Zalogowani użytkownicy mogą stracić niezapisane dane."
+                    + (now ? " Trwające instalacje zostaną przerwane w połowie." : ""))
         }
         logAction(list)
-        return await runScript(on: list) { _ in Scripts.power(action) }
+        return await runScript(on: list) { _ in Scripts.power(action, evenDuringInstall: now) }
     }
 
     /// Wake-on-LAN as in the app: packets for the Ethernet MAC the Mac reported last (status-cache.json of the app),

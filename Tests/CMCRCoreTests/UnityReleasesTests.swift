@@ -168,7 +168,8 @@ private final class LockedURLs: @unchecked Sendable {
     let modules = Scripts.unityInstallModules(version: "6000.6", modules: ["ios"]).body
     #expect(modules.contains("L='6000.6'; V=\"\"; VK=\"\""))
     #expect(modules.contains(#"for D in "$IP/$L".*/; do"#))
-    #expect(modules.contains(#"'install-modules' '--version' "$V" '-m' 'ios' '--childModules' --errors"#))
+    #expect(modules.contains("MODS=('ios')"))
+    #expect(modules.contains(#"set -- install-modules --version "$V""#))
     #expect(!modules.contains("V='6000.6'"))
     let exact = Scripts.unityInstallModules(version: "6000.6.8f1", modules: ["ios"]).body
     #expect(exact.contains("V='6000.6.8f1'") && !exact.contains("L='"))

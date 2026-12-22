@@ -139,7 +139,12 @@ struct ContentView: View {
         } detail: {
             DetailView()
         }
-        .confirmation($model.retryConfirmation)
+        .confirmation($model.retryConfirmation, onClose: model.showNextQuestion)
+        .confirmation($model.lateQuestion, onClose: model.showNextQuestion)
+        // Asked by checks that go on when another section is opened.
+        .spaceQuestion(ClassroomModel.shared.endPreflight)
+        .spaceQuestion(ClassroomModel.shared.outstandingPreflight)
+        .spaceQuestion(model.files.preflight)
         .background(ToolbarTitlesShown())
         .updaterUI(model: model)
         .task {
@@ -168,10 +173,16 @@ struct SidebarView: View {
     }
 
     func row(_ s: AppSection) -> some View {
-        Label(s.title, systemImage: s.icon)
-            .badge(badge(for: s))
-            .help(badgeHelp(for: s))
-            .tag(s)
+        HStack(spacing: 6) {
+            Label(s.title, systemImage: s.icon)
+            if s == .jobs, !model.unseenFailures.isEmpty {
+                Spacer(minLength: 4)
+                FailureBadge(count: model.unseenFailures.count)
+            }
+        }
+        .badge(badge(for: s))
+        .help(badgeHelp(for: s))
+        .tag(s)
     }
 
     func badge(for s: AppSection) -> Int {
@@ -193,7 +204,8 @@ struct SidebarView: View {
     /// What the section is for, its shortcut and, with a badge, what the number means.
     func badgeHelp(for s: AppSection) -> String {
         let n = badge(for: s)
-        let base = "\(s.summary) (\(s.shortcutText))"
+        let failures = s == .jobs ? model.unseenFailuresText.map { "\n" + $0 } ?? "" : ""
+        let base = "\(s.summary) (\(s.shortcutText))" + failures
         guard n > 0 else { return base }
         switch s {
         case .jobs: return "\(base)\nW toku: \(Polish.jobs(n))"
@@ -677,13 +689,9 @@ struct MachineContextMenu: View {
             }
             Divider()
             Button {
-                if model.selection != ids { model.selection = ids }
-                model.section = .screens
+                model.showScreens(Set(targets.map(\.id)))
             } label: {
-                Label("Podgląd ekranu", systemImage: "eye")
-            }
-            if targets.count == 1 {
-                OpenScreenWindowMenuItem(machine: targets[0])
+                Label(targets.count == 1 ? "Podgląd ekranu w nowym oknie" : "Podgląd ekranów", systemImage: "eye")
             }
             Button {
                 targets.prefix(4).forEach(model.openScreenSharing)
@@ -731,9 +739,10 @@ struct DetailView: View {
             }
             section
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .bottom) { ActionToastOverlay() }
+            FailureToasts()
         }
         .navigationTitle(model.section?.title ?? "CMCR Manager")
-        .overlay(alignment: .bottom) { ActionToastOverlay() }
         // Declared after the section's own items, so the window-wide ones stay at the trailing end.
         .overlay { Color.clear.allowsHitTesting(false).toolbar { MainToolbar() } }
     }

@@ -51,6 +51,8 @@ final class Job: ObservableObject, Identifiable, @unchecked Sendable {
     enum SkipReason: Equatable {
         case unreachable(Reachability)
         case loggedInUser
+        /// It answered too late in the end of a lesson for its student to be warned (`OutstandingWork.lateReason`).
+        case late(String)
 
         var text: String {
             switch self {
@@ -60,6 +62,8 @@ final class Job: ObservableObject, Identifiable, @unchecked Sendable {
                 return "Pominięto – komputer był niedostępny przy ostatnim sprawdzeniu."
             case .loggedInUser:
                 return "Pominięto – na komputerze był zalogowany użytkownik."
+            case .late(let why):
+                return "Pominięto – \(why)."
             }
         }
     }
@@ -146,7 +150,7 @@ final class Job: ObservableObject, Identifiable, @unchecked Sendable {
     /// packing („Pakowanie… 120 MB”) is over, also a report still on its way to the main thread (przegląd LAB-19).
     func packingEnded() {
         transferInbox.dropPacking()
-        if transfer?.phase == .packing || transfer?.isStopped == true { setTransfer(nil) }
+        if transfer?.isPreparing == true || transfer?.isStopped == true { setTransfer(nil) }
     }
 
     /// What the Wynik column shows while the job runs: the upload (bar and „45,2 MB z 120 MB · 38% · 11,3 MB/s ·
@@ -154,7 +158,7 @@ final class Job: ObservableObject, Identifiable, @unchecked Sendable {
     /// output line („→ Rozpakowywanie na komputerze…”). An upload that failed or was interrupted shows the last line
     /// too, also while its partial archive is being removed (przegląd LAB-12).
     var runningDisplay: (text: String, fraction: Double?) {
-        if let t = transfer, t.isActive { return (t.shortText, t.isSending ? t.fraction : nil) }
+        if let t = transfer, t.isActive { return (t.shortText, t.barFraction) }
         return (lastLine, nil)
     }
 
@@ -202,6 +206,17 @@ final class Batch: ObservableObject, Identifiable, @unchecked Sendable {
     @Published var finishedAt: Date?
     /// Starts the same operation again on other hosts (set by `AppModel.runBatch`); use `AppModel.retry`.
     var rerun: (([Machine]) -> Void)?
+    /// The part of the page it was started from (the result is shown under it); a retry keeps it.
+    var origin: PagePart?
+    /// „Wysłano pliki” – how the finish toast begins; nil: „Zakończono „<title>””. A retry keeps it.
+    var doneTitle: String?
+    /// A part of a lesson routine that goes on after this batch, and the last part of the end of a lesson.
+    var continues = false
+    var endsLesson = false
+    /// „Przerwij” was used on the whole batch.
+    private(set) var cancelRequested = false
+    /// The toast, the badge and the notification about the end were made (`AppModel.batchFinished`).
+    var endReported = false
     /// Set when the operator had to confirm the action: a retry asks again.
     var confirmation: BatchConfirmation?
 
@@ -268,6 +283,7 @@ final class Batch: ObservableObject, Identifiable, @unchecked Sendable {
     var onCancel: (() -> Void)?
 
     func cancel() {
+        cancelRequested = true
         jobs.forEach { $0.handle.cancel() }
         let hook = onCancel
         onCancel = nil
@@ -305,8 +321,8 @@ final class TransferInbox: @unchecked Sendable {
 
     func put(_ p: TransferProgress) -> Bool {
         lock.withLock {
-            if p.phase == .packing && uploading { return false }
-            if p.phase != .packing { uploading = true }
+            if p.isPreparing && uploading { return false }
+            if !p.isPreparing { uploading = true }
             latest = p
             if hopScheduled { return false }
             hopScheduled = true
@@ -325,7 +341,7 @@ final class TransferInbox: @unchecked Sendable {
     /// Forgets a packing report not yet taken (`Job.packingEnded`); a hop already scheduled then hands over nothing.
     func dropPacking() {
         lock.withLock {
-            if let p = latest, p.phase == .packing || p.isStopped { latest = nil }
+            if let p = latest, p.isPreparing || p.isStopped { latest = nil }
         }
     }
 }
@@ -495,12 +511,24 @@ final class AppModel: ObservableObject {
         didSet { TargetUIState.skipUnreachable = skipUnreachable }
     }
     @Published var toast: ActionToast?
+    /// Actions that failed: these toasts stay until closed, whatever else finishes meanwhile.
+    @Published var failureToasts: [ActionToast] = []
+    /// Batches that failed and were not looked at yet (Zadania, Aktywność): the red badge.
+    @Published var unseenFailures: Set<UUID> = []
+    /// VoiceOver, the system notification and whether the app is in front; replaced in the app's tests.
+    var speak: (_ text: String, _ important: Bool) -> Void = { VoiceOver.announce($0, important: $1) }
+    var postNotification: (Batch) -> Void = { JobNotifier.post($0) }
+    var isAppActive: () -> Bool = { NSApp.isActive }
     /// Batch the Jobs view should show (set by "Pokaż" in the toast or the activity popover).
     @Published var focusedBatchID: UUID?
-    var pendingSkip: (ids: Set<UUID>, reason: Job.SkipReason)?
+    var pendingSkip: [UUID: Job.SkipReason]?
     var pendingConfirmation: BatchConfirmation?
+    var pendingOrigin: PagePart?
     /// Confirmation asked before repeating a confirmed batch (presented by ContentView).
     @Published var retryConfirmation: ConfirmRequest?
+    /// A question that could be asked only after a check of the Macs (`askLater`); presented by ContentView.
+    @Published var lateQuestion: ConfirmRequest?
+    var waitingQuestions: [ConfirmRequest] = []
     /// Last reachability other than `.checking`: a re-check must not make offline hosts count as reachable.
     var settledReachability: [UUID: Reachability] = [:]
     var sleepActivity: NSObjectProtocol?
@@ -518,6 +546,8 @@ final class AppModel: ObservableObject {
     @Published var updates: [UUID: UpdateInfo] = [:]
     /// Android Studio updates through Homebrew: last check and Macs skipped with the app open (AppModel+CaskUpdates.swift).
     @Published var caskUpdates = CaskUpdateState()
+    /// Every other program from Homebrew: the last check (AppModel+CaskPrograms.swift).
+    @Published var caskPrograms = CaskProgramsState()
     @Published var hasSharedPassword = false
 
     // Drafts kept while switching sections.
@@ -585,7 +615,11 @@ final class AppModel: ObservableObject {
     }
 
     /// Opens windows from code that has no SwiftUI environment (notifications); set by the first window.
-    var openWindowAction: OpenWindowAction?
+    var openWindowAction: OpenWindowAction? {
+        didSet { openScreenWindow = openWindowAction.map { open in { open(id: ScreenWindowView.windowID, value: $0) } } }
+    }
+    /// Opens the screen of one Mac in its own window (`ScreenWindowView`).
+    var openScreenWindow: ((UUID) -> Void)?
     private var backgroundRefresh: Task<Void, Never>?
 
     /// One refresh of the overview every 2 minutes for the whole app, whichever window is open – also with only the
@@ -669,26 +703,35 @@ final class AppModel: ObservableObject {
     /// `maxParallel` overrides the setting for jobs that mostly wait (questions, waking up).
     @discardableResult
     func runBatch(_ title: String, on targets: [Machine], section: AppSection? = nil, maxParallel: Int? = nil,
-                  includeUnreachable: Bool = false,
+                  includeUnreachable: Bool = false, doneTitle: String? = nil,
                   operation: @escaping @MainActor (Machine, Job) async -> CommandResult,
                   completion: (@MainActor (Batch) -> Void)? = nil) -> Batch? {
         guard !targets.isEmpty else { return nil }
         let jobs = targets.map { Job(machine: $0) }
         for job in jobs {
-            if let skip = pendingSkip, skip.ids.contains(job.machine.id) {
-                job.skip(skip.reason)
+            if let reason = pendingSkip?[job.machine.id] {
+                job.skip(reason)
             } else if !includeUnreachable, willSkip(job.machine) {
                 job.skip(.unreachable(knownReachability(job.machine)))
             }
         }
-        let owner = section ?? self.section
+        // An action that first asks the internet (Unity) starts later, maybe with another section on screen.
+        let owner = section ?? pendingOrigin?.section ?? self.section
         let batch = Batch(title: title, jobs: jobs, section: owner)
         batch.completed = batch.skipped
         batch.confirmation = pendingConfirmation
+        let origin = pendingOrigin
+        batch.origin = origin
+        batch.doneTitle = doneTitle
+        let id = batch.id
         batch.rerun = { [weak self] hosts in
             guard let self else { return }
-            let retry = self.runBatch(Self.retryTitle(title), on: hosts, section: owner, maxParallel: maxParallel,
-                                      includeUnreachable: true, operation: operation, completion: completion)
+            self.failureHandled(id)
+            let retry = self.from(origin) {
+                self.runBatch(Self.retryTitle(title), on: hosts, section: owner, maxParallel: maxParallel,
+                              includeUnreachable: true, doneTitle: doneTitle, operation: operation,
+                              completion: completion)
+            }
             if self.section == .jobs, let retry { self.focusedBatchID = retry.id }
         }
         batches.insert(batch, at: 0)
@@ -839,6 +882,18 @@ final class AppModel: ObservableObject {
     /// Macs waiting for their automatic sample, and the loop that measures them one at a time.
     var speedQueue: [UUID] = []
     var speedDrain: Task<Void, Never>?
+    // Checks before collecting work (CollectPreflight); the app's tests replace them.
+    var portProbe: @Sendable (Machine, SSHSettings) async -> Bool? = { await SSH.portAnswers($0, settings: $1) }
+    var diskSpace = DiskSpace.live
+    /// The status script on one Mac (`checkStatus`).
+    var statusProbe: @Sendable (Machine, String?, SSHSettings, TimeInterval) async -> CommandResult = { m, password, settings, timeout in
+        await SSH.run(Scripts.status(), on: m, password: password, settings: settings, timeout: timeout)
+    }
+    lazy var folderSizes: @MainActor (_ source: String, _ hosts: [Machine], _ asRoot: Bool, _ skipUnityCaches: Bool,
+                                      _ handle: ProcessHandle) async -> [UUID: Int64] = { [unowned self] source, hosts, asRoot, skip, handle in
+        await CollectSpace.measure(source, on: hosts.map { ($0, self.password(for: $0)) }, asRoot: asRoot,
+                                   skipUnityCaches: skip, settings: self.sshSettings, handle: handle)
+    }
     /// Replaces the measurement in the app's tests.
     var speedRunnerOverride: ((Machine, Int, Bool, ProcessHandle?) async -> SpeedTestOutcome)?
     /// A status check is running: the automatic speed test waits for the round to end.
@@ -892,6 +947,25 @@ final class AppModel: ObservableObject {
                 }
             }
         }
+    }
+
+    /// The full status of `targets` as it is now, whatever other check is running: for a decision that must not rest on
+    /// what was known before. The answers are kept like those of any other check.
+    func checkStatus(_ targets: [Machine]) async -> [UUID: CommandResult] {
+        let ss = sshSettings, probe = statusProbe
+        let timeout = OperationTimeout.status(connectTimeout: settings.connectTimeout)
+        let jobs = targets.map { ($0, password(for: $0)) }
+        let answers = await withTaskGroup(of: (UUID, CommandResult).self) { group in
+            var out: [UUID: CommandResult] = [:]
+            for (i, (m, pw)) in jobs.enumerated() {
+                if i >= 16, let (id, r) = await group.next() { out[id] = r }
+                group.addTask { (m.id, await probe(m, pw, ss, timeout)) }
+            }
+            for await (id, r) in group { out[id] = r }
+            return out
+        }
+        for m in targets { if let r = answers[m.id] { applyStatus(m, r) } }
+        return answers
     }
 
     /// Returns whether to run the full check now (the port answered and no other check has started meanwhile).
@@ -961,6 +1035,7 @@ final class AppModel: ObservableObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.syncWithOtherPrograms()
+                ClassroomModel.shared.reloadOutstanding()
                 guard let self, Date().timeIntervalSince(self.lastQuietRefresh) > 120 else { return }
                 self.nextQuietProbe = [:]
                 self.refreshStatus(quietly: true)
@@ -1086,7 +1161,7 @@ final class AppModel: ObservableObject {
         guard !targets.isEmpty, !items.isEmpty else { return }
         let dest = settings.resolve(destination)
         let payload = SharedPayload(items)
-        runBatch("Wysyłanie \(items.count) el. → \(dest)", on: targets, operation: { m, job in
+        runBatch("Wysyłanie \(items.count) el. → \(dest)", on: targets, doneTitle: "Wysłano pliki", operation: { m, job in
             await payload.use(handle: job.handle, onPacking: job.transferHandler) { url in
                 await Operations.push(payload: url, to: m, destination: dest, owner: owner, mode: mode,
                                       asRoot: asRoot, password: self.password(for: m),
@@ -1126,7 +1201,7 @@ final class AppModel: ObservableObject {
         let src = settings.resolve(source)
         let base = URL(fileURLWithPath: expandTilde(localBase), isDirectory: true)
         let options = CollectOptions(compress: files.prefs.compressTransfers)
-        runBatch("Pobieranie \(src) → \(localBase)", on: targets) { m, job in
+        runBatch("Pobieranie \(src) → \(localBase)", on: targets, doneTitle: "Pobrano pliki") { m, job in
             let r = await Operations.pull(source: src, from: m, into: base.appendingPathComponent(m.folderKey),
                                           asRoot: asRoot, options: options, password: self.password(for: m),
                                           settings: self.sshSettings, handle: job.handle,
@@ -1246,7 +1321,8 @@ final class AppModel: ObservableObject {
         guard !targets.isEmpty else { return }
         let payload = SharedPayload(items)
         let allowUnsigned = installAllowUnsigned
-        runBatch("Instalacja: \(items.map(\.lastPathComponent).joined(separator: ", "))", on: targets, operation: { m, job in
+        runBatch("Instalacja: \(items.map(\.lastPathComponent).joined(separator: ", "))", on: targets,
+                 doneTitle: "Zakończono instalację", operation: { m, job in
             await payload.use(handle: job.handle, onPacking: job.transferHandler) { url in
                 await Operations.install(payload: url, on: m, allowUnsigned: allowUnsigned, password: self.password(for: m),
                                          settings: self.sshSettings, handle: job.handle,

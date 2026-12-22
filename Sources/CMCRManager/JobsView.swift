@@ -26,6 +26,8 @@ final class JobHistoryStore: ObservableObject {
 /// Master-detail view of operations: running, this session and history; per-host table and fast log.
 struct JobsView: View {
     @EnvironmentObject var model: AppModel
+    /// Inactive while the teacher works in another window or application.
+    @Environment(\.controlActiveState) private var windowState
     @StateObject private var history = JobHistoryStore()
     @ViewState private var search = ""
 
@@ -69,6 +71,10 @@ struct JobsView: View {
         .onAppear {
             history.load()
             if model.focusedBatchID == nil { model.focusedBatchID = model.batches.first?.id }
+        }
+        // The list shows every failure of this session: they count as seen once the window is looked at.
+        .onChange(of: windowState == .inactive ? [] : model.unseenFailures, initial: true) { _, seen in
+            model.failuresSeen(seen)
         }
         .onChange(of: model.batches.count) { _, _ in
             if model.focusedBatchID == nil { model.focusedBatchID = model.batches.first?.id }
@@ -279,17 +285,7 @@ struct BatchDetailView: View {
                     .monospacedDigit()
             }
             if !batch.finished {
-                // While files are sent: bytes over the whole batch instead of finished computers.
-                if let totals = batch.transferTotals, let summary = batch.transferSummary {
-                    ProgressView(value: totals.fraction)
-                    Text(summary)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(2)
-                } else {
-                    ProgressView(value: Double(batch.completed), total: Double(max(1, batch.jobs.count)))
-                }
+                BatchProgress(batch: batch)
             }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
@@ -374,7 +370,7 @@ struct BatchDetailView: View {
             let jobs = batch.jobs.filter { ids.contains($0.id) }
             if !jobs.isEmpty {
                 Button {
-                    model.selection = Set(jobs.map(\.machine.id)).intersection(model.machines.map(\.id))
+                    model.changeSelection(to: Set(jobs.map(\.machine.id)).intersection(model.machines.map(\.id)))
                 } label: {
                     Label("Zaznacz na liście komputerów", systemImage: "checkmark.square")
                 }
@@ -445,18 +441,7 @@ private struct JobCell: View {
         case .summary:
             CollectProgressOr(jobID: job.id, running: job.state == .running) {
                 if job.state == .running {
-                    let shown = job.runningDisplay
-                    HStack(spacing: 6) {
-                        if let fraction = shown.fraction {
-                            ProgressView(value: fraction)
-                                .controlSize(.small)
-                                .frame(width: 90)
-                        }
-                        Text(shown.text)
-                            .lineLimit(1)
-                            .monospacedDigit()
-                    }
-                    .help(shown.text)
+                    JobRunningLabel(job: job)
                 } else {
                     Text(job.summary)
                         .lineLimit(1)
@@ -622,7 +607,7 @@ struct HistoryDetailView: View {
                 let failedIDs = Set(batch.records.filter { !$0.succeeded }.map(\.hostID))
                 let existing = model.machines.filter { failedIDs.contains($0.id) }
                 Button {
-                    model.selection = Set(existing.map(\.id))
+                    model.changeSelection(to: Set(existing.map(\.id)))
                 } label: {
                     Label("Zaznacz nieudane", systemImage: "checkmark.square")
                 }

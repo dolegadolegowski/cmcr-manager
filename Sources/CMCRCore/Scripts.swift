@@ -311,8 +311,57 @@ public enum Scripts {
     /// identified developer and Apple's notarization, or Apple / App Store software) and refused otherwise,
     /// unless the script sets `CMCR_ALLOW_UNSIGNED=1` (the teacher's explicit choice for in-house installers;
     /// see `installPrelude`). `installer` itself still refuses broken or untrusted signatures (no `-allowUntrusted`).
-    static let installLibrary = #"""
+    ///
+    /// An application somebody has open is never replaced and never closed: the item is skipped with the account named
+    /// and the script ends with `ScriptCode.caskAppRunning` (unless something else failed: 1). For a package the
+    /// applications in its payload are checked (`pkgutil --payload-files`), and those its components are installed as
+    /// (`install-location="/Applications/X.app"`); what its own scripts do is not known.
+    static let installLibrary = openAppsLibrary + "\n" + #"""
     CMCR_APPS="${CMCR_APPS_DIR:-/Applications}"
+    # cmcr_worse CODE – the code of a failed item into the caller's `rc`: 10 (skipped, open at a student's) only while
+    # nothing really failed.
+    cmcr_worse() { if [ "$1" = 10 ] && [ "$rc" != 1 ]; then rc=10; else rc=1; fi; }
+    # cmcr_skip_open NAME.app – somebody has the application open: says who and succeeds (the caller skips it).
+    cmcr_skip_open() {
+      local users; users="$(cmcr_open_procs "$CMCR_APPS" "$1" | cmcr_users_of)"
+      [ -n "$users" ] || return 1
+      echo "↷ Program ${1%.app} jest otwarty u: $users – pominięto, nic nie zmieniono (uczeń mógłby stracić niezapisaną pracę). Zainstaluj ponownie, gdy program będzie zamknięty."
+    }
+    # cmcr_pkg_locations PKG – where each component of the package is installed. Only the PackageInfo files are unpacked,
+    # into a private folder.
+    cmcr_pkg_locations() {
+      local d info re
+      d="$(mktemp -d "$CMCR_TMP/pkg-info.XXXXXX")" || return
+      xar -tf "$1" 2>/dev/null | grep -E '(^|/)PackageInfo$' | while IFS= read -r info; do
+        case "/$info/" in //*|*/../*) continue ;; esac
+        # xar takes a regular expression, and a name that begins with „-” for an option.
+        re="$(printf '%s\n' "$info" | sed -e 's/[][\\.*^$]/\\&/g' -e 's/^-/[-]/')"
+        ( cd "$d" && xar -xf "$1" "$re" ) </dev/null >/dev/null 2>&1
+        [ -f "$d/$info" ] && [ ! -L "$d/$info" ] || continue
+        sed -n 's/.*install-location="\([^"]*\)".*/\1/p' "$d/$info" \
+          | sed -e "s/&apos;/'/g" -e 's/&quot;/"/g' -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&amp;/\&/g'
+      done
+      rm -rf "$d"
+    }
+    # cmcr_pkg_skip_open PKG – the package would replace an application somebody has open: says which and who.
+    cmcr_pkg_skip_open() {
+      local open name rc=1
+      open="$(cmcr_open_bundles "$CMCR_APPS" | cut -f 2 | sort -u)"
+      [ -n "$open" ] || return 1
+      { pkgutil --payload-files "$1" 2>/dev/null; cmcr_pkg_locations "$1"; } | iconv -c -f UTF-8-MAC -t UTF-8 | O="$open" awk '
+        BEGIN { n = split(ENVIRON["O"], o, "\n") }
+        {
+          p = tolower($0) "/"; sub(/^\.\//, "", p)
+          if ((e = index(p, ".app/")) == 0) next
+          p = substr(p, 1, e + 3); if (p in seen) next; seen[p] = 1
+          for (i = 1; i <= n; i++) {
+            w = tolower(o[i]); d = length(p) - length(w)
+            if (d >= 0 && substr(p, d + 1) == w && (d == 0 || substr(p, d, 1) == "/")) print o[i]
+          }
+        }' | sort -u > "$CMCR_TMP/pkg-open"
+      while IFS= read -r name; do cmcr_skip_open "$name" && rc=0; done < "$CMCR_TMP/pkg-open"
+      return $rc
+    }
     cmcr_fda_hint() {
       echo "  Wskazówka: jeśli aplikacja nie jest uruchomiona, włącz „Daj użytkownikom zdalnym pełny dostęp do dysku” (Ustawienia systemowe › Ogólne › Udostępnianie › ⓘ przy „Zdalne logowanie”) – bez tego macOS nie pozwala podmieniać aplikacji." >&2
     }
@@ -323,6 +372,7 @@ public enum Scripts {
     # the signature itself is checked: Developer ID or Apple, without the notarization.
     cmcr_verify_signature() {
       local item="$1" type="$2" name out rc src origin why=""
+      cmcr_phase work
       name="$(basename "$item")"
       echo "→ Sprawdzanie podpisu: $name"
       # A line break in the name would forge a line of spctl's or pkgutil's answer.
@@ -380,11 +430,16 @@ public enum Scripts {
       local src="$1" name; name="$(basename "$src")"
       local dst="$CMCR_APPS/$name" new="$CMCR_APPS/.$name.cmcr-new" old="$CMCR_APPS/.$name.cmcr-old"
       cmcr_verify_signature "$src" execute || return 1
+      if [ -e "$dst" ] && cmcr_skip_open "$name"; then return 10; fi
       echo "→ Kopiowanie $name do $CMCR_APPS"
       rm -rf "$new" "$old" 2>/dev/null
       if ! ditto "$src" "$new"; then rm -rf "$new"; echo "✘ Nie udało się skopiować $name" >&2; return 1; fi
       xattr -dr com.apple.quarantine "$new" 2>/dev/null
       chown -R root:admin "$new" 2>/dev/null
+      # Copying takes a while: asked again right before the swap.
+      if [ -e "$dst" ] && cmcr_skip_open "$name"; then rm -rf "$new"; return 10; fi
+      # Between the two moves there is no application: not to be interrupted.
+      cmcr_phase install
       if [ -e "$dst" ] || [ -L "$dst" ]; then
         if ! mv "$dst" "$old" 2>/dev/null; then
           rm -rf "$new"; echo "✘ Nie można zastąpić $dst" >&2; cmcr_fda_hint; return 1
@@ -394,6 +449,7 @@ public enum Scripts {
         [ -e "$old" ] && mv "$old" "$dst"
         rm -rf "$new"; echo "✘ Nie udało się zainstalować $name" >&2; return 1
       fi
+      cmcr_phase work
       if [ -e "$old" ] && ! rm -rf "$old" 2>/dev/null; then
         echo "⚠︎ Nie usunięto poprzedniej wersji ($old)" >&2; cmcr_fda_hint
       fi
@@ -401,8 +457,12 @@ public enum Scripts {
     }
     cmcr_install_pkg() {
       cmcr_verify_signature "$1" install || return 1
+      if cmcr_pkg_skip_open "$1"; then return 10; fi
       echo "→ installer -pkg $(basename "$1")"
-      installer -pkg "$1" -target / && echo "✔ Zainstalowano pakiet $(basename "$1")"
+      cmcr_phase install
+      installer -pkg "$1" -target / || { cmcr_phase work; return 1; }
+      cmcr_phase work
+      echo "✔ Zainstalowano pakiet $(basename "$1")"
     }
     # Disk images still mounted when the job ends early (cancelled: SIGTERM to the job) are detached by the EXIT trap,
     # so a hidden (-nobrowse) volume does not stay until the next restart.
@@ -438,7 +498,7 @@ public enum Scripts {
         for p in "$mnt"/*.pkg "$mnt"/*.mpkg; do
           [ -e "$p" ] || continue
           cmcr_skip_uninstaller "$p" && continue
-          found=1; cmcr_install_pkg "$p" || rc=1
+          found=1; cmcr_install_pkg "$p" || cmcr_worse $?
         done
       done
       if [ $found = 0 ]; then
@@ -446,7 +506,7 @@ public enum Scripts {
           for p in "$mnt"/*.app; do
             [ -e "$p" ] || continue
             cmcr_skip_uninstaller "$p" && continue
-            found=1; cmcr_install_app_bundle "$p" || rc=1
+            found=1; cmcr_install_app_bundle "$p" || cmcr_worse $?
           done
         done
       fi
@@ -465,7 +525,7 @@ public enum Scripts {
       local found=0 rc=0 item
       while IFS= read -r -d '' item; do
         cmcr_skip_uninstaller "$item" && continue
-        found=1; cmcr_install_item "$item" || rc=1
+        found=1; cmcr_install_item "$item" || cmcr_worse $?
       done < <(find "$1" -mindepth 1 -maxdepth 2 -name '__MACOSX' -prune -o \( -name '*.app' -o -name '*.pkg' -o -name '*.mpkg' -o -name '*.dmg' \) -prune -print0)
       if [ $found = 0 ]; then echo "✘ Nie znaleziono instalatora (.pkg/.dmg/.app) w $(basename "$1")" >&2; return 1; fi
       return $rc
@@ -522,12 +582,12 @@ public enum Scripts {
         tar -xf "$TAR" --no-same-owner -C "$STAGE"; X=$?
         \#(dropUpload)
         [ $X = 0 ] || { echo "✘ Nie udało się rozpakować przesłanych plików" >&2; exit 2; }
-        RC=0
+        rc=0
         for item in "$STAGE"/*; do
           [ -e "$item" ] || continue
-          cmcr_install_item "$item" || RC=1
+          cmcr_install_item "$item" || cmcr_worse $?
         done
-        exit $RC
+        exit $rc
         """#, asRoot: true)
     }
 
@@ -535,13 +595,14 @@ public enum Scripts {
     ///
     /// Only over https (also after redirects; `file://` for a file already on the Mac): the download goes
     /// straight into a root installer on every selected Mac. With `sha256` the file must have exactly that
-    /// checksum. Then the same signature check as for uploaded installers (`allowUnsigned`).
+    /// checksum. Then the same signature check as for uploaded installers (`allowUnsigned`). The output, which stays in
+    /// a log on the Mac, shows the address without its query: that may be a token.
     public static func installFromURL(_ url: String, sha256: String? = nil, allowUnsigned: Bool = false) -> RemoteScript {
         RemoteScript(installPrelude(allowUnsigned: allowUnsigned) + #"""
-        URL=\#(shQuote(url)); SHA=\#(shQuote((sha256 ?? "").lowercased()))
+        URL=\#(shQuote(url)); SHOWN=\#(shQuote(CommandLineLog.publicURL(url))); SHA=\#(shQuote((sha256 ?? "").lowercased()))
         case "$(printf '%s' "$URL" | tr '[:upper:]' '[:lower:]')" in
           https://?*|file://*) ;;
-          *) echo "✘ Instalator można pobrać tylko przez https:// (połączenie szyfrowane) – przez http:// ktoś w sieci mógłby podmienić plik. Podano: $URL" >&2; exit 2 ;;
+          *) echo "✘ Instalator można pobrać tylko przez https:// (połączenie szyfrowane) – przez http:// ktoś w sieci mógłby podmienić plik. Podano: $SHOWN" >&2; exit 2 ;;
         esac
         case "$SHA" in
           "") ;;
@@ -551,9 +612,13 @@ public enum Scripts {
         NAME="$(basename "${URL%%[?#]*}")"
         case "$NAME" in ""|/|.|..|*:*) NAME="download" ;; esac
         mkdir -p "$CMCR_TMP/dl"; F="$CMCR_TMP/dl/$NAME"
-        echo "→ Pobieranie $URL"
-        curl -fL --proto '=https,file' --proto-redir '=https' --retry 2 --connect-timeout 20 -o "$F" "$URL" \
+        echo "→ Pobieranie $SHOWN"
+        TOTAL="$(curl -sIL --proto '=https,file' --proto-redir '=https' --max-time 15 "$URL" 2>/dev/null | tr -d '\r' \
+          | awk 'tolower($1) == "content-length:" && $2 + 0 > 0 {n = $2} END {printf "%.0f", n}')"
+        cmcr_phase download "$TOTAL" "$F"
+        curl -fsSL --proto '=https,file' --proto-redir '=https' --retry 2 --connect-timeout 20 -o "$F" "$URL" \
           || { echo "✘ Pobieranie nie powiodło się" >&2; exit 2; }
+        cmcr_phase work
         if [ -n "$SHA" ]; then
           GOT="$(shasum -a 256 "$F" | awk '{print $1}')"
           if [ "$GOT" != "$SHA" ]; then
@@ -566,13 +631,45 @@ public enum Scripts {
         """#, asRoot: true)
     }
 
-    /// Runs Homebrew as the admin. `arguments` is shell text (e.g. `install oracle-jdk`).
+    /// Runs Homebrew as the admin. `arguments` is shell text (e.g. `install oracle-jdk`). `brew install` of a program that
+    /// is there already leaves it alone, also when it is outdated: replacing it is an update, which skips what a
+    /// student has open (`caskUpgrade`).
+    ///
+    /// Phases of a long installation (Scripts+LongInstall.swift): with `install --cask` the programs that are not there yet
+    /// are downloaded first (`brew fetch`, always safe to stop); Homebrew then replaces applications, which nothing
+    /// interrupts. Command-line formulae may be interrupted, as before.
     public static func brew(_ arguments: String) -> RemoteScript {
-        RemoteScript(#"""
+        let words = arguments.split(whereSeparator: \.isWhitespace).map(String.init)
+        let has = { (flag: String) in words.contains(flag) }
+        let names = words.dropFirst().filter { $0 != "--cask" }
+        let simple = !names.isEmpty && names.allSatisfy {
+            $0.range(of: #"^'?[A-Za-z0-9@+._][A-Za-z0-9@+._/-]*'?$"#, options: .regularExpression) != nil
+        }
+        let fetch = words.first == "install" && has("--cask") && simple ? #"""
+        NEW=()
+        for N in \#(names.joined(separator: " ")); do brew list --cask "$N" >/dev/null 2>&1 </dev/null || NEW[${#NEW[@]}]="$N"; done
+        if [ ${#NEW[@]} -gt 0 ]; then
+          cmcr_phase download 0 "$DL"
+          echo "→ brew fetch --cask ${NEW[*]}"
+          brew fetch --cask "${NEW[@]}" </dev/null || { RC=$?; echo "✘ Homebrew nie pobrał programu (kod $RC) – nic nie zainstalowano." >&2; exit 1; }
+        fi
+
+        """# : ""
+        let safeToCut = has("--formula") || (words.first == "install" && !has("--cask"))
+        let long = !["install", "reinstall", "upgrade"].contains(words.first) ? "" : progressLibrary + "\n" + #"""
+        if B="$(cask_brew_busy)"; then
+          echo "✘ Na komputerze działa inne polecenie Homebrew (od $(cask_since "$B")) – poczekaj, aż się skończy, i spróbuj ponownie." >&2
+          exit \#(ScriptCode.brewBusy)
+        fi
+        DL="$(brew --cache 2>/dev/null)/downloads"
+        \#(fetch)cmcr_phase \#(safeToCut ? "unpack" : "install") 0 "$DL"
+        """#
+        return RemoteScript(#"""
         if ! command -v brew >/dev/null 2>&1; then
           echo "Homebrew nie jest zainstalowany (użyj „Zainstaluj Homebrew”)." >&2; exit 2
         fi
-        export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1 NONINTERACTIVE=1
+        export HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1 NONINTERACTIVE=1
+        \#(long)
         with_askpass brew \#(arguments)
         """#)
     }
@@ -692,6 +789,68 @@ public enum Scripts {
     cmcr_unity_mark() { { printf 'version=%s\nchangeset=%s\ninstalled=%s\n' "$V" "$CS" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$MARK"; } 2>/dev/null; }
     """#
 
+    /// Room on the disk and the check of the result, shared by `unityInstallEditor` and `unityInstallModules`. Need what
+    /// `unityCompleteness` needs, plus `MODS`, `MODKB`, `IP` and `HUB`.
+    static let unityInstallSteps = #"""
+    cmcr_unity_gb() { awk -v k="$1" 'BEGIN {printf "%.1f", k / 1048576}'; }
+    # Stops unless the volume of the install folder keeps a reserve: $1 KB (download and unpacked files; 0 = size
+    # unknown, no check) plus 10% of the volume, at least 10 GB, must be free.
+    cmcr_unity_room() {
+      [ "$1" -gt 0 ] 2>/dev/null || return 0
+      local d="$IP" total free reserve
+      while [ ! -d "$d" ]; do d="$(dirname "$d")"; done
+      set -- "$1" $(df -Pk "$d" 2>/dev/null | awk 'NR == 2 {print $2, $4}')
+      total="${2:-0}"; free="${3:-}"
+      [ -n "$free" ] || return 0
+      reserve=$((total / 10)); [ "$reserve" -ge 10485760 ] || reserve=10485760
+      [ "$free" -lt $(($1 + reserve)) ] || return 0
+      echo "✘ Za mało miejsca na dysku: wolne $(cmcr_unity_gb "$free") GB, potrzeba ok. $(cmcr_unity_gb "$1") GB (pobranie i rozpakowanie) i $(cmcr_unity_gb "$reserve") GB zapasu (10% dysku, co najmniej 10 GB). Nic nie zainstalowano." >&2
+      exit 1
+    }
+    # What is missing of the modules in MODS → TODO (ids for Hub) and NEED (KB of those modules).
+    cmcr_unity_todo() {
+      local i P X
+      TODO=(); NEED=0
+      for ((i = 0; i < ${#MODS[@]}; i++)); do
+        P="$(cmcr_unity_need "${MODS[$i]}")"
+        [ -n "$P" ] || continue
+        while IFS= read -r X; do [ -z "$X" ] || TODO[${#TODO[@]}]="$X"; done <<< "$P"
+        NEED=$((NEED + MODKB[$i]))
+      done
+    }
+    cmcr_unity_writable() {
+      [ -w "$1" ] && return 0
+      echo "✘ Konto $(id -un) nie może zapisywać w $1 (właściciel: $(stat -f %Su "$1" 2>/dev/null)) – Unity Hub nie zainstaluje tam edytora. Zmień właściciela, np. w Poleceniach jako root: chown -R $(id -un):admin \"$1\"" >&2
+      exit 1
+    }
+    # Runs Hub with the arguments, then looks on the disk for what it was to install.
+    cmcr_unity_run_hub() {
+      cmcr_phase download 0 "$ED"
+      "$HUB" -- --headless "$@" --errors </dev/null
+      RC=$?
+      cmcr_phase work
+      if [ ! -x "$ED/Unity.app/Contents/MacOS/Unity" ]; then
+        echo "✘ Unity Hub zakończył pracę (kod $RC), ale w $ED nie ma edytora Unity $V." >&2
+        exit 1
+      fi
+      if [ $RC -ne 0 ] && ! codesign --verify --strict "$ED/Unity.app" 2>/dev/null; then
+        echo "✘ Unity Hub zakończył się kodem $RC, a edytor w $ED jest niepełny (podpis Unity.app się nie zgadza). Usuń ten folder i spróbuj ponownie." >&2
+        exit 1
+      fi
+      cmcr_unity_read
+      MISS=""
+      for M in ${MODS[@]+"${MODS[@]}"}; do
+        P="$(cmcr_unity_need "$M")"
+        [ -z "$P" ] || MISS="$MISS $(printf '%s' "$P" | tr '\n' ' ')"
+      done
+      MISS="$(printf '%s' "$MISS" | sed 's/  */ /g; s/ $//')"
+      if [ -n "$MISS" ]; then
+        echo "✘ Unity $V jest, ale brakuje:$MISS (kod Unity Hub $RC) – ponowna instalacja doinstaluje brakujące części." >&2
+        exit 1
+      fi
+    }
+    """#
+
     public static func unityHub(_ arguments: [String]) -> RemoteScript {
         RemoteScript(#"""
         \#(unityHubFind)
@@ -723,30 +882,10 @@ public enum Scripts {
         ARCH=x86_64; [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && ARCH=arm64
         ED="$IP/$V"; MARK="$ED/.cmcr-installed"; MODLIST="$CMCR_TMP/unity-modules.tsv"
         \#(unityCompleteness)
-        cmcr_unity_gb() { awk -v k="$1" 'BEGIN {printf "%.1f", k / 1048576}'; }
-        # Stops unless the volume of the install folder keeps a reserve: $1 KB (download and unpacked files; 0 = size
-        # unknown, no check) plus 10% of the volume, at least 10 GB, must be free.
-        cmcr_unity_room() {
-          [ "$1" -gt 0 ] 2>/dev/null || return 0
-          local d="$IP" total free reserve
-          while [ ! -d "$d" ]; do d="$(dirname "$d")"; done
-          set -- "$1" $(df -Pk "$d" 2>/dev/null | awk 'NR == 2 {print $2, $4}')
-          total="${2:-0}"; free="${3:-}"
-          [ -n "$free" ] || return 0
-          reserve=$((total / 10)); [ "$reserve" -ge 10485760 ] || reserve=10485760
-          [ "$free" -lt $(($1 + reserve)) ] || return 0
-          echo "✘ Za mało miejsca na dysku: wolne $(cmcr_unity_gb "$free") GB, potrzeba ok. $(cmcr_unity_gb "$1") GB (pobranie i rozpakowanie) i $(cmcr_unity_gb "$reserve") GB zapasu (10% dysku, co najmniej 10 GB). Nic nie zainstalowano." >&2
-          exit 1
-        }
-        TODO=(); NEED=0
+        \#(unityInstallSteps)
         if cmcr_unity_editor_ok; then
           cmcr_unity_read
-          for ((i = 0; i < ${#MODS[@]}; i++)); do
-            P="$(cmcr_unity_need "${MODS[$i]}")"
-            [ -n "$P" ] || continue
-            while IFS= read -r X; do [ -z "$X" ] || TODO[${#TODO[@]}]="$X"; done <<< "$P"
-            NEED=$((NEED + MODKB[$i]))
-          done
+          cmcr_unity_todo
           if [ ${#TODO[@]} -eq 0 ]; then
             [ -f "$MARK" ] || cmcr_unity_mark
             echo "✔ Unity $V jest już zainstalowany${MODS[0]+ (moduły: ${MODS[*]})} – pominięto."
@@ -759,10 +898,7 @@ public enum Scripts {
           NEED=$EDKB; for K in ${MODKB[@]+"${MODKB[@]}"}; do NEED=$((NEED + K)); done
           cmcr_unity_room "$NEED"
           D="$IP"; while [ ! -d "$D" ]; do D="$(dirname "$D")"; done
-          if [ ! -w "$D" ]; then
-            echo "✘ Konto $(id -un) nie może zapisywać w $D (właściciel: $(stat -f %Su "$D" 2>/dev/null)) – Unity Hub nie zainstaluje tam edytora. Zmień właściciela, np. w Poleceniach jako root: chown -R $(id -un):admin \"$D\"" >&2
-            exit 1
-          fi
+          cmcr_unity_writable "$D"
           if [ -d "$ED" ]; then
             echo "Uwaga: w $ED jest niepełna instalacja Unity $V (przerwana?) – Unity Hub zainstaluje edytor ponownie. Gdyby się nie udało, usuń ten folder i spróbuj jeszcze raz."
           fi
@@ -774,41 +910,56 @@ public enum Scripts {
         for M in ${TODO[@]+"${TODO[@]}"}; do set -- "$@" -m "$M"; done
         [ ${#TODO[@]} -gt 0 ] && set -- "$@" --childModules
         echo "→ Unity Hub ($ARCH): $*"
-        "$HUB" -- --headless "$@" --errors </dev/null
-        RC=$?
-        if [ ! -x "$ED/Unity.app/Contents/MacOS/Unity" ]; then
-          echo "✘ Unity Hub zakończył pracę (kod $RC), ale w $ED nie ma edytora Unity $V." >&2
-          exit 1
-        fi
-        if [ $RC -ne 0 ] && ! codesign --verify --strict "$ED/Unity.app" 2>/dev/null; then
-          echo "✘ Unity Hub zakończył się kodem $RC, a edytor w $ED jest niepełny (podpis Unity.app się nie zgadza). Usuń ten folder i spróbuj ponownie." >&2
-          exit 1
-        fi
-        cmcr_unity_read
-        MISS=""
-        for M in ${MODS[@]+"${MODS[@]}"}; do
-          P="$(cmcr_unity_need "$M")"
-          [ -z "$P" ] || MISS="$MISS $(printf '%s' "$P" | tr '\n' ' ')"
-        done
-        MISS="$(printf '%s' "$MISS" | sed 's/  */ /g; s/ $//')"
-        if [ -n "$MISS" ]; then
-          echo "✘ Unity $V jest, ale brakuje:$MISS (kod Unity Hub $RC) – ponowna instalacja doinstaluje brakujące części." >&2
-          exit 1
-        fi
+        cmcr_unity_run_hub "$@"
         cmcr_unity_mark
         [ $RC -eq 0 ] || echo "Uwaga: Unity Hub zakończył się kodem $RC, ale edytor i moduły są na miejscu."
         echo "✔ Unity $V ($ARCH) w $ED${MODS[0]+, moduły: ${MODS[*]}}"
         """#)
     }
 
-    /// Adds modules to an editor that is already installed; a line (6000.6) means its newest version on the Mac.
-    public static func unityInstallModules(version: String, modules: [String]) -> RemoteScript {
-        let args = (modules.flatMap { ["-m", $0] } + ["--childModules"]).map(shQuote).joined(separator: " ")
-        return RemoteScript(#"""
+    /// Adds modules to an editor that is already installed; a line (6000.6) means its newest version on the Mac. With the
+    /// same care as `unityInstallEditor`: what is there already is skipped, a module the editor does not know is refused,
+    /// the disk must have room (`diskNeed`: only the modules' sizes count) and the result is looked up on the disk.
+    public static func unityInstallModules(version: String, modules: [String], diskNeed: UnityDiskNeed? = nil) -> RemoteScript {
+        RemoteScript(#"""
         \#(unityHubFind)
         \#(unityEditorsFolder)
         \#(unityInstalledVersion(version))
-        "$HUB" -- --headless 'install-modules' '--version' "$V" \#(args) --errors </dev/null
+        CS=""
+        MODS=(\#(modules.map(shQuote).joined(separator: " ")))
+        MODKB=(\#(modules.map { String(diskNeed?.modulesKB[$0] ?? 0) }.joined(separator: " ")))
+        ED="$IP/$V"; MARK="$ED/.cmcr-installed"; MODLIST="$CMCR_TMP/unity-modules.tsv"
+        \#(unityCompleteness)
+        \#(unityInstallSteps)
+        if [ ! -x "$ED/Unity.app/Contents/MacOS/Unity" ]; then
+          echo "✘ Na tym komputerze nie ma edytora Unity $V (w $IP) – najpierw „Zainstaluj edytor”." >&2; exit 2
+        fi
+        if ! cmcr_unity_editor_ok; then
+          echo "✘ Edytor Unity $V w $ED jest niepełny (przerwana instalacja?) – użyj „Zainstaluj edytor”: zainstaluje go ponownie razem z modułami." >&2; exit 1
+        fi
+        [ ${#MODS[@]} -gt 0 ] || { echo "✘ Nie wybrano modułów." >&2; exit 2; }
+        cmcr_unity_read
+        # Hub's list of the editor's modules, when there is one, is the last word on what exists for it.
+        if [ -s "$MODLIST" ]; then
+          for M in "${MODS[@]}"; do
+            cut -f 1 "$MODLIST" | grep -qxF -- "$M" && continue
+            echo "✘ Unity $V nie ma modułu $M. Dostępne: $(awk -F'\t' '$2 == "" { l = l (l == "" ? "" : ", ") $1 } END { print l }' "$MODLIST"). Nic nie zainstalowano." >&2; exit 2
+          done
+        fi
+        cmcr_unity_todo
+        if [ ${#TODO[@]} -eq 0 ]; then
+          echo "✔ Unity $V ma już te moduły: ${MODS[*]} – pominięto."; exit 0
+        fi
+        echo "→ Unity $V, do zainstalowania: ${TODO[*]}"
+        cmcr_unity_room "$NEED"
+        cmcr_unity_writable "$ED"
+        set -- install-modules --version "$V"
+        for M in "${TODO[@]}"; do set -- "$@" -m "$M"; done
+        set -- "$@" --childModules
+        echo "→ Unity Hub: $*"
+        cmcr_unity_run_hub "$@"
+        [ $RC -eq 0 ] || echo "Uwaga: Unity Hub zakończył się kodem $RC, ale moduły są na miejscu."
+        echo "✔ Unity $V w $ED, moduły: ${MODS[*]}"
         """#)
     }
 
@@ -832,6 +983,7 @@ public enum Scripts {
           if [ -x "$J/bin/java" ]; then export JAVA_HOME="$J"; break; fi
         done
         echo "→ $SDKM ${JAVA_HOME:+(JAVA_HOME=$JAVA_HOME)}"
+        cmcr_phase download 0 "$BASE/SDK"
         yes | "$SDKM" --sdk_root="$BASE/SDK" \#(packages.map(shQuote).joined(separator: " "))
         """#)
     }
@@ -896,8 +1048,9 @@ public enum Scripts {
     ///   account that does not exist is refused before anything is written; a bare uid without an account only
     ///   counts for a folder of that uid (a deleted account's folder, as the remote browser passes its owner).
     /// - `{console}` with nobody logged in stops with code 3; a missing home folder is never created.
+    /// - `existing: .keep` (lesson materials) leaves every file the student has; see `keepItems`.
     public static func pushFinalize(remoteTar: String, destination: String, owner: String, mode: String,
-                                    asRoot: Bool) -> RemoteScript {
+                                    asRoot: Bool, existing: ExistingFiles = .replace) -> RemoteScript {
         RemoteScript(#"""
         TAR=\#(shQuote(remoteTar)); DEST=\#(shQuote(destination)); OWNER=\#(shQuote(owner)); MODE=\#(shQuote(dirSafeMode(mode)))
         cmcr_on_exit '\#(dropUpload)'
@@ -971,52 +1124,7 @@ public enum Scripts {
         tar -xf "$TAR" --no-same-owner -C "$STAGE/new"; X=$?
         \#(dropUpload)
         [ $X = 0 ] || { echo "✘ Nie udało się rozpakować przesłanych plików" >&2; exit 2; }
-        RC=0; DONE=()
-        for item in "$STAGE/new"/* "$STAGE/new"/.[!.]* "$STAGE/new"/..?*; do
-          [ -e "$item" ] || [ -L "$item" ] || continue
-          n="$(basename "$item")"; t="./$n"
-          # An item whose owner or mode cannot be set is not put in place: it would stay root's in the student's
-          # folder (with "Bez zmian" the student could not edit it).
-          if [ -n "$OWNER" ] && ! chown -R "$OWNER" "$item"; then
-            echo "✘ Nie udało się ustawić właściciela „${OWNER}” dla $n – nie zapisano go w $DEST." >&2; RC=1; continue
-          fi
-          if [ -n "$MODE" ] && ! chmod -R "$MODE" "$item"; then
-            echo "✘ Nie udało się ustawić uprawnień $MODE dla $n – nie zapisano go w $DEST." >&2; RC=1; continue
-          fi
-          case "$n" in *.app) xattr -dr com.apple.quarantine "$item" 2>/dev/null ;; esac
-          if [ -d "$item" ] && [ ! -L "$item" ] && [ -d "$t" ] && [ ! -L "$t" ] && [ "${n%.app}" = "$n" ]; then
-            # Merged from inside the existing folder, so a folder swapped for a link meanwhile is not followed
-            # (ditto never follows links in the destination and replaces files rather than writing into them).
-            ( { cd -P -- "$t" 2>/dev/null && [ "$(stat -f %d:%i ..)" = "$HERE" ]; } || exit 1
-              ditto "$item" . || exit 1
-              if [ -n "$OWNER" ]; then chown "$OWNER" . || exit 4; fi
-              if [ -n "$MODE" ]; then chmod "$MODE" . || exit 4; fi ); X=$?
-            case $X in
-              0) ;;
-              4) echo "✘ $DEST/$n: zawartość skopiowana, ale nie udało się ustawić właściciela ($OWNER) lub uprawnień ($MODE) folderu." >&2
-                 RC=1; continue ;;
-              *) echo "✘ Kopiowanie $n do $DEST nie powiodło się" >&2; RC=1; continue ;;
-            esac
-          else
-            if [ -e "$t" ] || [ -L "$t" ]; then
-              if ! /bin/mv "$t" "$STAGE/old/$n" 2>/dev/null; then
-                echo "✘ Nie można zastąpić $DEST/$n" >&2
-                case "$n" in *.app) echo "  Jeśli aplikacja nie jest uruchomiona: włącz „Daj użytkownikom zdalnym pełny dostęp do dysku” (Ustawienia systemowe › Ogólne › Udostępnianie › ⓘ przy „Zdalne logowanie”)." >&2 ;; esac
-                RC=1; continue
-              fi
-            fi
-            # -h: a link put in place of the old item meanwhile is replaced, not entered.
-            if ! /bin/mv -h "$item" "$t"; then
-              if [ -e "$STAGE/old/$n" ] || [ -L "$STAGE/old/$n" ]; then /bin/mv -h "$STAGE/old/$n" "$t" 2>/dev/null; fi
-              echo "✘ Nie można zapisać $DEST/$n" >&2; RC=1; continue
-            fi
-          fi
-          DONE+=("$t")
-          echo "✔ $DEST/$n"
-        done
-        rm -rf "$STAGE"
-        if [ ${#DONE[@]} -gt 0 ]; then echo "---"; ls -ld "${DONE[@]}"; fi
-        exit $RC
+        \#(placeItems(existing))
         """#, asRoot: asRoot)
     }
 
@@ -1072,6 +1180,32 @@ public enum Scripts {
           exit "${CMCR_RCS[1]}"
         fi
         COPYFILE_DISABLE=1 tar -cf - ${CMCR_EXCL[@]+"${CMCR_EXCL[@]}"} .
+        """#, asRoot: asRoot)
+    }
+
+    /// How much `pullArchive` with the same options would copy: `CMCR-SIZE <KB>` (the files' own sizes, not what they
+    /// take on the iMac's disk, where it can tell). Only reads; the same refusal of planted links.
+    public static func folderSize(source: String, asRoot: Bool, skipUnityCaches: Bool) -> RemoteScript {
+        RemoteScript(#"""
+        SRC=\#(shQuote(source))
+        cmcr_require_console "$SRC"
+        SRC="${SRC//\{console\}/$CONSOLE_USER}"; SRC="${SRC/#\~/$HOME}"
+        [ -d "$SRC" ] || { echo "Brak folderu: $SRC" >&2; exit 2; }
+        cmcr_pin_dir "$SRC" || { echo "Brak dostępu do folderu: $SRC" >&2; exit 2; }
+        A=A; du -skA /dev/null >/dev/null 2>&1 || A=""
+        kb() { du -sk$A "$1" 2>/dev/null | awk 'END {print $1 + 0}'; }
+        TOTAL="$(kb .)"
+        if [ \#(skipUnityCaches ? 1 : 0) = 1 ]; then
+          while IFS= read -r -d '' ps; do
+            p="${ps%/ProjectSettings}"
+            [ -d "$p/Assets" ] && [ ! -L "$p/Assets" ] || continue
+            for c in \#(CollectOptions.unityCacheFolders.joined(separator: " ")); do
+              [ -e "$p/$c" ] && [ ! -L "$p/$c" ] && TOTAL=$((TOTAL - $(kb "$p/$c")))
+            done
+          done < <(find . -type d -name ProjectSettings -print0 2>/dev/null)
+        fi
+        [ "$TOTAL" -gt 0 ] || TOTAL=0
+        echo "CMCR-SIZE $TOTAL"
         """#, asRoot: asRoot)
     }
 
@@ -1330,11 +1464,14 @@ public enum Scripts {
     """#
 
     /// Power actions run detached (the SSH session ends first). A restart first arms the FileVault unlock
-    /// (`cmcr_arm_authrestart`, see `fileVaultArmFunction`).
-    public static func power(_ action: PowerAction) -> RemoteScript {
+    /// (`cmcr_arm_authrestart`, see `fileVaultArmFunction`). A restart or shutdown is refused while a long installation is
+    /// going on (`installGuard`), unless the teacher chose `evenDuringInstall`.
+    public static func power(_ action: PowerAction, evenDuringInstall: Bool = false) -> RemoteScript {
+        let installGuard = evenDuringInstall ? "" : installGuard(action)
         switch action {
         case .restart:
             return RemoteScript(#"""
+            \#(installGuard)
             \#(fileVaultArmFunction)
             cmcr_arm_authrestart "przy tym restarcie"
             echo 'Ponowne uruchamianie za 2 s…'
@@ -1342,6 +1479,7 @@ public enum Scripts {
             """#, asRoot: true)
         case .shutdown:
             return RemoteScript(#"""
+            \#(installGuard)
             if [ "$(fdesetup isactive 2>/dev/null)" = "true" ]; then
               echo "⚠︎ FileVault jest włączony: po włączeniu iMac poczeka na odblokowanie hasłem przy komputerze." >&2
             fi

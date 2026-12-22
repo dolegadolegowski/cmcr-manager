@@ -241,25 +241,37 @@ struct ConfirmRequest: Identifiable {
     let message: String
     let button: String
     var destructive = true
+    /// What exactly is done, one line each (e.g. program, versions, Macs): a scrolling list under the message.
+    var details: [String] = []
     /// Macs the action affects, listed in the confirmation sheet. nil = the current action targets; an empty
     /// list means the question is not about Macs (a plain alert is shown).
     var targets: [Machine]?
     /// Starts with "Pomiń komputery z zalogowanym użytkownikiem" switched on (a retry of a batch that skipped them).
     var skipLoggedIn = false
     let action: () -> Void
+    /// More Macs than the teacher selected, offered as a choice in the sheet.
+    var wider: Wider?
+
+    struct Wider {
+        let narrowLabel: String
+        let label: String
+        let targets: [Machine]
+        let action: () -> Void
+    }
 }
 
 extension View {
     /// Asks before running `request.action`: a sheet listing the affected Macs and their logged-in users, or a
-    /// plain alert for questions that do not concern Macs.
-    func confirmation(_ request: Binding<ConfirmRequest?>) -> some View {
-        modifier(ConfirmationModifier(request: request))
+    /// plain alert for questions that do not concern Macs. `onClose` runs once the question is off the screen.
+    func confirmation(_ request: Binding<ConfirmRequest?>, onClose: (() -> Void)? = nil) -> some View {
+        modifier(ConfirmationModifier(request: request, onClose: onClose))
     }
 }
 
 private struct ConfirmationModifier: ViewModifier {
     @EnvironmentObject var model: AppModel
     @Binding var request: ConfirmRequest?
+    let onClose: (() -> Void)?
 
     func targets(_ r: ConfirmRequest) -> [Machine] { r.targets ?? model.actionTargets }
 
@@ -269,9 +281,9 @@ private struct ConfirmationModifier: ViewModifier {
             set: { if $0 == nil { request = nil } })
         let alert = Binding<Bool>(
             get: { request.map { targets($0).isEmpty } ?? false },
-            set: { if !$0 { request = nil } })
+            set: { if !$0 { request = nil; onClose?() } })
         content
-            .sheet(item: sheet) { r in
+            .sheet(item: sheet, onDismiss: onClose) { r in
                 ConfirmSheet(request: r, targets: targets(r)) { request = nil }
                     .environmentObject(model)
             }
@@ -289,17 +301,21 @@ private struct ConfirmationModifier: ViewModifier {
 struct ConfirmSheet: View {
     @EnvironmentObject var model: AppModel
     let request: ConfirmRequest
-    let targets: [Machine]
+    let narrowTargets: [Machine]
     let close: () -> Void
     @ViewState private var skipLoggedIn: Bool
+    /// `ConfirmRequest.wider` was chosen.
+    @ViewState private var takesWider = false
     @ViewState private var acknowledged = false
 
     init(request: ConfirmRequest, targets: [Machine], close: @escaping () -> Void) {
         self.request = request
-        self.targets = targets
+        narrowTargets = targets
         self.close = close
         _skipLoggedIn = ViewState(initialValue: request.skipLoggedIn)
     }
+
+    var targets: [Machine] { takesWider ? request.wider?.targets ?? narrowTargets : narrowTargets }
 
     /// From this many Macs on, a destructive action needs an explicit "Rozumiem".
     static let acknowledgeFrom = 5
@@ -326,6 +342,30 @@ struct ConfirmSheet: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            }
+            if let wider = request.wider {
+                Picker("Na których komputerach", selection: $takesWider) {
+                    Text(wider.narrowLabel).tag(false)
+                    Text(wider.label).tag(true)
+                }
+                .pickerStyle(.radioGroup)
+                // „Rozumiem” was about the other number of Macs.
+                .onChange(of: takesWider) { _, _ in acknowledged = false }
+            }
+            if !request.details.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(request.details.enumerated()), id: \.offset) { _, line in
+                            Text(line).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .font(.callout)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                }
+                .frame(height: min(180, CGFloat(request.details.count) * 40 + 16))
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text("Działanie obejmie \(Polish.computers(effective.count)):")
@@ -406,7 +446,7 @@ struct ConfirmSheet: View {
 
     func confirm() {
         let skip = skipLoggedIn ? Set(withUser.map(\.id)) : []
-        let action = request.action
+        let action = takesWider ? request.wider?.action ?? request.action : request.action
         let confirmation = BatchConfirmation(button: request.button, destructive: request.destructive)
         close()
         model.perform(skipping: skip, reason: .loggedInUser, confirmation: confirmation, action)
@@ -547,6 +587,57 @@ struct BatchActions: View {
     }
 }
 
+/// Progress of a running batch, the same in the results box and in the Zadania header: while files are sent the bytes
+/// over the whole batch („Wysłano 1,2 GB z 3,6 GB (33%) · łącznie 38,4 MB/s…”), otherwise the finished computers.
+struct BatchProgress: View {
+    @ObservedObject var batch: Batch
+
+    var body: some View {
+        if let totals = batch.transferTotals, let summary = batch.transferSummary {
+            ProgressView(value: totals.fraction)
+                .accessibilityLabel("Postęp wysyłania")
+            Text(summary)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .lineLimit(2)
+        } else {
+            ProgressView(value: Double(batch.completed), total: Double(max(1, batch.jobs.count)))
+                .accessibilityLabel("Postęp: \(batch.completed) z \(batch.jobs.count)")
+        }
+    }
+}
+
+/// What a running job does now, the same in the results box and in the Zadania table: a bar with „45 MB z 120 MB · 38% ·
+/// 11 MB/s · ok. 7 s” while its files are sent, otherwise the last line of its output (`Job.runningDisplay`).
+struct JobRunningLabel: View {
+    @ObservedObject var job: Job
+
+    var body: some View {
+        let shown = job.runningDisplay
+        HStack(spacing: 6) {
+            if let fraction = shown.fraction {
+                ProgressView(value: fraction)
+                    .controlSize(.small)
+                    .frame(width: 90)
+            }
+            Text(shown.text)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .monospacedDigit()
+        }
+        .help(shown.text)
+    }
+}
+
+extension Job {
+    /// The row of this Mac for VoiceOver: name, state and the progress or the result.
+    var accessibilityText: String {
+        [machine.name, state.label, state == .running ? runningDisplay.text : summary]
+            .filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+}
+
 struct BatchResultsView: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject var batch: Batch
@@ -565,10 +656,7 @@ struct BatchResultsView: View {
                     HStack(spacing: 10) { controls }
                 }
             }
-            if !batch.finished {
-                ProgressView(value: Double(batch.completed), total: Double(max(1, batch.jobs.count)))
-                    .accessibilityLabel("Postęp: \(batch.completed) z \(batch.jobs.count)")
-            }
+            if !batch.finished { BatchProgress(batch: batch) }
             LazyVStack(alignment: .leading, spacing: 4) {
                 ForEach(batch.jobs) { job in
                     JobRow(job: job, expanded: Binding(
@@ -635,11 +723,16 @@ struct JobRow: View {
                         .fixedSize()
                         .frame(minWidth: 70, alignment: .leading)
                     CollectProgressOr(jobID: job.id, running: job.state == .running) {
-                        Text(job.state == .running ? job.lastLine : job.summary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .foregroundStyle(job.state == .failed ? Color.red : Color.secondary)
-                            .help(job.state == .running ? job.lastLine : job.summary)
+                        if job.state == .running {
+                            JobRunningLabel(job: job)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text(job.summary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .foregroundStyle(job.state == .failed ? Color.red : Color.secondary)
+                                .help(job.summary)
+                        }
                     }
                     Spacer()
                     if let duration = job.duration {
@@ -652,7 +745,7 @@ struct JobRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(job.machine.name), \(job.state.label), \(job.summary)")
+            .accessibilityLabel(job.accessibilityText)
             .accessibilityHint(expanded ? "Zwija wynik" : "Rozwija wynik")
             if expanded {
                 JobLogView(job: job)

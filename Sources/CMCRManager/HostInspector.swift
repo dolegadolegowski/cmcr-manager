@@ -123,9 +123,8 @@ struct HostInspector: View {
 
             Section("Działania") {
                 InspectorAction(title: "Podgląd ekranu", icon: "eye",
-                                help: "Pokaż ekran tego komputera na żywo (bez sterowania)") {
-                    model.selection = [m.id]
-                    model.section = .screens
+                                help: "Pokaż ekran tego komputera na żywo w osobnym oknie (bez sterowania)") {
+                    model.showScreens([m.id])
                 }
                 InspectorAction(title: "Steruj ekranem", icon: "rectangle.on.rectangle",
                                 help: "Otwórz aplikację Udostępnianie ekranu i przejmij mysz i klawiaturę") { model.openScreenSharing(m) }

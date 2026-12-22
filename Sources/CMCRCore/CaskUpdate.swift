@@ -1,7 +1,8 @@
 import Foundation
 
 /// An application installed as a Homebrew cask that CMCR updates with its own action (Aktualizacje › Aktualizacje
-/// aplikacji, `cmcrctl cask-update`): Android Studio first, other casks later (`Scripts.caskUpgrade`).
+/// aplikacji, `cmcrctl cask-update`, `Scripts.caskUpgrade`): Android Studio, known here, and every other program
+/// Homebrew has on the iMacs, described by the check of the Mac itself (`CaskProgram`, CaskPrograms.swift).
 ///
 /// A plain `brew upgrade` is not enough for such apps: casks with their own updater (`auto_updates`) are skipped by
 /// it, Homebrew's metadata is not refreshed with HOMEBREW_NO_AUTO_UPDATE, the ~1.5 GB download prints nothing over ssh
@@ -12,16 +13,20 @@ public struct CaskApp: Sendable, Equatable, Hashable {
     public var token: String
     /// The bundle in /Applications, e.g. `Android Studio.app`.
     public var appName: String
-    /// CFBundleIdentifier, for the „Zakończ” Apple Event.
+    /// Further bundles of the same cask in /Applications: any of them open counts as the program being open.
+    public var moreApps: [String] = []
+    /// CFBundleIdentifier, for the „Zakończ” Apple Event; empty for a program that is never closed.
     public var bundleID: String
     /// Name shown in messages.
     public var title: String
     /// Approximate download size in GB, for the confirmation („każdy komputer pobierze ok. 1,5 GB”).
     public var downloadGB: Double
 
-    public init(token: String, appName: String, bundleID: String, title: String, downloadGB: Double) {
+    public init(token: String, appName: String, moreApps: [String] = [], bundleID: String = "", title: String,
+                downloadGB: Double = 0) {
         self.token = token
         self.appName = appName
+        self.moreApps = moreApps
         self.bundleID = bundleID
         self.title = title
         self.downloadGB = downloadGB
@@ -30,6 +35,16 @@ public struct CaskApp: Sendable, Equatable, Hashable {
     public static let androidStudio = CaskApp(token: "android-studio", appName: "Android Studio.app",
                                               bundleID: "com.google.android.studio", title: "Android Studio",
                                               downloadGB: 1.5)
+
+    /// Owner's decision: only Android Studio may be closed at a student's (after its own confirmation, only for the
+    /// accounts named there) or taken over from an installation without Homebrew. Every other program that somebody has
+    /// open is skipped; `Scripts.caskUpgrade` ignores the quit policy for it.
+    public var mayBeClosed: Bool { token == Self.androidStudio.token }
+
+    /// The name in messages: „Android Studio” (neuter: „jest otwarte”) or „Program Firefox” („jest otwarty”).
+    public var subject: String { mayBeClosed ? title : "Program \(title)" }
+    var genitive: String { mayBeClosed ? title : "programu \(title)" }
+    var accusative: String { mayBeClosed ? title : "program \(title)" }
 
     /// Casks the app and cmcrctl know by token.
     public static let known: [CaskApp] = [.androidStudio]
@@ -63,7 +78,8 @@ public struct CaskApp: Sendable, Equatable, Hashable {
     }
 
     public var isValid: Bool {
-        Self.isValidToken(token) && Self.isValidAppName(appName) && Self.isValidBundleID(bundleID)
+        Self.isValidToken(token) && Self.isValidAppName(appName) && moreApps.allSatisfy(Self.isValidAppName)
+            && (Self.isValidBundleID(bundleID) || (bundleID.isEmpty && !mayBeClosed))
     }
 }
 
@@ -118,6 +134,9 @@ public struct CaskUpgradeLimits: Sendable, Equatable {
     public var termWaitSeconds = 15
 
     public init() {}
+
+    /// Limits for `app`: other programs are much smaller than Android Studio.
+    public init(for app: CaskApp) { if !app.mayBeClosed { minFreeGB = 5 } }
 }
 
 extension ScriptCode {
@@ -200,21 +219,27 @@ public struct CaskStatus: Sendable, Equatable {
         return Self.compare(installed, latest) == .orderedAscending
     }
 
-    public static func compare(_ a: String, _ b: String) -> ComparisonResult {
+    /// The numeric parts before „,”; nil when a version cannot be compared this way.
+    static func numericOrder(_ a: String, _ b: String) -> ComparisonResult? {
         func parts(_ v: String) -> [Int]? {
             let core = v.split(separator: ",", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? v
             let p = core.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
             guard !p.isEmpty, p.allSatisfy({ $0 != nil }) else { return nil }
             return p.map { $0! }
         }
-        if a == b { return .orderedSame }
-        guard let x = parts(a), let y = parts(b) else { return .orderedAscending }
+        guard let x = parts(a), let y = parts(b) else { return nil }
         for i in 0..<max(x.count, y.count) {
             let l = i < x.count ? x[i] : 0, r = i < y.count ? y[i] : 0
             if l != r { return l < r ? .orderedAscending : .orderedDescending }
         }
+        return .orderedSame
+    }
+
+    public static func compare(_ a: String, _ b: String) -> ComparisonResult {
+        if a == b { return .orderedSame }
         // Same numbers, different suffix after the comma: Homebrew sees a new version.
-        return a == b ? .orderedSame : .orderedAscending
+        guard let order = numericOrder(a, b), order != .orderedSame else { return .orderedAscending }
+        return order
     }
 
     /// One line for the app's row and cmcrctl (values from the Mac escaped).
@@ -272,13 +297,14 @@ public enum CaskUpdateText {
     }
 
     /// The marker of the line `Scripts.caskUpgrade` prints when the app is open: „↷ Android Studio jest otwarte u:
-    /// jan, ola – …”. Account names listed by the script are letters, digits and `._-` only.
-    public static let openMarker = " jest otwarte u: "
+    /// jan, ola – …”, „↷ Program Firefox jest otwarty u: jan – …”. Account names listed by the script are letters,
+    /// digits and `._-` only.
+    public static let openMarkers = [" jest otwarte u: ", " jest otwarty u: "]
 
     /// Accounts with the app open, from the output of a run that ended with `ScriptCode.caskAppRunning`.
     public static func openUsers(in output: String) -> [String] {
         for line in output.split(whereSeparator: \.isNewline) where line.hasPrefix("↷ ") {
-            guard let r = line.range(of: openMarker) else { continue }
+            guard let r = openMarkers.compactMap({ line.range(of: $0) }).first else { continue }
             let rest = line[r.upperBound...]
             let list = rest.range(of: " – ").map { rest[..<$0.lowerBound] } ?? rest
             return list.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }

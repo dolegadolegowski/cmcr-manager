@@ -275,7 +275,7 @@ struct PowerRequest: Identifiable {
     /// Starts the confirmed action. Every target is handed to the batch: Macs left out because a student is logged in
     /// become skipped jobs, and the batch remembers the confirmation, so „Powtórz na nieudanych” asks again.
     @MainActor
-    func start(model: AppModel, classroom: ClassroomModel, skipLoggedIn: Bool) {
+    func start(model: AppModel, classroom: ClassroomModel, skipLoggedIn: Bool, evenDuringInstall: Bool = false) {
         let skip = skipLoggedIn ? Set(machines.filter { !model.status($0).loggedInUsers.isEmpty }.map(\.id)) : []
         let confirmation = BatchConfirmation(button: verb, destructive: isDestructive)
         model.perform(skipping: skip, reason: .loggedInUser, confirmation: confirmation) {
@@ -288,7 +288,8 @@ struct PowerRequest: Identifiable {
                 model.runScript("Wylogowanie użytkownika", on: machines, section: .power) { _ in Scripts.logoutUser() }
             case .sleep, .restart, .shutdown:
                 guard let action else { return }
-                classroom.delayedPower(model, action, minutes: delay, warning: warning(for: action), machines)
+                classroom.delayedPower(model, action, minutes: delay, warning: warning(for: action),
+                                       evenDuringInstall: evenDuringInstall, machines)
             }
         }
     }
@@ -312,6 +313,7 @@ struct PowerConfirmSheet: View {
     let request: PowerRequest
     @ViewState private var skipLoggedIn = false
     @ViewState private var understood = false
+    @ViewState private var evenDuringInstall = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -345,6 +347,10 @@ struct PowerConfirmSheet: View {
             }
             if loggedIn > 0 {
                 Toggle("Pomiń komputery z zalogowanym uczniem (\(loggedIn))", isOn: $skipLoggedIn)
+            }
+            if request.kind == .restart || request.kind == .shutdown {
+                Toggle("Także tam, gdzie trwa instalacja", isOn: $evenDuringInstall)
+                    .help("Bez zaznaczenia komputer, na którym trwa instalacja (Unity, Homebrew, instalator z adresu), zostaje włączony. Przerwana w połowie instalacja może zostawić uszkodzony lub brakujący program.")
             }
             if needsAcknowledgement {
                 Toggle("Rozumiem, że niezapisane prace uczniów przepadną", isOn: $understood)
@@ -474,6 +480,6 @@ struct PowerConfirmSheet: View {
 
     func perform() {
         guard !effective.isEmpty else { return }
-        request.start(model: model, classroom: classroom, skipLoggedIn: skipLoggedIn)
+        request.start(model: model, classroom: classroom, skipLoggedIn: skipLoggedIn, evenDuringInstall: evenDuringInstall)
     }
 }

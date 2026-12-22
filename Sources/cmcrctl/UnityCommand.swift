@@ -1,7 +1,7 @@
 import CMCRCore
 import Foundation
 
-/// `cmcrctl unity latest|list|install`: Unity editors through Unity Hub on the iMacs (Hub CLI, headless).
+/// `cmcrctl unity latest|list|install|modules`: Unity editors through Unity Hub on the iMacs (Hub CLI, headless).
 /// The version is resolved here, once, so a line (6000.6) means the same release on every iMac.
 @MainActor
 enum UnityCLI {
@@ -14,17 +14,24 @@ enum UnityCLI {
                                                 LINIA (6000.6) = jej najnowsza wersja, ta sama na wszystkich;
                                                 komputer, który ją ma, jest pomijany (brakujące moduły są
                                                 doinstalowywane); najpierw sprawdza wolne miejsce na dysku
+      cmcrctl unity modules WERSJA|LINIA KOMP --modules android,ios
+                                                moduły do zainstalowanego edytora; LINIA = jej najnowsza wersja
+                                                na danym komputerze
+                                                install i modules działają dalej mimo zerwanego połączenia
+                                                (to samo polecenie dołącza do trwającej instalacji), naraz
+                                                pobierają najwyżej 3 komputery (-j N: inna liczba)
     """
 
     nonisolated static let spec = ModuleSpec(values: ["--modules", "--changeset"], maxPositional: 3, parallel: true)
 
-    static let syntax = "Użycie: cmcrctl unity latest LINIA | list [KOMP] | install WERSJA|LINIA KOMP [--modules android,ios] [--changeset X]"
+    static let syntax = "Użycie: cmcrctl unity latest LINIA | list [KOMP] | install WERSJA|LINIA KOMP [--modules android,ios] [--changeset X] | modules WERSJA|LINIA KOMP --modules android,ios"
 
     static func run(_ a: ModuleArguments) async -> Int32 {
         switch a[0] {
         case "latest": return await latest(a)
         case "list": return await list(a)
         case "install": return await install(a)
+        case "modules": return await addModules(a)
         case nil: moduleUsageError(a.command, syntax)
         case let other?: moduleUsageError(a.command, "Nieznane polecenie unity \(other).\n" + syntax)
         }
@@ -42,6 +49,37 @@ enum UnityCLI {
         for option in ["--modules", "--changeset"] where a.value(option) != nil {
             moduleUsageError(a.command, "Opcja \(option) dotyczy tylko polecenia unity install.")
         }
+    }
+
+    static func moduleList(_ a: ModuleArguments) -> [String] {
+        let modules = (a.value("--modules") ?? "").split(whereSeparator: { $0 == "," || $0 == " " }).map(String.init)
+        if let bad = modules.first(where: { !UnityReleases.isModuleID($0) }) {
+            moduleUsageError(a.command, "--modules: „\(bad)” to nie identyfikator modułu Unity (np. android, ios, webgl, mac-il2cpp).")
+        }
+        return modules
+    }
+
+    static func runInstall(_ install: LongInstall, on targets: [Machine], _ a: ModuleArguments) async -> Int32 {
+        logAction(targets)
+        let codes = await runInstalls(targets, jobs: a.jobs, prefix: a.prefix, settings: settings, ssh: sshSettings, install)
+        return codes.allSatisfy { $0 == ExitCode.success } ? ExitCode.success : ExitCode.failure
+    }
+
+    /// Modules for an editor that is already on the Macs. The Release API gives only the sizes for the check of the disk;
+    /// without an answer that check is left out. The editor on the Mac decides which modules exist.
+    static func addModules(_ a: ModuleArguments) async -> Int32 {
+        guard a.positional.count >= 2, let raw = a[1] else { moduleUsageError(a.command, syntax) }
+        guard let input = UnityVersionInput(raw) else {
+            moduleUsageError(a.command, UnityReleaseError.invalidInput(raw).localizedDescription)
+        }
+        if a.value("--changeset") != nil { moduleUsageError(a.command, "Opcja --changeset dotyczy tylko polecenia unity install.") }
+        let modules = moduleList(a)
+        guard !modules.isEmpty else { moduleUsageError(a.command, "Podaj moduły, np. --modules android,ios.") }
+        let targets = ModuleHosts.changing(a[2], a.command)
+        let release = try? await UnityReleases.resolve(input, load: loader)
+        if release == nil { Console.err("Uwaga: nie udało się sprawdzić rozmiaru modułów w Unity Release API – instalacja bez kontroli miejsca na dysku.") }
+        return await runInstall(.unityModules(version: input.text, modules: modules, diskNeed: release?.diskNeed(modules: modules)),
+                                on: targets, a)
     }
 
     static func latest(_ a: ModuleArguments) async -> Int32 {
@@ -90,10 +128,7 @@ enum UnityCLI {
         guard let input = UnityVersionInput(raw) else {
             moduleUsageError(a.command, UnityReleaseError.invalidInput(raw).localizedDescription)
         }
-        let modules = (a.value("--modules") ?? "").split(whereSeparator: { $0 == "," || $0 == " " }).map(String.init)
-        if let bad = modules.first(where: { !UnityReleases.isModuleID($0) }) {
-            moduleUsageError(a.command, "--modules: „\(bad)” to nie identyfikator modułu Unity (np. android, ios, webgl, mac-il2cpp).")
-        }
+        let modules = moduleList(a)
         let changeset = a.value("--changeset")
         if let changeset, !UnityReleases.isChangeset(changeset) {
             moduleUsageError(a.command, "--changeset: oczekiwano 12 znaków szesnastkowych (np. 237b6593792b), podano „\(changeset)”.")
@@ -136,8 +171,7 @@ enum UnityCLI {
                 return ExitCode.failure
             }
         }
-        let script = Scripts.unityInstallEditor(version: version, modules: modules, changeset: cs, diskNeed: need)
-        return await runEach(targets, a, ssh: sshSettings) { _ in script }
+        return await runInstall(.unityEditor(version: version, modules: modules, changeset: cs, diskNeed: need), on: targets, a)
     }
 
     static func gb(_ bytes: Int64) -> String { String(format: "%.1f GB", Double(bytes) / 1_000_000_000) }

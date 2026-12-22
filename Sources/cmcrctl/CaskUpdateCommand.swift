@@ -1,52 +1,176 @@
 import CMCRCore
 import Foundation
 
-/// `cmcrctl cask-update check|install`: Android Studio (and later other Homebrew casks) updated like the app's
-/// Aktualizacje › Aktualizacje aplikacji › Android Studio (Scripts+CaskUpdates.swift).
+/// `cmcrctl cask-update check|install`: programs from Homebrew updated like in the app's Aktualizacje. Without `--all`
+/// and `--cask` (or with `--cask android-studio`): Android Studio, with its own options; else the other programs
+/// Homebrew has on the iMacs (`CaskUpdatePlan`, `Operations.updateCasks`), never closed at a student's.
 @MainActor
 enum CaskUpdateCLI {
     nonisolated static let usage = """
-      cmcrctl cask-update check [KOMP] [--cask NAZWA]
+      cmcrctl cask-update check [KOMP] [--all | --cask NAZWA[,NAZWA…]]
                                                 wersja Android Studio na komputerach: zainstalowana, dostępna w Homebrew,
-                                                kto ma je otwarte; niczego nie instaluje (--cask: inny program, domyślnie
-                                                android-studio)
-      cmcrctl cask-update install KOMP [--cask NAZWA] [--quit-running] [--adopt] [-j N]
-                                                aktualizacja przez Homebrew z postępem pobierania (MB, %, MB/s); naraz
-                                                pobierają najwyżej 3 komputery (-j N: inna liczba); komputer z otwartym
-                                                Android Studio jest pomijany; --quit-running: po osobnym potwierdzeniu, które
-                                                wymienia te komputery, Android Studio dostaje „Zakończ”, a po 30 s SIGTERM
-                                                (niezapisana praca uczniów może przepaść); --adopt: Android Studio
-                                                zainstalowane bez Homebrew zostanie zastąpione wersją z Homebrew
+                                                kto ma je otwarte; niczego nie instaluje; --all: wszystkie programy
+                                                z Homebrew – które mają nowszą wersję, na których komputerach i kto ma je
+                                                otwarte; --cask: tylko te programy (np. firefox,google-chrome)
+      cmcrctl cask-update install KOMP [--quit-running] [--adopt] [-j N]
+                                                aktualizacja Android Studio przez Homebrew z postępem pobierania (MB, %,
+                                                MB/s); naraz pobierają najwyżej 3 komputery (-j N: inna liczba); komputer
+                                                z otwartym Android Studio jest pomijany; --quit-running: po osobnym
+                                                potwierdzeniu, które wymienia te komputery, Android Studio dostaje
+                                                „Zakończ”, a po 30 s SIGTERM (niezapisana praca uczniów może przepaść);
+                                                --adopt: Android Studio zainstalowane bez Homebrew zostanie zastąpione
+                                                wersją z Homebrew
+      cmcrctl cask-update install KOMP --all | --cask NAZWA[,NAZWA…] [-j N]
+                                                aktualizacja programów z Homebrew (--all: wszystkich z nowszą wersją oprócz
+                                                Android Studio) po sprawdzeniu i potwierdzeniu listy; program otwarty
+                                                u ucznia jest pomijany i nigdy nie jest zamykany; programów instalowanych
+                                                z pakietu .pkg i takich, które nie są aplikacją, polecenie nie rusza
+                                                (kod 1, gdy taki program ma nowszą wersję i jest wymieniony w --cask)
     """
 
-    nonisolated static let spec = ModuleSpec(flags: ["--quit-running", "--adopt"], values: ["--cask"], maxPositional: 2,
+    nonisolated static let spec = ModuleSpec(flags: ["--quit-running", "--adopt", "--all"], values: ["--cask"], maxPositional: 2,
                                              parallel: true)
 
-    static let syntax = "Użycie: cmcrctl cask-update check [KOMP] [--cask NAZWA] | install KOMP [--cask NAZWA] [--quit-running] [--adopt] [-j N]"
+    static let syntax = "Użycie: cmcrctl cask-update check [KOMP] [--all | --cask NAZWA[,NAZWA…]] | install KOMP "
+        + "[--all | --cask NAZWA[,NAZWA…]] [--quit-running] [--adopt] [-j N]"
 
     static func run(_ a: ModuleArguments) async -> Int32 {
-        switch a[0] {
-        case "check": return await check(a)
-        case "install": return await install(a)
-        case nil: moduleUsageError(a.command, syntax)
-        case let other?: moduleUsageError(a.command, "Nieznane polecenie cask-update \(other).\n" + syntax)
+        guard let action = a[0] else { moduleUsageError(a.command, syntax) }
+        guard ["check", "install"].contains(action) else {
+            moduleUsageError(a.command, "Nieznane polecenie cask-update \(action).\n" + syntax)
+        }
+        switch selection(a) {
+        case .androidStudio: return action == "check" ? await check(a) : await install(a)
+        case .programs(let tokens): return action == "check" ? await checkPrograms(a, tokens) : await installPrograms(a, tokens)
         }
     }
 
-    static func app(_ a: ModuleArguments) -> CaskApp {
-        guard let token = a.value("--cask") else { return .androidStudio }
-        guard CaskApp.isValidToken(token), let app = CaskApp.named(token) else {
-            moduleUsageError(a.command, "--cask: nieobsługiwany program „\(token)”. Obsługiwane: "
-                             + CaskApp.known.map(\.token).joined(separator: ", ") + ".")
-        }
-        return app
+    enum Selection {
+        case androidStudio
+        /// nil: all.
+        case programs([String]?)
     }
+
+    static func selection(_ a: ModuleArguments) -> Selection {
+        let names = a.value("--cask")?.split(separator: ",", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        if a.has("--all"), names != nil { moduleUsageError(a.command, "Podaj --all albo --cask, nie oba naraz.") }
+        for name in names ?? [] where !CaskApp.isValidToken(name) {
+            moduleUsageError(a.command, "--cask: niepoprawna nazwa pakietu Homebrew „\(name)”.")
+        }
+        let studio = CaskApp.androidStudio.token
+        if !a.has("--all"), names == nil || names == [studio] { return .androidStudio }
+        if a[0] == "install", names?.contains(studio) == true {
+            moduleUsageError(a.command, "Android Studio aktualizuje się osobno: cmcrctl cask-update install KOMP.")
+        }
+        for flag in ["--quit-running", "--adopt"] where a.has(flag) {
+            moduleUsageError(a.command, "Opcja \(flag) dotyczy tylko Android Studio – inne programy otwarte u uczniów są pomijane.")
+        }
+        return .programs(names)
+    }
+
+    // MARK: - All programs
+
+    /// Asks every Mac; prints the failures. Read-only (only Homebrew's version list is refreshed).
+    static func inventories(_ targets: [Machine], jobs: Int?) async -> [(host: Machine, inventory: CaskInventory)] {
+        let ssh = sshSettings, box = ResultBox(count: targets.count)
+        _ = await runHosts(targets, jobs: jobs ?? max(1, settings.maxParallel), prefixLines: false) { io in
+            let r = await SSH.run(Scripts.caskInventory(), on: io.host, password: Keychain.password(for: io.host), settings: ssh,
+                                  timeout: OperationTimeout.caskCheck)
+            box.set(io.index, r)
+            guard r.succeeded else { return io.report(r) }
+            guard let inventory = CaskInventory.parse(r.stdoutText) else {
+                io.err("✘ \(io.host.name): nie udało się odczytać listy programów z Homebrew.")
+                return ExitCode.failure
+            }
+            if !inventory.busy.isEmpty { io.err("⚠︎ \(io.host.name): trwa inne polecenie Homebrew (\(TerminalText.escape(inventory.busy))).") }
+            if !inventory.note.isEmpty { io.err("⚠︎ \(io.host.name): \(TerminalText.escape(inventory.note)).") }
+            return ExitCode.success
+        }
+        return zip(targets, box.all()).compactMap { h, r in
+            r.flatMap { $0.succeeded ? CaskInventory.parse($0.stdoutText) : nil }.map { (h, $0) }
+        }
+    }
+
+    static func only(_ tokens: [String]?, _ checked: [(host: Machine, inventory: CaskInventory)]) -> [(host: Machine, inventory: CaskInventory)] {
+        guard let tokens else { return checked }
+        return checked.map { ($0.host, CaskInventory(programs: $0.inventory.programs.filter { tokens.contains($0.token) })) }
+    }
+
+    /// Names from `--cask` that Homebrew has on none of the Macs asked.
+    static func reportUnknown(_ tokens: [String]?, _ checked: [(host: Machine, inventory: CaskInventory)]) -> Bool {
+        let there = Set(checked.flatMap { $0.inventory.programs.map(\.token) })
+        let unknown = (tokens ?? []).filter { !there.contains($0) }
+        if !unknown.isEmpty, !checked.isEmpty {
+            Console.err("✘ Homebrew nie ma na tych komputerach programu: \(unknown.joined(separator: ", ")).")
+        }
+        return !unknown.isEmpty
+    }
+
+    static func printBlocked(_ overview: CaskOverview) {
+        guard !overview.blocked.isEmpty else { return }
+        Console.out("Nowsza wersja, ale nie do aktualizacji tym poleceniem:")
+        for row in overview.blocked { Console.out("  \(row.line) – \(row.problem?.text ?? "")") }
+    }
+
+    static func checkPrograms(_ a: ModuleArguments, _ tokens: [String]?) async -> Int32 {
+        let targets = ModuleHosts.readOnly(a[1])
+        let checked = only(tokens, await inventories(targets, jobs: a.jobs))
+        let unknown = reportUnknown(tokens, checked)
+        guard !checked.isEmpty else { return ExitCode.failure }
+        let overview = CaskOverview(checked)
+        if !overview.outdated.isEmpty {
+            Console.out("Do aktualizacji (cmcrctl cask-update install KOMP --all):")
+            for row in overview.outdated { Console.out("  \(row.token) – \(row.line)") }
+        }
+        if let row = overview.androidStudio {
+            Console.out("Osobno (cmcrctl cask-update install KOMP):")
+            Console.out("  \(row.line)" + (row.problem.map { " – \($0.text)" } ?? ""))
+        }
+        printBlocked(overview)
+        if !overview.current.isEmpty { Console.out("Aktualne: \(overview.current.joined(separator: ", "))") }
+        if overview.outdated.isEmpty, overview.blocked.isEmpty, overview.androidStudio == nil, overview.current.isEmpty, !unknown {
+            Console.out("Homebrew nie ma na tych komputerach żadnych programów.")
+        }
+        return unknown || checked.count < targets.count ? ExitCode.failure : ExitCode.success
+    }
+
+    static func installPrograms(_ a: ModuleArguments, _ tokens: [String]?) async -> Int32 {
+        let targets = ModuleHosts.changing(a[1], a.command)
+        let checked = await inventories(targets, jobs: nil)
+        let unknown = reportUnknown(tokens, checked)
+        let overview = CaskOverview(only(tokens, checked))
+        printBlocked(overview)
+        // A program named with --cask that could not be updated is not a success.
+        let incomplete = unknown || checked.count < targets.count || (tokens != nil && !overview.blocked.isEmpty)
+        let plan = CaskUpdatePlan(checked, tokens: tokens.map(Set.init))
+        guard !plan.isEmpty else {
+            if !checked.isEmpty { Console.out("Nie ma programów do zaktualizowania.") }
+            return incomplete ? ExitCode.failure : ExitCode.success
+        }
+        let parallel = a.jobs ?? CaskUpdateParallel.limit(maxParallel: settings.maxParallel)
+        CLI.confirm("Zaktualizować programy z Homebrew?\n" + plan.lines.map { "  \($0)\n" }.joined()
+                    + plan.confirmation(parallel: parallel), yes: a.yes)
+        logAction(plan.targets)
+        let ssh = sshSettings
+        let codes = await runHosts(plan.targets, jobs: parallel, prefixLines: a.prefix) { io in
+            io.out("\(io.host.name):")
+            let (r, _) = await Interruption.shared.job(on: io.host) { handle in
+                await Operations.updateCasks(plan.programs[io.host.id] ?? [], on: io.host, password: Keychain.password(for: io.host),
+                                             settings: ssh, handle: handle, onOutput: io.stream)
+            }
+            return io.report(r)
+        }
+        return incomplete || codes.contains { $0 != ExitCode.success } ? ExitCode.failure : ExitCode.success
+    }
+
+    // MARK: - Android Studio
 
     static func check(_ a: ModuleArguments) async -> Int32 {
         for flag in ["--quit-running", "--adopt"] where a.has(flag) {
             moduleUsageError(a.command, "Opcja \(flag) dotyczy tylko polecenia cask-update install.")
         }
-        let app = app(a)
+        let app = CaskApp.androidStudio
         let targets = ModuleHosts.readOnly(a[1])
         let ssh = sshSettings
         let codes = await runHosts(targets, jobs: a.jobs ?? max(1, settings.maxParallel), prefixLines: a.prefix) { io in
@@ -64,7 +188,7 @@ enum CaskUpdateCLI {
     }
 
     static func install(_ a: ModuleArguments) async -> Int32 {
-        let app = app(a)
+        let app = CaskApp.androidStudio
         let targets = ModuleHosts.changing(a[1], a.command)
         let parallel = a.jobs ?? CaskUpdateParallel.limit(maxParallel: settings.maxParallel)
         let ssh = sshSettings

@@ -229,6 +229,8 @@ launchctl() {
       local input=""
       if [ ! -t 0 ]; then input="$(cat)"; fi
       _e2e_log "gui-exec: $*"
+      # fake-no-dialog: a message cannot be shown in the student's session.
+      case "$input" in *"display dialog"*) [ -e "${CMCR_E2E_WORK:-/nonexistent}/fake-no-dialog" ] && return 1 ;; esac
       [ -n "$input" ] && _e2e_log "gui-stdin: $input"
       # fake-ae-denied: Apple Events refused (Automation/TCC), as the scripts' `on error` handler logs it.
       if [ "${1:-}" = /usr/bin/osascript ] && [ -e "${CMCR_E2E_WORK:-/nonexistent}/fake-ae-denied" ]; then
@@ -275,10 +277,14 @@ _e2e_su_run() {
 }
 
 # kern.boottime and the system version from $CMCR_E2E_WORK/boottime and sw_vers.version / sw_vers.build when present:
-# a suite "restarts" the Mac into a new system by changing them.
+# a suite "restarts" the Mac into a new system by changing them. kern.bootsessionuuid from bootsession: another start of
+# the system (a changed boottime alone is a corrected clock).
 sysctl() {
   if [ "$*" = "-n kern.boottime" ] && [ -s "${CMCR_E2E_WORK:-/nonexistent}/boottime" ]; then
     echo "{ sec = $(cat "$CMCR_E2E_WORK/boottime"), usec = 0 } Mon Jan  1 00:00:00 2026"; return 0
+  fi
+  if [ "$*" = "-n kern.bootsessionuuid" ] && [ -s "${CMCR_E2E_WORK:-/nonexistent}/bootsession" ]; then
+    cat "$CMCR_E2E_WORK/bootsession"; return 0
   fi
   command sysctl "$@"
 }
@@ -519,6 +525,7 @@ pkgutil() {
     case "$1" in
       --pkgs) mode=pkgs ;;
       --pkg-info|--files|--forget|--file-info) mode="${1#--}"; id="${2:-}"; shift ;;
+      --payload-files) command pkgutil "$@"; return ;;   # reads the package given, nothing on this Mac
       --only-files) only=files ;;
       --only-dirs) only=dirs ;;
       --volume) shift ;;
@@ -561,7 +568,29 @@ profiles() {
 export -f pkgutil profiles 2>/dev/null
 # With $CMCR_E2E_WORK/tar.addfile: right after a folder was packed (tar -cf - .), a file appears in it – a student
 # saving work between collecting and cleaning at the end of a lesson (AUDIT ZAJ-01). One time only.
+# $CMCR_E2E_WORK/tar.drop (a number): that many times the connection breaks off while a folder is being packed: the
+# first bytes are sent, then this session's sshd is killed. Every packing is counted in $CMCR_E2E_WORK/tar.packed.
+_e2e_drop_connection() {
+  local p=$$ name
+  while [ "${p:-1}" -gt 1 ]; do
+    name="$(command ps -o comm= -p "$p" 2>/dev/null)"
+    case "$name" in *sshd*) kill -9 "$p"; return ;; esac
+    p="$(command ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"
+  done
+}
 tar() {
+  if [ "${1:-}" = -cf ] && [ -e "${CMCR_E2E_WORK:-/nonexistent}/tar.drop" ]; then
+    echo x >> "$CMCR_E2E_WORK/tar.packed"
+    local left; left="$(cat "$CMCR_E2E_WORK/tar.drop")"
+    if [ "${left:-0}" -gt 0 ]; then
+      echo $((left - 1)) > "$CMCR_E2E_WORK/tar.drop"
+      command tar "$@" | head -c 700
+      sleep 0.3
+      _e2e_drop_connection
+      sleep 1
+      return 1
+    fi
+  fi
   # $CMCR_E2E_WORK/tar.mode: log the mode of each unpacked archive (uploads wait in /tmp, AUDIT PLI-02).
   if [ "${1:-}" = -xf ] && [ -e "${CMCR_E2E_WORK:-/nonexistent}/tar.mode" ]; then
     command stat -f 'tar-mode %Lp %N' "$2" >> "$CMCR_E2E_WORK/tar.mode"
@@ -586,7 +615,7 @@ ps() {
   fi
   return $rc
 }
-export -f _e2e_log sudo screencapture tccutil _e2e_agent_dir _e2e_agent_pid _e2e_agent_start _e2e_agent_stop \
+export -f _e2e_log _e2e_drop_connection sudo screencapture tccutil _e2e_agent_dir _e2e_agent_pid _e2e_agent_start _e2e_agent_stop \
   _e2e_agent_launchctl launchctl shutdown reboot halt pmset softwareupdate installer tar ps \
   _e2e_su_run sysctl sw_vers log \
   chown systemsetup scutil dseditgroup visudo spctl defaults brew mas osascript fdesetup stat diskutil dscl \
@@ -1062,6 +1091,21 @@ _e2e_unity_hub() {
         echo "Error: download failed (atrapa)"; return 1
       fi
       d="$ip/$v"
+      # Long installations (Tests/e2e/suites/instalacje-w-tle.sh): unity-hub.slow – seconds the download takes, growing a
+      # file in the editor's folder; unity-hub.stall – it stops growing and Hub waits; unity-hub.silent – seconds a silent
+      # child process called `installer` runs.
+      if [ -e "$w/unity-hub.slow" ] || [ -e "$w/unity-hub.stall" ]; then
+        mkdir -p "$d"; echo "Downloading... (atrapa)"
+        for ((m = 0; m < $(cat "$w/unity-hub.slow" 2>/dev/null || echo 1); m++)); do
+          dd if=/dev/zero bs=1000 count=300 2>/dev/null >> "$d/.pobieranie"; sleep 1
+        done
+        if [ -e "$w/unity-hub.stall" ]; then _e2e_log "unity-hub: pobieranie stoi"; sleep 3600; fi
+        rm -f "$d/.pobieranie"
+      fi
+      if [ -e "$w/unity-hub.silent" ]; then
+        cp /bin/sleep "$w/installer"; codesign --force --sign - "$w/installer" 2>/dev/null; _e2e_log "unity-hub: cichy instalator"; "$w/installer" "$(cat "$w/unity-hub.silent")"
+      fi
+      m=""
       if [ "$cmd" = install ] || [ "$cmd" = i ]; then
         _e2e_unity_editor "$d" || return 1
         : >> "$d/.e2e-modules"
@@ -1236,7 +1280,11 @@ export -f _e2e_lms _e2e_lms_sysctl_base sysctl 2>/dev/null
 # Switched on by the folder $CMCR_E2E_WORK/brew/latest; without it `brew` stays the fake above. One file per cask token:
 #   brew/latest/TOKEN    – the version Homebrew offers (info --json=v2: version, url file://…/brew/dl/TOKEN.dmg);
 #   brew/installed/TOKEN – the version Homebrew has installed (missing: not installed by Homebrew);
-#   brew/app/TOKEN       – the bundle name (default „Android Studio.app”).
+#   brew/app/TOKEN       – the bundle name (default „Android Studio.app”);
+#   brew/title/TOKEN     – the program's name (default: the token);
+#   brew/artifacts/TOKEN – the cask's artifacts as JSON (default: the one bundle in /Applications).
+# `brew info --installed` lists every cask of brew/installed. brew/self-updated: an upgrade ends without installing
+# („no newer app version was detected”), as for a program that updated itself.
 # fetch/upgrade/install grow $CMCR_E2E_WORK/brew-cache/downloads/…--TOKEN-VERSION.dmg.incomplete in brew/download.steps
 # steps (default 3) of brew/download.size bytes in all (default 3000000), brew/download.delay seconds apart (default 1),
 # and rename it – unless that version is in the cache already (fetched before, like Homebrew's own cache). fetch ends
@@ -1246,8 +1294,34 @@ export -f _e2e_lms _e2e_lms_sysctl_base sysctl 2>/dev/null
 # fail (a download error, code 1), locked (Homebrew's „has already locked” error), update.slow (brew update waits that
 # many seconds), update.fail (brew update fails). The cask state of the scripts goes to $CMCR_E2E_WORK/cask-state.
 [ -n "${CMCR_E2E_WORK:-}" ] && export CMCR_CASK_STATE_DIR="$CMCR_E2E_WORK/cask-state"
+# Long installations (Scripts+LongInstall.swift): their state goes to $CMCR_E2E_WORK/install-state/<kind>.
+[ -n "${CMCR_E2E_WORK:-}" ] && export CMCR_INSTALL_STATE_DIR="$CMCR_E2E_WORK/install-state"
+# caffeinate: logged only. curl -o with $CMCR_E2E_WORK/curl.slow (seconds) or curl.stall: the file grows step by step
+# before the real download, or stops growing after the first step.
+caffeinate() { _e2e_log "caffeinate $1 $2"; }
+curl() {
+  local w="${CMCR_E2E_WORK:-/nonexistent}" i prev="" out=""
+  if [ -e "$w/curl.slow" ] || [ -e "$w/curl.stall" ]; then
+    for i in "$@"; do [ "$prev" = -o ] && out="$i"; prev="$i"; done
+    if [ -n "$out" ]; then
+      for ((i = 0; i < $(cat "$w/curl.slow" 2>/dev/null || echo 1); i++)); do
+        dd if=/dev/zero bs=1000 count=300 2>/dev/null >> "$out"; sleep 1
+      done
+      if [ -e "$w/curl.stall" ]; then _e2e_log "curl: pobieranie stoi"; sleep 3600; fi
+    fi
+  fi
+  command curl "$@"
+}
+export -f caffeinate curl 2>/dev/null
 declare -F _e2e_brew_base >/dev/null || eval "_e2e_brew_base() $(declare -f brew | tail -n +2)"
 _e2e_cask_app() { cat "$CMCR_E2E_WORK/brew/app/$1" 2>/dev/null || echo "Android Studio.app"; }
+_e2e_cask_json() {
+  local b="$CMCR_E2E_WORK/brew" t="$1" v="null"
+  [ -e "$b/installed/$t" ] && v="\"$(cat "$b/installed/$t")\""
+  printf '{"token":"%s","name":["%s"],"version":"%s","installed":%s,"url":"file://%s","auto_updates":true,"pinned":false,"bundle_version":null,"artifacts":%s}' \
+    "$t" "$(cat "$b/title/$t" 2>/dev/null || echo "$t")" "$(cat "$b/latest/$t")" "$v" "$b/dl/$t.dmg" \
+    "$(cat "$b/artifacts/$t" 2>/dev/null || printf '[{"uninstall":[{"quit":"pl.x"}]},{"app":["%s"],"target":"/Applications/%s"},{"zap":[]}]' "$(_e2e_cask_app "$t")" "$(_e2e_cask_app "$t")")"
+}
 brew() {
   local w="${CMCR_E2E_WORK:-/nonexistent}" b
   b="$w/brew"
@@ -1263,13 +1337,16 @@ brew() {
       if [ -e "$b/update.fail" ]; then echo "Error: Failed to download formula metadata (atrapa)" >&2; return 1; fi
       return 0 ;;
     info)
+      case " $* " in *" --installed "*)
+        printf '{"formulae":[],"casks":['; i=""
+        for a in "$b/installed/"*; do [ -e "$a" ] || continue; printf '%s' "$i"; _e2e_cask_json "$(basename "$a")"; i=","; done
+        echo ']}'; return 0 ;;
+      esac
       if [ ! -e "$b/latest/$t" ]; then echo "Error: Cask '$t' is unavailable: No Cask with this name exists." >&2; return 1; fi
-      v="null"; [ -e "$b/installed/$t" ] && v="\"$(cat "$b/installed/$t")\""
       mkdir -p "$b/dl"
       [ -e "$b/dl/$t.dmg" ] || dd if=/dev/zero of="$b/dl/$t.dmg" bs=1000 \
         count="$(( $(cat "$b/download.size" 2>/dev/null || echo 3000000) / 1000 ))" 2>/dev/null
-      printf '{"formulae":[],"casks":[{"token":"%s","version":"%s","installed":%s,"url":"file://%s","auto_updates":true}]}\n' \
-        "$t" "$(cat "$b/latest/$t")" "$v" "$b/dl/$t.dmg"
+      printf '{"formulae":[],"casks":[%s]}\n' "$(_e2e_cask_json "$t")"
       return 0 ;;
     list)
       [ -e "$b/installed/$t" ] || return 1
@@ -1278,6 +1355,7 @@ brew() {
       _e2e_log "brew $*"
       rm -f "$w/brew-cache/downloads/"*"--$t-"*.dmg; return 0 ;;
     fetch|upgrade|install)
+      case " $* " in *" --formula "*) _e2e_brew_base "$@"; return ;; esac
       # The fake above logs the call and checks the askpass, as Homebrew's `sudo -A` would (fetch needs no password).
       if [ "$1" = fetch ]; then _e2e_log "brew $*"; else _e2e_brew_base "$@" >/dev/null; fi
       _e2e_log "brew: curlrc ${HOMEBREW_CURLRC:-brak}: $(tr '\n' ' ' < "${HOMEBREW_CURLRC:-/dev/null}" 2>/dev/null)"
@@ -1304,6 +1382,7 @@ brew() {
       if [ "$1" = fetch ]; then
         echo "==> Downloading file://$b/dl/$t.dmg"; echo "==> Downloaded to: ${inc%.incomplete}"; return 0
       fi
+      if [ -e "$b/self-updated" ]; then echo "Warning: Not upgrading $t, no newer app version was detected"; return 0; fi
       [ -e "$b/install.delay" ] && sleep "$(cat "$b/install.delay")"
       app="${CMCR_APPS_DIR:-/nonexistent}/$(_e2e_cask_app "$t")"
       rm -rf "$app"; mkdir -p "$app/Contents/MacOS"
@@ -1322,7 +1401,7 @@ brew() {
     *) _e2e_brew_base "$@" ;;
   esac
 }
-export -f _e2e_brew_base _e2e_cask_app brew 2>/dev/null
+export -f _e2e_brew_base _e2e_cask_app _e2e_cask_json brew 2>/dev/null
 # --- Wi‑Fi (Tests/e2e/suites/lab-wifi.sh) ------------------------------------------------------------------------
 # Fully synthetic: the Wi‑Fi port of this Mac is hidden from `networksetup -listallhardwareports`, so no test ever
 # reads or changes the developer's own networks. The suite turns a fake Wi‑Fi port on with files in

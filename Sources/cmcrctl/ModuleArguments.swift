@@ -113,7 +113,7 @@ struct ModuleArguments {
         "--message", "--mode", "--minutes", "--buttons", "--timeout", "--on", "--off", "--on-type", "--off-type",
         "--no-autorestart", "--no-womp", "--name", "--update-list", "--warn", "--no-wait", "--all", "-p", "--from",
         "--to", "--no-date", "--clean", "--frames", "--interval", "--size", "--display", "--notified-user",
-        "--allow-unsigned", "--sha256", "--modules", "--changeset", "--cask", "--quit-running", "--adopt",
+        "--allow-unsigned", "--sha256", "--modules", "--changeset", "--cask", "--quit-running", "--adopt", "--once",
     ])
 }
 
@@ -134,8 +134,9 @@ func commandHelp(_ command: String, spec: ModuleSpec? = nil) -> String {
             let line = all[i]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             let body = trimmed.hasPrefix("cmcrctl ") ? String(trimmed.dropFirst("cmcrctl ".count)) : trimmed
-            guard line.hasPrefix(" "), body == command || body.hasPrefix(command + " ") else { i += 1; continue }
             let indent = line.prefix { $0 == " " }.count
+            // Commands are at the margin; a deeper line that begins with the same word belongs to another command's text.
+            guard (1...4).contains(indent), body == command || body.hasPrefix(command + " ") else { i += 1; continue }
             // Lines of the core commands lack the "cmcrctl " the help adds: their continuation lines move with it.
             let shift = trimmed.hasPrefix("cmcrctl ") ? 0 : "cmcrctl ".count
             lines.append("  cmcrctl " + body)

@@ -321,9 +321,9 @@ private actor PeakCounter {
     var c = DateComponents()
     c.year = 2026; c.month = 10; c.day = 5; c.hour = 14; c.minute = 30
     let date = Calendar.current.date(from: c)!
-    let url = LessonPlan.collectFolder(base: "/tmp/cmcr", label: " 3A/Unity ", date: date)
+    let url = LessonPlan.collectFolder(in: "/tmp/cmcr/zebrane", label: " 3A/Unity ", date: date)
     #expect(url.path == "/tmp/cmcr/zebrane/2026-10-05_14-30 3A-Unity")
-    #expect(LessonPlan.collectFolder(base: "/tmp/cmcr", label: "", date: date).lastPathComponent == "2026-10-05_14-30")
+    #expect(LessonPlan.collectFolder(in: "/tmp/cmcr/zebrane", label: "", date: date).lastPathComponent == "2026-10-05_14-30")
 }
 
 @Test func classroomConfigToleratesMissingAndUnknownValues() throws {

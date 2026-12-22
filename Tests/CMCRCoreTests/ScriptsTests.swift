@@ -112,7 +112,7 @@ import Testing
     #expect(body.contains(#"for M in ${TODO[@]+"${TODO[@]}"}; do set -- "$@" -m "$M"; done"#))
     #expect(body.contains(#"[ ${#TODO[@]} -gt 0 ] && set -- "$@" --childModules"#))
     #expect(Scripts.unityInstallEditor(version: "6000.3.7f1", modules: []).body.contains("MODS=()"))
-    #expect(Scripts.unityInstallModules(version: "6000.3.7f1", modules: ["ios"]).body.contains("'--childModules'"))
+    #expect(Scripts.unityInstallModules(version: "6000.3.7f1", modules: ["ios"]).body.contains(#"set -- "$@" --childModules"#))
 }
 
 /// Every generated script must be valid bash 3.2 (the version shipped with macOS).
