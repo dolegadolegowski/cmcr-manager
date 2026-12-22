@@ -608,7 +608,7 @@ final class ClassroomModel: ObservableObject {
         // once, the other steps share the usual number of parallel connections.
         let limiter = plan.steps.contains(.wake) ? ConcurrencyLimiter(limit: model.settings.maxParallel) : nil
         launch(plan, run: run, title: "Rozpoczęcie zajęć", range: nil, model: model, payload: payload,
-               materialsProblem: materialsProblem, limiter: limiter) { [weak self] in
+               materialsProblem: materialsProblem, limiter: limiter) { [weak self] _ in
             payload?.discard()          // deferred until no job (a retry included) uses the archive
             run.complete()
             self?.syncLessonState(model)
@@ -648,12 +648,12 @@ final class ClassroomModel: ObservableObject {
             run.phase = "W toku"
             model.perform(skipping: skip?.ids ?? [], reason: skip?.reason ?? .loggedInUser, confirmation: confirmation) {
                 self.launch(plan, run: run, title: "Zakończenie zajęć", range: first..<plan.steps.count, model: model,
-                            completion: finish)
+                            completion: { _ in finish() })
             }
         }
         guard plan.steps.first == .warn else { rest(); return }
         run.phase = "Ostrzeżenie"
-        launch(plan, run: run, title: "Zakończenie zajęć – ostrzeżenie", range: 0..<1, model: model) {
+        launch(plan, run: run, title: "Zakończenie zajęć – ostrzeżenie", range: 0..<1, model: model) { _ in
             // A retry of the warning only shows the message again: the countdown and the steps after it run once.
             guard !run.restScheduled else { return }
             run.restScheduled = true
@@ -698,7 +698,7 @@ final class ClassroomModel: ObservableObject {
 
     private func launch(_ plan: LessonPlan, run: LessonRun, title: String, range: Range<Int>?, model: AppModel,
                         payload: SharedPayload? = nil, materialsProblem: String? = nil,
-                        limiter: ConcurrencyLimiter? = nil, completion: @escaping @MainActor () -> Void) {
+                        limiter: ConcurrencyLimiter? = nil, completion: @escaping @MainActor (Batch) -> Void) {
         let ss = model.sshSettings
         // A lesson that starts by waking the Macs must not skip the ones that are still asleep.
         let batch = model.runBatch(title, on: run.machines, section: .classroom,
@@ -706,6 +706,11 @@ final class ClassroomModel: ObservableObject {
                                    includeUnreachable: plan.steps.contains(.wake), operation: { m, job in
             // A retry passes the batch's copy of the Mac; the host list entry may have changed since.
             let host = self.lessonHost(model.machine(m.id) ?? m, model)
+            if plan.kind == .start, run.batches.first?.jobs.contains(where: { $0 === job }) != true {
+                // „Powtórz na nieudanych” may start the lesson on a Mac left out at first.
+                model.reportSaveProblem(StartedLessonStore.shared.started(on: [m]), in: "lesson-started.json")
+                self.reloadOutstanding()
+            }
             let steps: @MainActor (URL?, String?) async -> CommandResult = { materials, problem in
                 let r = await LessonRunner.run(plan, on: host, ssh: ss, materials: materials, materialsProblem: problem,
                                                memory: .shared,
@@ -728,9 +733,11 @@ final class ClassroomModel: ObservableObject {
             return await payload.useIfAvailable(for: job) { materials, failure in
                 await steps(materials, failure.map { "nie udało się spakować materiałów: \($0)" })
             }
-        }, completion: { _ in
+        }, completion: { batch in
+            // Also a repeated batch: its toast and notification say what ended.
+            batch.isPart(of: plan, range: range)
             // Step updates are queued on the main queue; run the completion after them.
-            DispatchQueue.main.async { completion() }
+            DispatchQueue.main.async { completion(batch) }
         })
         guard let batch else { return }
         run.batches.append(batch)
