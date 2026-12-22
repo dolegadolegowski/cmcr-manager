@@ -9,7 +9,7 @@ LIO="$WORK/long-out"
 LI_ED="$WORK/Applications/Unity/Hub/Editor"
 mkdir -p "$LIO"
 li_reset() {
-  rm -f "$WORK"/unity-hub.* "$WORK/curl.slow" "$WORK/curl.stall"
+  rm -f "$WORK"/unity-hub.* "$WORK/curl.slow" "$WORK/curl.stall" "$WORK/boottime" "$WORK/bootsession"
   rm -rf "$WORK/brew" "$WORK/brew-cache" "$LI"
   clear_fakelog
 }
@@ -37,6 +37,8 @@ li_reset
 echo 14 > "$WORK/unity-hub.slow"
 li_start unity _builder long 1 unity 6000.6.8f1 ios; first=$LI_PID
 if li_wait 30 li_has unity "Pobieranie i rozpakowywanie"; then
+  # The clock is corrected meanwhile: kern.boottime moves, the same start of the system goes on.
+  echo 1234567890 > "$WORK/boottime"
   li_drop
   li_start second _builder long 1 unity 6000.6.8f1 ios; second=$LI_PID
   li_start other _builder long 1 unity 6000.6.9f1; other=$LI_PID
@@ -110,6 +112,15 @@ if li_wait 30 li_has lost "Pobieranie i rozpakowywanie"; then
   out="$(ctlpw _builder long 1 unity 6000.6.5f1)"; code=$?
   expect_code "po utracie – ponowna instalacja, kod 0" "$code" 0 "$out"
 else fail "utracona instalacja – nie ruszyła" "$(cat "$LIO/lost")"; kill "$LI_PID"; fi
+li_reset; echo 20 > "$WORK/unity-hub.slow"
+li_start reboot _builder long 1 unity 6000.6.10f1
+if li_wait 30 li_has reboot "Pobieranie i rozpakowywanie"; then
+  worker="$(li_state unity worker)"
+  echo INNY-START > "$WORK/bootsession"; li_end 60; code=$?
+  expect_code "komputer uruchomiony ponownie – kod 15" "$code" 15 "$(cat "$LIO/reboot")"
+  expect "komputer uruchomiony ponownie – komunikat" "$(cat "$LIO/reboot")" "komputer uruchomił się ponownie przed końcem instalacji"
+  rm -f "$WORK/bootsession"; kill -KILL "$(li_state unity pid)"; pkill -KILL -g "$worker"; sleep 1
+else fail "ponowne uruchomienie – instalacja nie ruszyła" "$(cat "$LIO/reboot")"; kill "$LI_PID"; fi
 li_reset; : > "$WORK/unity-hub.fail"
 out="$(ctlpw _builder long 1 unity 6000.6.4f1)"; code=$?
 expect_code "nieudana instalacja – prawdziwy kod" "$code" 1 "$out"

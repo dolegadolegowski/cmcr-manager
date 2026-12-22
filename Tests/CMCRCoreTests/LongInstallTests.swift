@@ -107,6 +107,36 @@ import Testing
         #expect(s.asRoot == false && Scripts.startInstall(.url("https://example.com/a.pkg")).asRoot)
     }
 
+    /// Runs the runner's functions locally, with their state in a folder of the test.
+    static func runner(_ script: String, kind: String = "unity") async throws -> String {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cmcr-long-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("install/\(kind)"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("script.sh")
+        try """
+        \(RemoteScript.library)
+        CMCR_TMP=\(shQuote(dir.path)); CMCR_INSTALL_STATE_DIR="$CMCR_TMP/install"; KIND=\(kind)
+        \(Scripts.runLibrary)
+        \(script)
+        """.write(to: file, atomically: true, encoding: .utf8)
+        let r = await ProcessRunner.run("/bin/bash", ["--noprofile", "--norc", file.path], environment: ["BASH_ENV": "", "LC_ALL": "C"],
+                                        timeout: 120)
+        return r.stdoutText + r.stderrText
+    }
+
+    /// A corrected clock moves kern.boottime by the same amount; only another start of the system ends a run.
+    @Test func aCorrectedClockDoesNotEndARun() async throws {
+        let out = try await Self.runner("""
+        BOOT=100; SESSION=A
+        sysctl() { case "$*" in *boottime*) echo "{ sec = $BOOT, usec = 0 } x" ;; *bootsessionuuid*) echo "$SESSION" ;; esac; }
+        cmcr_run_put pid=$$ "born=$(cmcr_run_born $$)" "boot=$(cmcr_run_boot)" phase=run
+        cmcr_run_alive && echo działa
+        BOOT=101; cmcr_run_alive && echo "działa po zmianie zegara"
+        SESSION=B; cmcr_run_alive || echo "nie działa po restarcie"
+        """)
+        #expect(out == "działa\ndziała po zmianie zegara\nnie działa po restarcie\n", "\(out)")
+    }
+
     /// Three slots for the whole app; the fourth waits, is told so, and gives up when it is cancelled.
     @Test func theFourthMacWaitsForASlot() async {
         let gate = HostGate(limit: 1), handle = ProcessHandle(), told = Suite.Collected()

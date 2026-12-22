@@ -94,7 +94,8 @@ public extension Scripts {
       for kv in "$@"; do keys="$keys${keys:+|}${kv%%=*}"; done
       { grep -Ev "^($keys)=" "$RUN_STATE" 2>/dev/null; printf '%s\n' "$@"; } > "$RUN_STATE.new" && mv -f "$RUN_STATE.new" "$RUN_STATE"
     }
-    cmcr_run_boot() { sysctl -n kern.boottime 2>/dev/null | sed -n 's/^{ sec = \([0-9]*\),.*/\1/p'; }
+    # Which start of the system this is. Not kern.boottime: it moves whenever the clock is corrected.
+    cmcr_run_boot() { sysctl -n kern.bootsessionuuid 2>/dev/null; }
     # When a process started: together with its pid it names one process, also after the pid was used again.
     cmcr_run_born() { LC_ALL=C ps -p "$1" -o lstart= 2>/dev/null | sed 's/ *$//'; }
     cmcr_run_when() { date -r "${1:-0}" '+%d.%m %H:%M' 2>/dev/null; }
