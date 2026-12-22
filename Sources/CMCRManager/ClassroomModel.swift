@@ -167,7 +167,7 @@ final class LessonRun: ObservableObject, Identifiable, @unchecked Sendable {
         return (all, false)
     }
 
-    /// „Bez uprzedzenia nic nie zamknięto na: imac07.”; nil when no Mac answered too late.
+    /// „Ktoś może nadal pracować, więc niczego nie zamknięto na: imac07.”; nil when no Mac answered too late.
     var lateText: String? {
         let names = machines.filter { late[$0.id] != nil }.map(\.name)
         guard !names.isEmpty else { return nil }
@@ -691,7 +691,10 @@ final class ClassroomModel: ObservableObject {
         // button) is set only while this call runs; the steps after the countdown start later and need it too.
         let skip = model.pendingSkip ?? [:]
         let confirmation = model.pendingConfirmation
-        let askedToSkip = skip.values.contains(.loggedInUser)
+        // Asked to leave out the Macs with a student, but the question could not say whether these have one: silent then,
+        // or their state was not known yet (one that has just answered is still being checked).
+        let unknown = skip.values.contains(.loggedInUser)
+            ? Set(silent.map(\.id) + targets.filter { model.knownReachability($0) != .online }.map(\.id)) : []
         let run = LessonRun(plan: plan, machines: targets)
         self.run = run
         syncLessonState(model)
@@ -720,7 +723,7 @@ final class ClassroomModel: ObservableObject {
         }
         // Nothing is closed or lost where the scenario only collects.
         let checkedRest = { [weak self] in
-            let ids = run.unwarned.union(askedToSkip ? silent.map(\.id) : [])
+            let ids = run.unwarned.union(unknown)
             let machines = targets.filter { ids.contains($0.id) && skip[$0.id] == nil }
             guard let self, plan.end.isDisruptive, !run.cancelled, !machines.isEmpty else { rest([:]); return }
             run.phase = "Sprawdzanie komputerów"

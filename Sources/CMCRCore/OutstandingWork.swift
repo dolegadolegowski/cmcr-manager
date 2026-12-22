@@ -94,7 +94,7 @@ public struct OutstandingWork: Codable, Equatable, Identifiable, Sendable {
     /// has to be left alone, from its status now (`Scripts.status`); nil: nobody is logged in there, it can take part.
     /// `unwarned`: the lesson warns the students, and this Mac did not show the warning.
     public static func lateReason(_ status: CommandResult, unwarned: Bool) -> String? {
-        let what = unwarned ? "na komputerze nie pokazano ostrzeżenia" : "komputer odezwał się dopiero po pytaniu o zakończenie zajęć"
+        let what = unwarned ? "na komputerze nie pokazano ostrzeżenia" : "przy pytaniu o zakończenie zajęć nie znano stanu komputera"
         var now = HostStatus()
         now.info = Parsers.keyValues(status.stdoutText)
         guard status.succeeded, now.info["console"] != nil, now.info["sessions"] != nil else {

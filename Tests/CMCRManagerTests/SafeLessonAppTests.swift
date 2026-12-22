@@ -214,7 +214,15 @@ extension AppLogicTests {
         #expect(rest.jobs.map(\.state) == [.skipped, .skipped])
         #expect(classroom.outstanding.map(\.machineID) == [b.id])
         #expect(classroom.outstanding.first?.reason
-                == "komputer odezwał się dopiero po pytaniu o zakończenie zajęć, a ktoś jest na nim zalogowany")
+                == "przy pytaniu o zakończenie zajęć nie znano stanu komputera, a ktoś jest na nim zalogowany")
+
+        // It answered, but its status was not known yet when the teacher confirmed.
+        OutstandingStore.shared.update { $0 = [] }
+        model.statuses[b.id] = HostStatus()
+        model.perform(skipping: [a.id], reason: .loggedInUser) { classroom.endLesson(model, targets: [a, b]) }
+        #expect(await AppTestEnvironment.wait { classroom.run?.finished == true })
+        #expect(model.batches.first { $0.title == "Zakończenie zajęć" }?.jobs.map(\.state) == [.skipped, .skipped])
+        #expect(classroom.outstanding.map(\.machineID) == [b.id])
 
         // Not asked to skip anybody: as before.
         OutstandingStore.shared.update { $0 = [] }
