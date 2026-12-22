@@ -237,12 +237,13 @@ public extension Scripts {
           how=stalled; rc=\#(ScriptCode.downloadStalled); break
         fi
         # Installing goes on past the limit; the steps after it (checking the result) then get the grace time too.
-        if [ $el -ge "$MAXSEC" ] && { [ $spared = 0 ] || [ $el -ge $((MAXSEC + GRACE)) ]; }; then
+        # Once the sessions were told that it goes on (`overdue`), it is left alone.
+        if [ $el -ge "$MAXSEC" ] && [ $said = 0 ] && { [ $spared = 0 ] || [ $el -ge $((MAXSEC + GRACE)) ]; }; then
           if cmcr_run_cut limit; then
             echo "✘ $TITLE: instalacja trwa dłużej niż $(cask_dur "$MAXSEC") – przerwano. Sprawdź internet na komputerze i spróbuj ponownie."
             how=limit; rc=\#(ScriptCode.caskTimedOut); break
           elif [ $el -ge $((MAXSEC + GRACE)) ]; then
-            [ $said = 1 ] || { said=1; cmcr_run_put overdue=1; }
+            said=1; cmcr_run_put overdue=1
           else spared=1
           fi
         fi
@@ -417,7 +418,8 @@ public extension Scripts {
               else echo "▸ Instalacja skończyła się na komputerze, zanim dało się ją zatrzymać (kod $(cmcr_run_get rc))."; fi
               exit 0
             fi
-            if ! cmcr_run_alive; then rm -f "$RUN_DIR/stop.$RUN"; echo "▸ Instalacja nie działała już na komputerze."; exit 0; fi
+            # Asked twice: the run may have ended between the two questions.
+            if ! cmcr_run_alive && [ "$(cmcr_run_get phase)" != done ]; then rm -f "$RUN_DIR/stop.$RUN"; echo "▸ Instalacja nie działała już na komputerze."; exit 0; fi
             if [ ! -e "$RUN_DIR/stop.$RUN" ] && [ -n "$(cmcr_run_get refused)" ]; then
               echo "▸ Trwa instalowanie: $(cmcr_run_get title) – nie przerywam go w połowie, \#(RemoteCancelOutcome.finishesByItself). Uruchom to samo działanie ponownie, aby zobaczyć wynik."
               exit 0

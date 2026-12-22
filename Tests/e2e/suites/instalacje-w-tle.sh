@@ -72,7 +72,7 @@ out="$(ctlpw _builder long 1 unity 6000.6.7f1 --stall 3 --max 5)"; code=$?
 expect_code "Unity: cicha instalacja nie jest zastojem ani nie jest przerywana limitem – kod 0" "$code" 0 "$out"
 expect "Unity: cicha instalacja – postęp" "$out" "… Instalowanie"
 li_reset; echo 14 > "$WORK/unity-hub.silent"
-out="$(ctlpw _builder long 1 unity 6000.6.7f1 --max 2 --grace 3)"; code=$?
+out="$(ctlpw _builder long 1 unity 6000.6.2f1 --max 2 --grace 3)"; code=$?
 expect_code "Unity: instalowanie dłuższe niż wszystkie limity – kod 13" "$code" 13 "$out"
 expect "Unity: instalowanie dłuższe niż wszystkie limity – działa dalej" "$out" "nie przerywam go w połowie, działa dalej"
 li_unity_ended() { [ "$(li_state unity phase)" = done ]; }
