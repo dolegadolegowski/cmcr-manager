@@ -531,7 +531,7 @@ final class ClassroomModel: ObservableObject {
         guard !run.cancelled else { return }
         let kept = LessonRun.leftOut(loggedIn: true)
         let ids = run.machines.map(\.id).filter { !(run.states[$0]?.contains(kept) ?? false) }
-        model.reportSaveProblem(StartedLessonStore.shared.ended(on: Set(ids)), in: "lesson-started.json")
+        model.reportSaveProblem(StartedLessonStore.shared.ended(on: Set(ids), before: run.startedAt), in: "lesson-started.json")
         reloadOutstanding()
         // Not a label typed for the next class while this lesson was ending.
         if run.plan.steps.contains(.collect), let typed = config.end.collectLabelDate, typed <= run.startedAt {

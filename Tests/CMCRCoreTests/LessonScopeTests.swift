@@ -54,6 +54,9 @@ import Testing
         #expect(Set(StartedLessonStore.at(dir).load().map(\.machineName)) == ["imac03", "imac04"])
         let mode = try FileManager.default.attributesOfItem(atPath: store.url.path)[.posixPermissions] as? NSNumber
         #expect(mode?.intValue == 0o600)
+        // The end of an earlier lesson, repeated: the lesson started since goes on.
+        store.ended(on: [macs[2].id, macs[3].id], before: noon.addingTimeInterval(30))
+        #expect(store.load().map(\.machineName) == ["imac04"])
     }
 
     @Test func aLabelKnowsWhetherItIsFromAnEarlierLesson() throws {
