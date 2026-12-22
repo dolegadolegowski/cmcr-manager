@@ -5,6 +5,11 @@ import UniformTypeIdentifiers
 struct InstallView: View {
     @EnvironmentObject var model: AppModel
     @ViewState private var downloadURL = ""
+    @ViewState private var downloadSHA = ""
+    /// „Pobierz raz…” chosen by the teacher; nil: decided by the number of computers (`InstallView.downloadsOnce`).
+    @ViewState private var onceChoice: Bool?
+    /// The size of the file is being asked for (the button waits, no second click asks twice).
+    @ViewState private var checkingSize = false
     @ViewState private var brewName = ""
     @ViewState private var brewCask = true
     @ViewState private var unityVersion = "6000.6"
@@ -87,25 +92,69 @@ struct InstallView: View {
 
     // MARK: From a web address
 
+    /// Whether the file is downloaded once to this Mac. Several computers: yes, unless the teacher chose otherwise – the
+    /// school's internet carries the file once. One computer: nothing would be saved, and the present way goes on on the
+    /// iMac when the connection breaks. A file:// address names a file on the iMacs.
+    static func downloadsOnce(_ choice: Bool?, computers: Int, url: String) -> Bool {
+        guard (try? OnceInstaller(url)) != nil else { return false }
+        return choice ?? (computers > 1)
+    }
+
     var urlSection: some View {
-        Section {
+        let once = Self.downloadsOnce(onceChoice, computers: model.selectedMachines.count, url: downloadURL)
+        let sha = downloadSHA.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shaValid = sha.isEmpty || Scripts.normalizedSHA256(sha) != nil
+        return Section {
             TextField("Adres instalatora", text: $downloadURL, prompt: Text("https://…/Instalator.pkg"))
+            TextField(text: $downloadSHA, prompt: Text("opcjonalnie, 64 znaki")) {
+                Text("Suma SHA-256")
+                if !shaValid { Text("To nie jest suma SHA-256 (64 znaki 0–9, a–f).").foregroundStyle(.orange) }
+            }
+            .help("Jeśli producent podaje sumę kontrolną pliku, wklej ją – plik z inną sumą nie zostanie zainstalowany.")
+            Picker("Pobieranie", selection: Binding(get: { once }, set: { onceChoice = $0 })) {
+                Text("Każdy komputer pobiera sam").tag(false)
+                Text("Pobierz raz na tym Macu i roześlij").tag(true)
+            }
+            .disabled((try? OnceInstaller(downloadURL)) == nil)
             HStack(spacing: 12) {
-                Text("Każdy komputer pobierze plik sam – wygodne przy dużych instalatorach (.pkg, .dmg lub .zip). Tylko adresy https:// (albo file:// – plik, który już jest na iMacu).")
+                Text(once ? "Ten Mac pobierze plik raz, pokaże jego sumę SHA-256 i wyśle go w sieci szkoły (najwyżej na 3 komputery "
+                     + "naraz). Podpis i notaryzację każdy komputer sprawdza sam. Zostaw ten Mac włączony do końca."
+                     : "Każdy komputer pobierze plik sam z internetu (.pkg, .dmg lub .zip) – także gdy ten Mac się rozłączy. Tylko "
+                     + "adresy https:// (albo file:// – plik, który już jest na iMacu).")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 12)
-                TargetButton(title: "Pobierz i zainstaluj", icon: "arrow.down.app") {
-                    // A pasted address often has a space or a line break around it (AUDIT APL-12).
-                    let url = downloadURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let allowUnsigned = model.installAllowUnsigned
-                    model.runInstall("Instalacja z URL: \((url as NSString).lastPathComponent)", on: model.selectedMachines,
-                                     .url(url, allowUnsigned: allowUnsigned))
-                }
-                .disabled(!Scripts.isSecureDownloadURL(downloadURL))
+                if checkingSize { ProgressView().controlSize(.small) }
+                TargetButton(title: "Pobierz i zainstaluj", icon: "arrow.down.app") { installFromAddress(once: once) }
+                    .disabled(!Scripts.isSecureDownloadURL(downloadURL) || !shaValid || checkingSize)
             }
         } header: {
             Label("Z internetu", systemImage: "link")
+        }
+    }
+
+    /// One computer that downloads by itself starts at once; otherwise the size is asked for first and the estimate shown.
+    private func installFromAddress(once: Bool) {
+        // A pasted address often has a space or a line break around it (AUDIT APL-12).
+        let url = downloadURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sha = Scripts.normalizedSHA256(downloadSHA)
+        let targets = model.actionTargets
+        let direct = LongInstall.url(url, sha256: sha, allowUnsigned: model.installAllowUnsigned)
+        let title = "Instalacja z URL: \((url as NSString).lastPathComponent)"
+        guard let installer = try? OnceInstaller(url, sha256: sha), !targets.isEmpty, once || targets.count > 1 else {
+            model.runInstall(title, on: model.selectedMachines, direct)
+            return
+        }
+        checkingSize = true
+        Task {
+            let bytes = await installer.size()
+            checkingSize = false
+            let estimate = ShareEstimate(bytes: bytes, computers: targets.count, speeds: model.measuredSpeeds(targets))
+            confirm = ConfirmRequest(title: once ? "Pobrać \(installer.name) raz i rozesłać?" : "Pobrać \(installer.name) na każdy komputer?",
+                                     message: estimate.internet(once: once) + (once ? " " + estimate.sending : ""),
+                                     button: "Pobierz i zainstaluj", destructive: false, targets: targets) {
+                if once { model.installOnce(installer, on: targets) } else { model.runInstall(title, on: targets, direct) }
+            }
         }
     }
 
