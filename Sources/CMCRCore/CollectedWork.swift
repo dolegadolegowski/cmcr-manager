@@ -181,4 +181,10 @@ public struct LessonMemory: Sendable {
     }
 
     public static var shared: LessonMemory { LessonMemory(directory: ConfigStore.directory) }
+
+    /// Reads the three lists and says which of them are damaged: the first change of such a list replaces the file.
+    public func damage() -> [String] {
+        _ = (outstanding.load(), materials.load(), started.load())
+        return ConfigStore.issues(with: [outstanding.url, materials.url, started.url])
+    }
 }

@@ -262,15 +262,16 @@ struct ConfirmRequest: Identifiable {
 
 extension View {
     /// Asks before running `request.action`: a sheet listing the affected Macs and their logged-in users, or a
-    /// plain alert for questions that do not concern Macs.
-    func confirmation(_ request: Binding<ConfirmRequest?>) -> some View {
-        modifier(ConfirmationModifier(request: request))
+    /// plain alert for questions that do not concern Macs. `onClose` runs once the question is off the screen.
+    func confirmation(_ request: Binding<ConfirmRequest?>, onClose: (() -> Void)? = nil) -> some View {
+        modifier(ConfirmationModifier(request: request, onClose: onClose))
     }
 }
 
 private struct ConfirmationModifier: ViewModifier {
     @EnvironmentObject var model: AppModel
     @Binding var request: ConfirmRequest?
+    let onClose: (() -> Void)?
 
     func targets(_ r: ConfirmRequest) -> [Machine] { r.targets ?? model.actionTargets }
 
@@ -280,9 +281,9 @@ private struct ConfirmationModifier: ViewModifier {
             set: { if $0 == nil { request = nil } })
         let alert = Binding<Bool>(
             get: { request.map { targets($0).isEmpty } ?? false },
-            set: { if !$0 { request = nil } })
+            set: { if !$0 { request = nil; onClose?() } })
         content
-            .sheet(item: sheet) { r in
+            .sheet(item: sheet, onDismiss: onClose) { r in
                 ConfirmSheet(request: r, targets: targets(r)) { request = nil }
                     .environmentObject(model)
             }

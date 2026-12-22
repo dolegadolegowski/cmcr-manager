@@ -73,6 +73,42 @@ expect "i trafia na listę" "$(sl outstanding show)" "imac99: off, " "komputer n
 out="$(sl outstanding remove 99 --yes)"; code=$?
 expect_code "outstanding remove --yes: kod 0" "$code" 0 "$out"
 
+section "Zajęcia: uszkodzone listy"
+sl_config 'collect=true'
+for cmd in "lesson end 1 --no-wait" "outstanding show" "collect 1"; do
+  for f in outstanding-work lesson-started lesson-materials; do printf '[{"machineName":"imac05"' > "$SL/$f.json"; done
+  out="$(sl $cmd)"
+  expect "uszkodzone listy: ostrzeżenia ($cmd)" "$out" "⚠ Lista niezebranych prac: plik outstanding-work.json jest uszkodzony" \
+    "⚠ Komputery rozpoczętych zajęć: plik lesson-started.json jest uszkodzony" \
+    "⚠ Materiały ostatnich zajęć: plik lesson-materials.json jest uszkodzony"
+done
+[ -n "$(ls "$SL"/outstanding-work.json.*bak 2>/dev/null)" ] && pass "uszkodzona lista: oryginał zachowany jako .bak" || fail "brak kopii .bak" "$(ls "$SL")"
+rm -f "$SL"/outstanding-work.json* "$SL"/lesson-started.json* "$SL"/lesson-materials.json*
+expect_not "listy w porządku: bez ostrzeżeń" "$(sl outstanding show)" "⚠"
+
+section "Zajęcia: komputer, na którym nie pokazano ostrzeżenia"
+sl_config 'warn=true' 'quitApps=true' 'apps="Kalkulator Test"' 'logout=true' 'power="shutdown"' 'collectLabel="bez ostrzeżenia"'
+sl lesson start 1 >/dev/null; echo "praca" > "$SLST/praca.txt"
+rm -rf "$SLOUT"; clear_fakelog; touch "$WORK/fake-no-dialog"
+out="$(sl lesson end 1 --no-wait --yes)"; code=$?
+rm -f "$WORK/fake-no-dialog"
+expect_code "ktoś zalogowany bez ostrzeżenia: kod 1" "$code" 1 "$out"
+expect "ktoś zalogowany bez ostrzeżenia: komputer nazwany z powodem" "$out" \
+  "imac01: na komputerze nie pokazano ostrzeżenia, a ktoś jest na nim zalogowany – pominięto, niczego nie zamknięto." \
+  "Nie zebrano: imac01."
+expect_not "ktoś zalogowany bez ostrzeżenia: aplikacje nie są zamykane" "$out" "▸ [2/5]"
+[ -z "$(fakelog | grep -E 'bootout gui|^shutdown')" ] && [ -z "$(find "$SLOUT" -type f 2>/dev/null)" ] \
+  && pass "ktoś zalogowany bez ostrzeżenia: nic nie zamknięto ani nie wylogowano" || fail "wykonano kroki bez ostrzeżenia" "$(fakelog)"
+expect "praca czeka na liście z powodem" "$(sl outstanding show)" "imac01: bez ostrzeżenia, " "nie pokazano ostrzeżenia, a ktoś jest"
+expect "zajęcia na tym komputerze trwają" "$(cat "$SL/lesson-started.json")" "imac01"
+out="$(sl outstanding collect 1)"; code=$?
+expect_code "potem można ją zebrać: kod 0" "$code" 0 "$out"
+clear_fakelog
+out="$(sl lesson end 1 --no-wait --yes)"; code=$?
+expect_code "z ostrzeżeniem: kod 0" "$code" 0 "$out"
+for _ in $(seq 60); do fakelog | grep -q '^shutdown' && break; sleep 0.5; done
+expect "z ostrzeżeniem: wylogowanie i wyłączenie" "$(fakelog)" "launchctl bootout gui/" "shutdown"
+
 section "Zajęcia: kto nie oddał pracy"
 SLMAT="$WORK/safe-materials"; mkdir -p "$SLMAT/Lekcja"
 echo "materiał" > "$SLMAT/projekt.txt"; echo "karta" > "$SLMAT/Lekcja/karta ą.txt"

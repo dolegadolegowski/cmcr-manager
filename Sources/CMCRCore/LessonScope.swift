@@ -36,11 +36,13 @@ public extension SharedListStore where Element == StartedLesson {
         }
     }
 
-    /// The lesson ended on `ids`.
+    /// The lesson that began before `date` ended on `ids`; one started there later (an earlier end is being repeated)
+    /// goes on.
     @discardableResult
-    func ended(on ids: Set<UUID>) -> String? {
-        guard load().contains(where: { ids.contains($0.machineID) }) else { return nil }
-        return update { $0.removeAll { ids.contains($0.machineID) } }
+    func ended(on ids: Set<UUID>, before date: Date = .distantFuture) -> String? {
+        func over(_ e: StartedLesson) -> Bool { ids.contains(e.machineID) && e.date <= date }
+        guard load().contains(where: over) else { return nil }
+        return update { $0.removeAll(where: over) }
     }
 }
 

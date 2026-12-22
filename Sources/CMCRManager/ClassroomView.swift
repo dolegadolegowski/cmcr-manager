@@ -72,7 +72,7 @@ struct ClassroomView: View {
                         StartLessonSection(confirm: $confirm)
                         progress(.start)
                     case .end:
-                        EndLessonSection(confirm: $confirm)
+                        EndLessonSection()
                         progress(.end)
                     case .attention:
                         AttentionSection()
@@ -375,7 +375,6 @@ private struct EndLessonSection: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject private var classroom = ClassroomModel.shared
     @ObservedObject private var preflight = ClassroomModel.shared.endPreflight
-    @Binding var confirm: ConfirmRequest?
 
     private var c: Binding<LessonEndConfig> { $classroom.config.end }
 
@@ -492,7 +491,6 @@ private struct EndLessonSection: View {
                 .disabled(model.selection.isEmpty || plan.steps.isEmpty || running || preflight.isBusy)
                 .help(buttonHelp)
             }
-            .spaceQuestion(preflight)
         } header: {
             Label("Zakończ zajęcia", systemImage: "flag.checkered")
         } footer: {
@@ -521,7 +519,7 @@ private struct EndLessonSection: View {
     }
 
     func askToEnd() {
-        classroom.askToEnd(model, targets: model.selectedMachines) { confirm = $0 }
+        classroom.askToEnd(model, targets: model.selectedMachines, present: model.askLater)
     }
 }
 

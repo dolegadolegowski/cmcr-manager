@@ -47,7 +47,6 @@ struct OutstandingWorkBar: View {
         .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
         .padding(.horizontal, 20)
         .padding(.top, 10)
-        .spaceQuestion(preflight)
     }
 
     private func row(_ e: OutstandingWork) -> some View {

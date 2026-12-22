@@ -139,7 +139,12 @@ struct ContentView: View {
         } detail: {
             DetailView()
         }
-        .confirmation($model.retryConfirmation)
+        .confirmation($model.retryConfirmation, onClose: model.showNextQuestion)
+        .confirmation($model.lateQuestion, onClose: model.showNextQuestion)
+        // Asked by checks that go on when another section is opened.
+        .spaceQuestion(ClassroomModel.shared.endPreflight)
+        .spaceQuestion(ClassroomModel.shared.outstandingPreflight)
+        .spaceQuestion(model.files.preflight)
         .background(ToolbarTitlesShown())
         .updaterUI(model: model)
         .task {

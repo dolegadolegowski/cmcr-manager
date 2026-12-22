@@ -63,8 +63,15 @@ extension Job {
 }
 
 extension Batch {
-    /// The operator chose to leave out Macs with a logged-in user.
-    var skippedLoggedIn: Bool { jobs.contains { $0.skipReason == .loggedInUser } }
+    /// The operator chose to leave out Macs with a logged-in user, or the end of a lesson did (`Job.SkipReason.late`).
+    var skippedLoggedIn: Bool {
+        jobs.contains {
+            switch $0.skipReason {
+            case .loggedInUser, .late: return true
+            case .unreachable, nil: return false
+            }
+        }
+    }
 }
 
 extension AppModel {
@@ -164,8 +171,14 @@ extension AppModel {
     /// Nested calls (a lesson phase started inside the confirmed action) restore the outer values afterwards.
     func perform(skipping ids: Set<UUID>, reason: Job.SkipReason, confirmation: BatchConfirmation? = nil,
                  _ action: () -> Void) {
+        perform(skipping: Dictionary(ids.map { ($0, reason) }, uniquingKeysWith: { first, _ in first }),
+                confirmation: confirmation, action)
+    }
+
+    /// The same with a reason of its own for every Mac.
+    func perform(skipping reasons: [UUID: Job.SkipReason], confirmation: BatchConfirmation? = nil, _ action: () -> Void) {
         let outer = (pendingSkip, pendingConfirmation)
-        pendingSkip = ids.isEmpty ? nil : (ids, reason)
+        pendingSkip = reasons.isEmpty ? nil : reasons
         pendingConfirmation = confirmation
         defer { (pendingSkip, pendingConfirmation) = outer }
         action()
@@ -198,6 +211,22 @@ extension AppModel {
             skipLoggedIn: batch.skippedLoggedIn) {
             rerun(hosts)
         }
+    }
+
+    // MARK: - Questions after a check
+
+    /// Asks a question that became possible only after a check in the background: by then another section may be on
+    /// screen, and the view that started the check – with its own confirmation – is gone. A question already on screen
+    /// stays; this one follows it.
+    func askLater(_ request: ConfirmRequest) {
+        waitingQuestions.append(request)
+        showNextQuestion()
+    }
+
+    /// Called again when the question on screen was closed.
+    func showNextQuestion() {
+        guard retryConfirmation == nil, lateQuestion == nil, !waitingQuestions.isEmpty else { return }
+        lateQuestion = waitingQuestions.removeFirst()
     }
 
     // MARK: - Status re-checks

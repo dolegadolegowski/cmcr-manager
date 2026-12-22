@@ -94,6 +94,14 @@ extension AppLogicTests {
         classroom.startLesson(model, targets: macs)
         #expect(await AppTestEnvironment.wait { classroom.run?.finished == true })
         #expect(classroom.started.map(\.machineName) == ["imac01", "imac02"])
+        // Switched on later and started with „Powtórz na nieudanych”: remembered like the others.
+        let first = try #require(model.batches.first { $0.title == "Rozpoczęcie zajęć" })
+        model.retry(first, on: [macs[2]])
+        let again = try #require(model.batches.first)
+        #expect(await AppTestEnvironment.wait { again.finished && again.doneTitle == "Zajęcia rozpoczęte" })
+        #expect(classroom.started.contains { $0.machineID == macs[2].id })
+        StartedLessonStore.shared.ended(on: [macs[2].id])
+        classroom.reloadOutstanding()
 
         collectOnly()
         let question = try #require(classroom.endConfirmation(model, targets: [macs[0]], silent: []))
