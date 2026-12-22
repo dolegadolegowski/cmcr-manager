@@ -65,6 +65,15 @@ expect "po zebraniu lista jest pusta" "$(sl outstanding show)" "Nie ma niezebran
 out="$(sl outstanding usun)"; code=$?
 expect_code "outstanding: nieznana czynność, kod 2" "$code" 2 "$out"
 
+sl_config 'collect=false' 'cleanDownloads=true'
+clear_fakelog
+for opt in "--to $WORK/inny" --skip-unity-cache --ignore-space; do
+  out="$(sl lesson end 1 $opt --no-wait --yes)"; code=$?
+  expect_code "lesson end ${opt%% *} bez zbierania prac w scenariuszu: kod 2" "$code" 2 "$out"
+  expect "lesson end ${opt%% *} bez zbierania prac w scenariuszu: komunikat" "$out" "Opcja ${opt%% *}: scenariusz końca zajęć nie zbiera prac"
+done
+[ -z "$(fakelog)" ] && pass "lesson end z opcją bez skutku: nic nie wykonano" || fail "lesson end z opcją bez skutku: wykonano kroki" "$(fakelog)"
+
 sl_config 'collectLabel="off"'
 out="$(sl lesson end 1,99 --no-wait --yes)"; code=$?
 expect_code "jeden komputer nie odpowiada: kod 1" "$code" 1 "$out"

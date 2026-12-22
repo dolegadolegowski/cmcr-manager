@@ -251,7 +251,7 @@ cmcrctl message "Przerwa" "Za 5 minut koniec zajęć" all
 
 | Zadanie | cmcrctl |
 |---|---|
-| scenariusz zajęć z aplikacji | `cmcrctl lesson start\|end KOMP [--no-wait] [--replace-materials] [--to katalog] [--skip-unity-cache] [--ignore-space] [--no-progress]` (komputery naraz, jak w aplikacji; `--to`, `--skip-unity-cache` i `--ignore-space` – tylko `end`: inny folder na prace, bez folderów podręcznych Unity, mimo braku miejsca; kod 1, gdy którychś prac nie zebrano; ostrzega, gdy dzisiejsze zajęcia rozpoczęto też na innych komputerach; `--replace-materials` – tylko `start`, zastępuje pliki uczniów, z potwierdzeniem lub `--yes`) |
+| scenariusz zajęć z aplikacji | `cmcrctl lesson start\|end KOMP [--no-wait] [--replace-materials] [--to katalog] [--skip-unity-cache] [--ignore-space] [--no-progress]` (komputery naraz, jak w aplikacji; `--to`, `--skip-unity-cache` i `--ignore-space` – tylko `end`: inny folder na prace, bez folderów podręcznych Unity, mimo braku miejsca, gdy scenariusz zbiera prace; kod 1, gdy którychś prac nie zebrano; ostrzega, gdy dzisiejsze zajęcia rozpoczęto też na innych komputerach; `--replace-materials` – tylko `start`, zastępuje pliki uczniów, z potwierdzeniem lub `--yes`) |
 | niezebrane prace | `cmcrctl outstanding show\|collect\|remove [KOMP]` (`collect` tylko zbiera, do folderu tamtych zajęć; `remove` z potwierdzeniem lub `--yes`) |
 | tryb uwagi | `cmcrctl lock KOMP [--message "…"] [--minutes N]`, `cmcrctl unlock KOMP` |
 | pytanie do uczniów | `cmcrctl ask "pytanie" KOMP [--buttons "Tak,Nie"]` (bez `--timeout` – czas z aplikacji) |

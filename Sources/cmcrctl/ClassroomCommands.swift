@@ -100,6 +100,10 @@ enum ClassroomCLI {
             where kind != "end" && (a.has(option) || a.value(option) != nil) {
                 use("Opcja \(option) działa tylko z „lesson end”.")
             }
+            for option in ["--to", "--skip-unity-cache", "--ignore-space"]
+            where kind == "end" && !config.end.collect && (a.has(option) || a.value(option) != nil) {
+                use("Opcja \(option): scenariusz końca zajęć nie zbiera prac (włącz ten krok w aplikacji: Zajęcia).")
+            }
             if a.has("--skip-unity-cache") { config.end.collectSkipUnityCaches = true }
             return await lesson(start: kind == "start", config: config, hosts: ModuleHosts.changing(a[1], "lesson \(kind)"),
                                 wait: !a.has("--no-wait"), yes: a.yes, to: a.value("--to"), ignoreSpace: a.has("--ignore-space"),
