@@ -72,6 +72,22 @@ extension AppLogicTests {
         #expect(classroom.outstanding.count == 2)
     }
 
+    /// A damaged list is reported once, not again after every „OK” – the lists are read after every Mac.
+    @Test func aDamagedListIsReportedOnce() throws {
+        let model = AppTestEnvironment.makeModel([])
+        classroom.attach(model)
+        let files = [OutstandingStore.shared.url, StartedLessonStore.shared.url, SentMaterialsStore.shared.url]
+        defer { files.forEach { try? FileManager.default.removeItem(at: $0) }; classroom.reloadOutstanding() }
+        for url in files { try Data("[{ uszkodzony \(UUID().uuidString)".utf8).write(to: url) }
+        model.configIssues = []
+        classroom.reloadOutstanding()
+        #expect(model.configIssues.count == 3)
+        for url in files { #expect(model.configIssues.contains { $0.contains(url.lastPathComponent) }) }
+        model.configIssues = []
+        classroom.reloadOutstanding()
+        #expect(model.configIssues.isEmpty, "ten sam komunikat wrócił po zamknięciu")
+    }
+
     /// Every Mac the lesson runs on, not only the ones with work left – „Pomiń komputery…” applies to all of them.
     @Test func theQuestionAboutLeftWorkListsEveryMacOfTheLesson() throws {
         let macs = ["imac01", "imac02", "imac07"].map { AppTestEnvironment.closedHost($0) }

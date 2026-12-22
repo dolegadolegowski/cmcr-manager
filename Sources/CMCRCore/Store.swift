@@ -182,6 +182,11 @@ public enum ConfigStore {
     /// silently: its original is kept next to it as `<name>.<date>.bak`.
     public static var loadIssues: [String] { loadState.withValue { $0.issues } }
 
+    /// Those of the problems that are about one of `files`.
+    public static func issues(with files: [URL]) -> [String] {
+        loadIssues.filter { issue in files.contains { issue.contains($0.lastPathComponent) } }
+    }
+
     public static var lastSaveError: String? { loadState.withValue { $0.lastSaveError } }
 
     public static func clearLoadIssues() { loadState.withValue { $0.issues = [] } }
@@ -307,7 +312,10 @@ public enum ConfigStore {
         let name = url.lastPathComponent
         let existing = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
             .filter { $0.lastPathComponent.hasPrefix(name + ".") && $0.pathExtension == "bak" }
-        if let same = existing.first(where: { (try? Data(contentsOf: $0)) == data }) { return same }
+        if let same = existing.first(where: { (try? Data(contentsOf: $0)) == data }) {
+            // By the path given, not the resolved one of the listing: the same problem has the same text every time.
+            return dir.appendingPathComponent(same.lastPathComponent)
+        }
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyyMMdd-HHmmss"

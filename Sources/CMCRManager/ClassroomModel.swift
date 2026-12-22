@@ -258,6 +258,8 @@ final class ClassroomModel: ObservableObject {
     @Published var appVersions: AppVersionsResult?
 
     private weak var model: AppModel?
+    /// Problems with the lists of the lessons that were shown already.
+    private var reportedIssues: Set<String> = []
     private var cancellables: Set<AnyCancellable> = []
     private var saveWork: DispatchWorkItem?
 
@@ -406,10 +408,12 @@ final class ClassroomModel: ObservableObject {
         let startedStore = StartedLessonStore.shared
         let startedList = startedStore.load()
         if startedList != started { started = startedList }
+        let materials = SentMaterialsStore.shared
+        _ = materials.load()
         guard let model else { return }
-        let files = [store.url.lastPathComponent, startedStore.url.lastPathComponent]
-        for issue in ConfigStore.loadIssues
-        where files.contains(where: { issue.contains($0) }) && !model.configIssues.contains(issue) {
+        // Once per problem: the list is read again after every Mac, and ConfigStore remembers what it found.
+        for issue in ConfigStore.issues(with: [store.url, startedStore.url, materials.url])
+        where reportedIssues.insert(issue).inserted && !model.configIssues.contains(issue) {
             model.configIssues.append(issue)
         }
     }
