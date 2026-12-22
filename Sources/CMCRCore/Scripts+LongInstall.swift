@@ -149,6 +149,9 @@ public extension Scripts {
         PART="$(sed -n '3,$p' "$CMCR_PHASE_FILE" | while IFS= read -r p; do
           find "$p" -maxdepth 1 -name '*.incomplete' -newer "$CMCR_TMP/start" -exec stat -f %z {} + 2>/dev/null
         done | awk '{ s += $1 } END { if (NR) printf "%.0f", s }')"
+        # Declared `install`, it is a download only while Homebrew's curl runs: a file left by a failed download must not
+        # let anything cut Homebrew while it replaces an application.
+        if [ "$PHASE" = install ] && ! printf '%s\n' "$names" | grep -qx curl; then PART=""; fi
         [ -z "$PART" ] || PHASE=download
       elif [ "$KIND" = unity ] && [ "$PHASE" = download ] \
            && printf '%s\n' "$names" | grep -qxE 'ditto|cpio|pax|xar|pkgutil|hdiutil|unzip|tar|bsdtar|gzip|gunzip|xz|7z|7za|7zz'; then PHASE=unpack

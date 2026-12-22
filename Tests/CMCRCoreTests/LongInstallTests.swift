@@ -137,6 +137,27 @@ import Testing
         #expect(out == "działa\ndziała po zmianie zegara\nnie działa po restarcie\n", "\(out)")
     }
 
+    /// `brew upgrade` goes on with the next program after a failed download: what that left behind is not a download.
+    @Test func aLeftoverDownloadDoesNotMakeInstallingInterruptible() async throws {
+        let out = try await Self.runner("""
+        CMCR_PHASE_FILE="$CMCR_TMP/phase"; WORKER=1; DL="$CMCR_TMP/dl"; mkdir "$DL"
+        : > "$CMCR_TMP/start"; touch -t 200001010000 "$CMCR_TMP/start"; printf 1234 > "$DL/a.incomplete"
+        cmcr_run_procs() { printf '10 bash\\n11 %s\\n' "$NAME"; }
+        for p in install unpack download; do for NAME in ruby curl; do
+          cmcr_phase $p 0 "$DL"; cmcr_run_phase; echo "$p $NAME: $PHASE ${PART:--}"
+        done; done
+        """, kind: "brew")
+        #expect(out == """
+            install ruby: install -
+            install curl: download 4
+            unpack ruby: download 4
+            unpack curl: download 4
+            download ruby: download 4
+            download curl: download 4
+
+            """, "\(out)")
+    }
+
     /// Three slots for the whole app; the fourth waits, is told so, and gives up when it is cancelled.
     @Test func theFourthMacWaitsForASlot() async {
         let gate = HostGate(limit: 1), handle = ProcessHandle(), told = Suite.Collected()
