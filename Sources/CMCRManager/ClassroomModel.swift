@@ -548,11 +548,14 @@ final class ClassroomModel: ObservableObject {
         guard !left.isEmpty else { return replace }
         let message = "Prac z wcześniejszych zajęć nie udało się zebrać: \(OutstandingWork.list(left)). Zbierz je najpierw "
             + "przyciskiem „Zbierz teraz” – uczniowie na kolejnych zajęciach mogą je zmienić lub usunąć."
+        // The Macs the lesson runs on, not only the ones with work left: „Pomiń komputery…” applies to all of them.
+        let wakes = LessonPlan.start(config.start, settings: model.settings).steps.contains(.wake)
+        let affected = wakes ? targets : targets.filter { !model.willSkip($0) }
         return ConfirmRequest(
             title: "Rozpocząć zajęcia mimo niezebranych prac?",
             message: message + (replace.map { "\n\n" + $0.message } ?? ""),
             button: replace?.button ?? "Rozpocznij mimo to", destructive: replace != nil,
-            targets: replace?.targets ?? targets.filter { m in left.contains { $0.machineID == m.id } }) { [weak self] in
+            targets: affected.isEmpty ? targets : affected) { [weak self] in
             self?.startLesson(model, targets: targets)
         }
     }

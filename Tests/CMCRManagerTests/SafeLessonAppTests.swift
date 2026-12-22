@@ -72,6 +72,24 @@ extension AppLogicTests {
         #expect(classroom.outstanding.count == 2)
     }
 
+    /// Every Mac the lesson runs on, not only the ones with work left – „Pomiń komputery…” applies to all of them.
+    @Test func theQuestionAboutLeftWorkListsEveryMacOfTheLesson() throws {
+        let macs = ["imac01", "imac02", "imac07"].map { AppTestEnvironment.closedHost($0) }
+        let model = model(off: [macs[2]], macs, probe: Probe())
+        defer { cleanUp(model) }
+        collectPlan(warn: false)
+        let plan = LessonPlan.end(classroom.config.end, settings: model.settings)
+        OutstandingStore.shared.add([macs[0]], plan: plan, reason: "test")
+        var start = LessonStartConfig()
+        start.wake = false
+        classroom.config.start = start
+        let question = try #require(classroom.startConfirmation(model, targets: macs))
+        #expect(question.message.contains("imac01 (3A, "))
+        #expect(question.targets?.map(\.name) == ["imac01", "imac02"])     // imac07 is off and nobody wakes it
+        classroom.config.start.wake = true
+        #expect(classroom.startConfirmation(model, targets: macs)?.targets?.count == 3)
+    }
+
     @Test func aMacThatAnswersAfterTheCountdownTakesPart() async throws {
         let a = AppTestEnvironment.closedHost("imac01"), b = AppTestEnvironment.closedHost("imac02")
         let probe = Probe()
