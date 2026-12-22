@@ -351,6 +351,7 @@ struct LMStudioSection: View {
     }
 
     func send(_ chosen: LMStudioModel, from origin: LMStudioOrigin) {
+        let allowTight = allowTight
         let targets = model.actionTargets.filter { $0.id != origin.machine?.id }
         let bytes = chosen.sizeBytes > 0 ? chosen.sizeBytes : nil
         let decisions = targets.map { m in
@@ -364,7 +365,6 @@ struct LMStudioSection: View {
             return
         }
         let estimate = ShareEstimate(bytes: bytes, computers: run.count, speeds: model.measuredSpeeds(run))
-        let allowTight = allowTight
         confirm = ConfirmRequest(title: "Rozesłać \(chosen.folder) na konto „\(student)”?",
                                  message: "Źródło: \(origin.name). \(ShareEstimate.nothingFromInternet) \(estimate.sending) \(summary)",
                                  button: "Roześlij", destructive: false, targets: run) {
