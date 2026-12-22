@@ -278,7 +278,7 @@ struct CLI: Sendable {
         return (list.count > 8 ? shown + " …" : shown) + " (\(plural(list.count, "komputer", "komputery", "komputerów")))"
     }
 
-    func header(_ host: Machine) -> String { "== \(host.name) (\(host.destination)) ==" }
+    @Sendable func header(_ host: Machine) -> String { "== \(host.name) (\(host.destination)) ==" }
 
     /// Streams one remote script per host under a header; the common shape of most commands. `note` may add a
     /// hint for the terminal under a host's result – below the reason of a failure (AUDIT REV-38) – e.g. the
