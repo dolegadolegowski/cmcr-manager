@@ -150,7 +150,8 @@ struct InstallView: View {
         let sha = Scripts.normalizedSHA256(downloadSHA)
         let targets = model.actionTargets
         let direct = LongInstall.url(url, sha256: sha, allowUnsigned: model.installAllowUnsigned)
-        let title = "Instalacja z URL: \((url as NSString).lastPathComponent)"
+        // Without the query, which may hold a token: the title goes to the actions log and the notifications.
+        let title = "Instalacja z URL: \(direct.title)"
         guard let installer = try? OnceInstaller(url, sha256: sha), !targets.isEmpty, once || targets.count > 1 else {
             runInstall(.installURL, title, on: model.selectedMachines, direct)
             return

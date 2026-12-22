@@ -16,12 +16,13 @@ public extension ConfigStore {
 /// actions.log entries of cmcrctl, in the app's format „<co> → imac01, imac02” (AppModel.runBatch).
 public enum CommandLineLog {
     /// The command line as typed, on one line: control characters escaped, arguments with spaces or shell characters
-    /// quoted, long ones shortened, passwords in URLs (`https://konto:hasło@…`) hidden. It can be pasted into a
+    /// quoted, long ones shortened, passwords (`https://konto:hasło@…`) and what follows `?` or `#` in URLs – often a
+    /// token – hidden. It can be pasted into a
     /// terminal (the `logout --force` hint): only words of plain characters stay unquoted – not `!` (history
     /// expansion in interactive zsh and bash, even outside quotes) and not a leading `=` (zsh: a command's path).
     public static func describe(_ arguments: [String], limit: Int = 120) -> String {
         arguments.map { argument in
-            var text = TerminalText.escape(hidingURLPassword(argument), keepBackslash: true)
+            var text = TerminalText.escape(hidingURLPassword(hidingURLQueries(argument)), keepBackslash: true)
             if text.count > limit { text = String(text.prefix(max(1, limit - 1))) + "…" }
             // The first scalar, not Character: a mark after the `=` joins it into one Character (AUDIT REV-56).
             let plain = !text.isEmpty && text.unicodeScalars.first != "=" && text.unicodeScalars.allSatisfy(isPlainInShell)
@@ -40,6 +41,16 @@ public enum CommandLineLog {
     /// „cmcrctl exec … → imac01, imac02”.
     public static func line(_ what: String, hosts: [String]) -> String {
         "\(what) → \(hosts.joined(separator: ", "))"
+    }
+
+    /// „https://x.pl/a.pkg?token=…” → „https://x.pl/a.pkg?…”, also for addresses inside a command.
+    static func hidingURLQueries(_ text: String) -> String {
+        text.replacingOccurrences(of: #"(://[^\s?#'"]*[?#])[^\s'"]+"#, with: "$1…", options: .regularExpression)
+    }
+
+    /// An address as it may be shown and logged: without the account, the query and the fragment.
+    static func publicURL(_ url: String) -> String {
+        hidingURLPassword(String(url.prefix { $0 != "?" && $0 != "#" }))
     }
 
     static func hidingURLPassword(_ text: String) -> String {

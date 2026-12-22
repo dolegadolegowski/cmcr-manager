@@ -51,6 +51,18 @@ struct P2CliActionLogTests {
         #expect(CommandLineLog.describe(["install-url", "https://example.com/a@b.pkg"])
                 == "install-url https://example.com/a@b.pkg")
     }
+
+    /// The query and the fragment often hold a token; the rest of a command with an address stays readable.
+    @Test func tokensInURLsAreHidden() {
+        #expect(CommandLineLog.describe(["install-url", "https://example.com/a.pkg?token=TAJNE&x=a@b", "all"])
+                == "install-url 'https://example.com/a.pkg?…' all")
+        #expect(CommandLineLog.describe(["install-url", "https://jan:tajne@example.com?token=TAJNE"])
+                == "install-url 'https://***@example.com?…'")
+        #expect(CommandLineLog.describe(["exec", "curl 'https://x.pl/a#TAJNE' https://x.pl/b?TAJNE | sh; echo ok?", "1"])
+                == #"exec 'curl '\''https://x.pl/a#…'\'' https://x.pl/b?… | sh; echo ok?' 1"#)
+        #expect(CommandLineLog.publicURL("https://jan:tajne@x.pl/d/Gra.pkg?a=1#b") == "https://***@x.pl/d/Gra.pkg")
+        #expect(CommandLineLog.publicURL("file:///tmp/Gra.pkg") == "file:///tmp/Gra.pkg")
+    }
 }
 
 struct P2CliCollectTests {

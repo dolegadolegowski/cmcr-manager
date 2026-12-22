@@ -152,6 +152,18 @@ import Testing
         }
     }
 
+    /// The output of a download goes to a log on the iMac: a token in the address does not.
+    @Test func theOutputDoesNotShowTheTokenOfAnAddress() async throws {
+        let dir = try Self.scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data("x".utf8).write(to: dir.appendingPathComponent("Gra.pkg"))
+        for (url, shown) in [("file://\(dir.path)/Gra.pkg?token=TAJNE#TAJNE", "→ Pobieranie file://\(dir.path)/Gra.pkg\n"),
+                             ("http://jan:TAJNE@x.invalid/Gra.pkg?token=TAJNE", "Podano: http://***@x.invalid/Gra.pkg\n")] {
+            let r = try await Self.bash(Scripts.installFromURL(url, allowUnsigned: true).body, processes: "", dir: dir)
+            #expect(r.out.contains(shown) && !r.out.contains("TAJNE"), "\(r.out)")
+        }
+    }
+
     /// Several items: the rest is installed; a real failure is reported as 1, not as „open”.
     @Test func codesOfSeveralItems() async throws {
         let dir = try Self.scratch()

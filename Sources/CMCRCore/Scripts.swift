@@ -593,13 +593,14 @@ public enum Scripts {
     ///
     /// Only over https (also after redirects; `file://` for a file already on the Mac): the download goes
     /// straight into a root installer on every selected Mac. With `sha256` the file must have exactly that
-    /// checksum. Then the same signature check as for uploaded installers (`allowUnsigned`).
+    /// checksum. Then the same signature check as for uploaded installers (`allowUnsigned`). The output, which stays in
+    /// a log on the Mac, shows the address without its query: that may be a token.
     public static func installFromURL(_ url: String, sha256: String? = nil, allowUnsigned: Bool = false) -> RemoteScript {
         RemoteScript(installPrelude(allowUnsigned: allowUnsigned) + #"""
-        URL=\#(shQuote(url)); SHA=\#(shQuote((sha256 ?? "").lowercased()))
+        URL=\#(shQuote(url)); SHOWN=\#(shQuote(CommandLineLog.publicURL(url))); SHA=\#(shQuote((sha256 ?? "").lowercased()))
         case "$(printf '%s' "$URL" | tr '[:upper:]' '[:lower:]')" in
           https://?*|file://*) ;;
-          *) echo "✘ Instalator można pobrać tylko przez https:// (połączenie szyfrowane) – przez http:// ktoś w sieci mógłby podmienić plik. Podano: $URL" >&2; exit 2 ;;
+          *) echo "✘ Instalator można pobrać tylko przez https:// (połączenie szyfrowane) – przez http:// ktoś w sieci mógłby podmienić plik. Podano: $SHOWN" >&2; exit 2 ;;
         esac
         case "$SHA" in
           "") ;;
@@ -609,7 +610,7 @@ public enum Scripts {
         NAME="$(basename "${URL%%[?#]*}")"
         case "$NAME" in ""|/|.|..|*:*) NAME="download" ;; esac
         mkdir -p "$CMCR_TMP/dl"; F="$CMCR_TMP/dl/$NAME"
-        echo "→ Pobieranie $URL"
+        echo "→ Pobieranie $SHOWN"
         TOTAL="$(curl -sIL --proto '=https,file' --proto-redir '=https' --max-time 15 "$URL" 2>/dev/null | tr -d '\r' \
           | awk 'tolower($1) == "content-length:" && $2 + 0 > 0 {n = $2} END {printf "%.0f", n}')"
         cmcr_phase download "$TOTAL" "$F"

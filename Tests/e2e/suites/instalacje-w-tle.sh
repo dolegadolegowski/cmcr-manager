@@ -220,7 +220,8 @@ if [ -e "$WORK/in/Test Pakiet.pkg" ] || { mkdir -p "$WORK/pkgroot/cmcr"; echo x 
   expect_code "install-url: zerwane połączenie – kod 0" "$code" 0 "$out"
   expect "install-url: zerwane połączenie – zainstalowano" "$out" "instalacja trwa na nim dalej" "Zainstalowano pakiet"
   [ "$(li_count "installer -pkg")" = 1 ] && pass "install-url: zainstalowano raz" || fail "install-url: liczba instalacji" "$(fakelog)"
-  grep -q "TAJNY" "$LI/url/state" && fail "install-url: token z adresu w stanie" || pass "install-url: stan bez tokenu z adresu"
+  grep -rq "TAJNY" "$LI/url" "$LIO/url" && fail "install-url: token z adresu w stanie, dzienniku albo wyniku" || pass "install-url: stan, dziennik i wynik bez tokenu z adresu"
+  grep -q "TAJNY" "$WORK/config/actions.log" && fail "install-url: token z adresu w dzienniku działań" || pass "install-url: dziennik działań bez tokenu z adresu"
   li_reset; : > "$WORK/curl.stall"
   out="$(ctlpw _builder long 1 url "$URL" --allow-unsigned --stall 4)"; code=$?
   expect_code "install-url: zastój – kod 12" "$code" 12 "$out"
