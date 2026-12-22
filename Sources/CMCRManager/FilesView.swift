@@ -362,7 +362,7 @@ private struct FilesPage: View {
             title: "Wyczyścić folder „\(title)”?",
             message: "Cała zawartość \(path) zostanie trwale usunięta \(Polish.onComputers(affected.count)): \(names(affected)). Tej operacji nie można cofnąć.",
             button: "Usuń zawartość") {
-            model.from(.filesClean) {
+            _ = model.from(.filesClean) {
                 model.runScript("Wyczyść \(path)", on: list, section: .files) { _ in Scripts.cleanFolder(path) }
             }
         }
