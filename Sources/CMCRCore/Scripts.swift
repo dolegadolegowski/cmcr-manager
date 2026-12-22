@@ -1461,11 +1461,14 @@ public enum Scripts {
     """#
 
     /// Power actions run detached (the SSH session ends first). A restart first arms the FileVault unlock
-    /// (`cmcr_arm_authrestart`, see `fileVaultArmFunction`).
-    public static func power(_ action: PowerAction) -> RemoteScript {
+    /// (`cmcr_arm_authrestart`, see `fileVaultArmFunction`). A restart or shutdown is refused while a long installation is
+    /// going on (`installGuard`), unless the teacher chose `evenDuringInstall`.
+    public static func power(_ action: PowerAction, evenDuringInstall: Bool = false) -> RemoteScript {
+        let installGuard = evenDuringInstall ? "" : installGuard(action)
         switch action {
         case .restart:
             return RemoteScript(#"""
+            \#(installGuard)
             \#(fileVaultArmFunction)
             cmcr_arm_authrestart "przy tym restarcie"
             echo 'Ponowne uruchamianie za 2 s…'
@@ -1473,6 +1476,7 @@ public enum Scripts {
             """#, asRoot: true)
         case .shutdown:
             return RemoteScript(#"""
+            \#(installGuard)
             if [ "$(fdesetup isactive 2>/dev/null)" = "true" ]; then
               echo "⚠︎ FileVault jest włączony: po włączeniu iMac poczeka na odblokowanie hasłem przy komputerze." >&2
             fi

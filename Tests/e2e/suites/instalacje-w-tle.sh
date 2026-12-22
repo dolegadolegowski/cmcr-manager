@@ -130,6 +130,39 @@ expect_code "folder stanu jako dowiązanie – odmowa" "$code" 70 "$out"
 [ -z "$(ls -A "$WORK/obcy")" ] && pass "folder stanu jako dowiązanie: nic nie zapisano" || fail "zapisano przez dowiązanie" "$(ls "$WORK/obcy")"
 rm -f "$LI"
 
+section "Instalacje w tle – wyłączenie i restart w trakcie instalacji"
+li_bg="$(ctlpw exec '/bin/bash --noprofile --norc -c "type shutdown pmset" 2>&1 | grep -c "is a function"' 1 --root | tail -1)"
+li_reset; echo 60 > "$WORK/unity-hub.slow"
+li_start power _builder long 1 unity 6000.6.3f1
+if [ "$li_bg" != 2 ]; then fail "atrapy niewidoczne w procesie w tle – testy zasilania pominięte" "$li_bg"
+elif li_wait 30 li_has power "Pobieranie i rozpakowywanie"; then
+  for cmd in "power shutdown 1" "power restart 1" "power-later shutdown 5 1" "power-later restart 0 1"; do
+    out="$(ctlpw $cmd --yes)"; code=$?
+    expect_code "$cmd w trakcie instalacji – odmowa, kod 1" "$code" 1 "$out"
+    expect "$cmd w trakcie instalacji – komunikat" "$out" "✘ Trwa instalacja: Unity 6000.6.3f1 (od " "Poczekaj, aż się skończy" "--force"
+  done
+  LI_CFG="$WORK/long-config"; mkdir -p "$LI_CFG"; cp "$WORK/config/hosts.json" "$WORK/config/settings.json" "$LI_CFG/"
+  echo '{"end":{"warn":false,"collect":false,"quitApps":false,"cleanShared":false,"cleanDownloads":false,"logout":false,"power":"shutdown"}}' > "$LI_CFG/classroom.json"
+  out="$(CMCR_CONFIG_DIR="$LI_CFG" ctlpw lesson end 1 --no-wait --yes </dev/null)"; code=$?
+  expect_code "koniec zajęć w trakcie instalacji – kod 1" "$code" 1 "$out"
+  expect "koniec zajęć w trakcie instalacji – krok nieudany z nazwą instalacji" "$out" "Wyłącz" "Trwa instalacja: Unity 6000.6.3f1 (od "
+  sleep 3
+  expect_not "w trakcie instalacji nic nie wyłączono" "$(fakelog)" "shutdown -"
+  out="$(ctlpw power sleep 1 --force --yes)"; code=$?
+  expect_code "power sleep --force – kod 2" "$code" 2 "$out"
+  out="$(ctlpw power-later sleep 5 1 --force --yes)"; code=$?
+  expect_code "power-later sleep --force – kod 2" "$code" 2 "$out"
+  out="$(ctlpw power shutdown 1 --force --yes)"; code=$?
+  expect_code "power shutdown --force – kod 0" "$code" 0 "$out"
+  li_wait 10 li_logged "shutdown -h now" && pass "power shutdown --force: wyłączono" || fail "power shutdown --force" "$(fakelog)"
+  # Nothing is left of the installation but its state: it must not keep the Mac on.
+  worker="$(li_state unity worker)"; kill -KILL "$(li_state unity pid)"; pkill -KILL -g "$worker"; li_end 60
+  clear_fakelog
+  out="$(ctlpw power restart 1 --yes)"; code=$?
+  expect_code "stan po przerwanej instalacji nie blokuje restartu – kod 0" "$code" 0 "$out"
+  li_wait 10 li_logged "shutdown -r now" && pass "stan po przerwanej instalacji: uruchomiono ponownie" || fail "restart po przerwanej instalacji" "$(fakelog)"
+else fail "zasilanie w trakcie instalacji – instalacja nie ruszyła" "$(cat "$LIO/power")"; kill "$LI_PID"; fi
+
 section "Unity – dodawanie modułów (cmcrctl unity modules)"
 li_reset
 out="$(ctlpw unity modules 6000.6 1 </dev/null)"; code=$?

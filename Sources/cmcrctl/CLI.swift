@@ -71,8 +71,10 @@ Sesja i zasilanie
   message "tytuł" "treść" KOMP [--notification]   okno z wiadomością (lub powiadomienie)
   logout KOMP [--force]                    poproś o wylogowanie (aplikacje mogą zapytać o zapis);
                                            --force: wyloguj natychmiast (także sesje w tle)
-  power restart|shutdown|sleep|display-sleep KOMP
-                                           uruchom ponownie | wyłącz | uśpij | uśpij ekran
+  power restart|shutdown|sleep|display-sleep KOMP [--force]
+                                           uruchom ponownie | wyłącz | uśpij | uśpij ekran; komputer, na którym
+                                           trwa instalacja (Unity, Homebrew, instalator z adresu), nie jest
+                                           wyłączany (kod 1) – --force: wyłącz lub uruchom ponownie mimo to
   wake KOMP [--wait] [--dry-run]           obudź przez sieć (Wake-on-LAN, wymaga adresu MAC; najpierw MAC
                                            karty Ethernet); --wait: czekaj do 3 min, aż komputery odpowiedzą
 
@@ -754,15 +756,18 @@ struct CLI: Sendable {
             "display-sleep": .displaySleep, "displaysleep": .displaySleep,
         ]
         guard let name = args[1], let action = actions[name.lowercased()] else {
-            usageError("Użycie: cmcrctl power restart|shutdown|sleep|display-sleep KOMP")
+            usageError("Użycie: cmcrctl power restart|shutdown|sleep|display-sleep KOMP [--force]")
         }
-        args.expect("power", options: Self.parallel, positional: 3)
+        args.expect("power", options: Self.parallel.union(["--force"]), positional: 3)
+        let now = force
+        if now, action != .restart, action != .shutdown { usageError("Opcja --force działa tylko z „power restart” i „power shutdown”.") }
         let list = targets(args[2])
         if action != .displaySleep {
-            confirm("\(action.label): \(names(list))? Zalogowani użytkownicy mogą stracić niezapisane dane.")
+            confirm("\(action.label): \(names(list))? Zalogowani użytkownicy mogą stracić niezapisane dane."
+                    + (now ? " Trwające instalacje zostaną przerwane w połowie." : ""))
         }
         logAction(list)
-        return await runScript(on: list) { _ in Scripts.power(action) }
+        return await runScript(on: list) { _ in Scripts.power(action, evenDuringInstall: now) }
     }
 
     /// Wake-on-LAN as in the app: packets for the Ethernet MAC the Mac reported last (status-cache.json of the app),

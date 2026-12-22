@@ -256,7 +256,7 @@ cmcrctl message "Przerwa" "Za 5 minut koniec zajęć" all
 | tryb uwagi | `cmcrctl lock KOMP [--message "…"] [--minutes N]`, `cmcrctl unlock KOMP` |
 | pytanie do uczniów | `cmcrctl ask "pytanie" KOMP [--buttons "Tak,Nie"]` (bez `--timeout` – czas z aplikacji) |
 | harmonogram zasilania | `cmcrctl schedule show [KOMP]`, `cmcrctl schedule set\|clear KOMP [--on MTWRF@07:45] [--off MTWRF@16:30]` (bez `--on`/`--off` – harmonogram i zasady zapisane w aplikacji) |
-| restart/wyłączenie za N min | `cmcrctl power-later restart\|shutdown\|sleep N KOMP [--warn "…"]`, `cmcrctl power-cancel KOMP` |
+| restart/wyłączenie za N min | `cmcrctl power-later restart\|shutdown\|sleep N KOMP [--warn "…"] [--force]`, `cmcrctl power-cancel KOMP` |
 | nazwy komputerów (z listy; `--name` tylko dla jednego komputera) | `cmcrctl rename-computer KOMP [--name "…"] [--dry-run] [--update-list]` (lub `rename KOMP …`) |
 | wersja aplikacji, FileVault, raport | `cmcrctl app-version "Nazwa" [KOMP]`, `cmcrctl filevault [KOMP]`, `cmcrctl report plik.csv` |
 
@@ -281,6 +281,7 @@ Unity (edytor, moduły), Android SDK, `brew install|reinstall|upgrade` (także �
 - Pobieranie, które stoi (Unity 20 minut, Homebrew 10, adres 5 – bez żadnego wyniku i bez przyrostu danych), jest przerywane z komunikatem (kod 12), tak samo instalacja trwająca za długo (5, 2 i 3 godziny; kod 13). Rozpakowywania i instalowania te limity nie przerywają.
 - „Przerwij” i Ctrl-C zatrzymują pracę na iMacu, ale nie w trakcie instalowania pakietu `.pkg` ani podmiany programu – wtedy zadanie mówi, że instalacja dokończy się sama.
 - Gdy iMac uruchomi się ponownie albo procesy instalacji znikną, wynik jest nieznany i jest zgłaszany jako błąd (kod 15), nigdy jako sukces.
+- Wyłączenie i ponowne uruchomienie przerwałyby instalację w połowie, więc komputer, na którym ona trwa, zostaje włączony: „Zakończ zajęcia”, Sesja i zasilanie, `cmcrctl power` i `power-later` zgłaszają błąd z nazwą instalacji (zaplanowane na później sprawdza to jeszcze raz, gdy przyjdzie pora). Poczekaj, aż się skończy, albo wymuś: „Także tam, gdzie trwa instalacja” w pytaniu przed wyłączeniem lub `--force` w `cmcrctl`. Nie dotyczy to harmonogramu zasilania ani restartu po aktualizacji macOS.
 - Stan i dziennik ostatniej instalacji: `~/Library/Logs/CMCR/install/<rodzaj>` konta administratora, dla instalatora z adresu `/Library/Application Support/CMCR/install/url` (foldery 0700, bez hasła, dziennik do 4 MB).
 
 ## Pobierz raz, roześlij wszystkim
