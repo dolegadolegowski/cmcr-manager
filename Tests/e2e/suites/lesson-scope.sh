@@ -2,7 +2,14 @@
 
 section "Zajęcia: zakończenie tylko na części komputerów (lesson-scope)"
 LC="$WORK/scope-config"; mkdir -p "$LC"
-cp "$WORK/config/hosts.json" "$WORK/config/settings.json" "$LC/"
+cp "$WORK/config/settings.json" "$LC/"
+# Two list entries for the one test account.
+python3 - "$WORK/config/hosts.json" "$LC/hosts.json" <<'PY'
+import json, sys
+first = json.load(open(sys.argv[1]))[0]
+second = dict(first, id="22222222-2222-2222-2222-222222222222", name="imac02")
+json.dump([first, second], open(sys.argv[2], "w"))
+PY
 printf '{"collectFolder":"%s"}' "$WORK/scope-zebrane" > "$LC/files.json"
 cat > "$LC/classroom.json" <<'JSON'
 {"start": {"wake": false, "sendMaterials": false, "openApps": false, "greet": true, "greetingText": "Witajcie"},
