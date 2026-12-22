@@ -525,6 +525,19 @@ final class ClassroomModel: ObservableObject {
         return request
     }
 
+    /// „Przerwij” on single Macs of the end of a lesson, running or still waiting: their work was not collected and
+    /// nothing else would say so. The whole routine stopped: the lesson goes on, nothing to remember.
+    private func rememberInterrupted(_ model: AppModel, _ batch: Batch, _ run: LessonRun) {
+        guard !run.cancelled, let collect = run.plan.steps.firstIndex(of: .collect) else { return }
+        let left = batch.jobs.map { ($0.machine, $0.state) }.filter { m, state in
+            if case .done = run.state(m.id, collect) { return false }
+            return state == .cancelled
+        }.map(\.0)
+        model.reportSaveProblem(OutstandingStore.shared.add(left, plan: run.plan, reason: OutstandingWork.interruptedReason),
+                                in: "outstanding-work.json")
+        reloadOutstanding()
+    }
+
     /// The lesson ended on every Mac of `run` that was not left out for its logged-in student: they are no longer
     /// expected at the next end, and the class label belongs to an earlier lesson from now on.
     private func lessonEnded(_ model: AppModel, _ run: LessonRun) {
@@ -651,7 +664,10 @@ final class ClassroomModel: ObservableObject {
             run.phase = "W toku"
             model.perform(skipping: skip?.ids ?? [], reason: skip?.reason ?? .loggedInUser, confirmation: confirmation) {
                 self.launch(plan, run: run, title: "Zakończenie zajęć", range: first..<plan.steps.count, model: model,
-                            completion: { _ in finish() })
+                            completion: { batch in
+                    self.rememberInterrupted(model, batch, run)
+                    finish()
+                })
             }
         }
         guard plan.steps.first == .warn else { rest(); return }

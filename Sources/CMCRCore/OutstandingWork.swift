@@ -88,6 +88,7 @@ public struct OutstandingWork: Codable, Equatable, Identifiable, Sendable {
     }
 
     public static let unreachableReason = "komputer nie odpowiadał na koniec zajęć"
+    public static let interruptedReason = "zbieranie prac przerwano"
 
     /// „3A Unity, 21.12.2026 14:30”.
     public var lesson: String {

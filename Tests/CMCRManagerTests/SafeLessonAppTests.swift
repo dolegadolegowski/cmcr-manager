@@ -90,6 +90,29 @@ extension AppLogicTests {
         #expect(classroom.startConfirmation(model, targets: macs)?.targets?.count == 3)
     }
 
+    /// „Przerwij” on one Mac, here before its turn came: its work goes on the list, the others' ends as usual.
+    @Test func workOfAnInterruptedMacIsRemembered() async throws {
+        let a = AppTestEnvironment.closedHost("imac01"), b = AppTestEnvironment.closedHost("imac07")
+        let model = model(off: [], [a, b], probe: Probe())
+        defer { cleanUp(model) }
+        collectPlan(warn: false)
+        classroom.endLesson(model, targets: [a, b])
+        let run = try #require(classroom.run)
+        try #require(run.batches.first?.jobs.first { $0.machine.id == b.id }).handle.cancel()
+        #expect(await AppTestEnvironment.wait { run.finished })
+        #expect(!run.cancelled)
+        #expect(classroom.outstanding.first { $0.machineID == b.id }?.reason == OutstandingWork.interruptedReason)
+        #expect(classroom.outstanding.count == 2)
+
+        // Stopped as a whole: the lesson goes on, nothing is remembered.
+        OutstandingStore.shared.update { $0 = [] }
+        classroom.endLesson(model, targets: [a, b])
+        let stopped = try #require(classroom.run)
+        stopped.cancel()
+        #expect(await AppTestEnvironment.wait { stopped.finished })
+        #expect(classroom.outstanding.isEmpty)
+    }
+
     @Test func aMacThatAnswersAfterTheCountdownTakesPart() async throws {
         let a = AppTestEnvironment.closedHost("imac01"), b = AppTestEnvironment.closedHost("imac02")
         let probe = Probe()
