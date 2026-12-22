@@ -4,7 +4,7 @@ import SwiftUI
 /// Extra state and sheets for SnapshotRenderer (UI review of Pliki, Przeglądarka plików, Polecenia, Aplikacje,
 /// Instalacja, Aktualizacje):
 /// - CMCR_SNAPSHOT_BROWSE=<remote folder> opens it in the file browser (and the folder picker) first;
-/// - CMCR_SNAPSHOT_PRELOAD=updates,programs,installed,command,advanced fills the pages first: checks macOS updates, reads the
+/// - CMCR_SNAPSHOT_PRELOAD=updates,programs,installed,lmstudio,command,advanced fills the pages first: checks macOS updates, reads the
 ///   installed apps, runs `echo` from Polecenia (only with a demo or test configuration: Tests/ui/demo-env.sh),
 ///   opens the advanced push options;
 /// - CMCR_SNAPSHOT_SHEETS=folder-picker,save-snippet also renders those sheets on their own: a sheet is a separate
@@ -21,6 +21,7 @@ enum SnapshotSheets {
         guard !preload.isEmpty, !targets.isEmpty else { return }
         let section = model.section
         if preload.contains("installed") { model.refreshInstalledApps(targets) }
+        if preload.contains("lmstudio") { model.refreshLMStudio(targets) }
         if preload.contains("updates") {
             model.section = .updates
             model.checkUpdates(targets)

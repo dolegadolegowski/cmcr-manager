@@ -338,15 +338,12 @@ struct LMStudioSection: View {
                 .disabled(chosen == nil)
             }
             if let origin, let chosen {
-                HStack(spacing: 16) {
-                    Picker("Źródło", selection: Binding(get: { origin.id }, set: { originID = $0; sendFolder = "" })) {
-                        ForEach(origins) { Text($0.name).tag($0.id) }
-                    }
-                    .fixedSize()
-                    Picker("Model do rozesłania", selection: Binding(get: { chosen.folder }, set: { sendFolder = $0 })) {
-                        ForEach(origin.models, id: \.folder) { m in
-                            Text("\(m.folder) – \(LMStudio.gb(m.sizeBytes))").tag(m.folder)
-                        }
+                Picker("Źródło modelu", selection: Binding(get: { origin.id }, set: { originID = $0; sendFolder = "" })) {
+                    ForEach(origins) { Text($0.name).tag($0.id) }
+                }
+                Picker("Model do rozesłania", selection: Binding(get: { chosen.folder }, set: { sendFolder = $0 })) {
+                    ForEach(origin.models, id: \.folder) { m in
+                        Text("\(m.folder) – \(LMStudio.gb(m.sizeBytes))").tag(m.folder)
                     }
                 }
             }
