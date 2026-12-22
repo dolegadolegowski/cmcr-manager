@@ -238,6 +238,8 @@ private func lineCount(_ url: URL) -> Int {
 
     // MARK: - Unity caches
 
+    static let unityCacheFolders = ["Library", "Temp", "Logs", "obj"]
+
     @Test func pullArchiveSkipsUnityCachesOnlyInsideUnityProjects() async throws {
         let root = try labDir()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -246,7 +248,7 @@ private func lineCount(_ url: URL) -> Int {
         for project in ["Gra [1] *test*", "Druga gra"] {
             try write("a", src.appendingPathComponent("\(project)/Assets/Scena.unity"))
             try write("p", src.appendingPathComponent("\(project)/ProjectSettings/ProjectVersion.txt"))
-            for cache in CollectOptions.unityCacheFolders {
+            for cache in Self.unityCacheFolders {
                 try write("x", src.appendingPathComponent("\(project)/\(cache)/cache.bin"))
             }
             try write("l", src.appendingPathComponent("\(project)/Assets/Library/moj-skrypt.cs"))
@@ -256,13 +258,13 @@ private func lineCount(_ url: URL) -> Int {
         try write("3", src.appendingPathComponent("Notatki/Assets/zostaje.txt"))
         let packed = root.appendingPathComponent("packed.bin")
         let r = await runLocally(Scripts.pullArchive(source: src.path, asRoot: false,
-                                                     options: CollectOptions(compress: true, skipUnityCaches: true)),
+                                                     options: CollectOptions(compress: true, projectFilesOnly: true)),
                                  in: root, stdoutFile: packed)
         #expect(r.succeeded, "\(r.stderrText)")
         let list = await ProcessRunner.run("/usr/bin/tar", ["-tf", packed.path])
         let names = Set(list.stdoutText.split(separator: "\n").map(String.init))
         for project in ["Gra [1] *test*", "Druga gra"] {
-            for cache in CollectOptions.unityCacheFolders {
+            for cache in Self.unityCacheFolders {
                 #expect(!names.contains { $0.hasPrefix("./\(project)/\(cache)/") }, "\(project)/\(cache) was collected")
             }
             #expect(names.contains("./\(project)/Assets/Scena.unity"))
@@ -271,7 +273,7 @@ private func lineCount(_ url: URL) -> Int {
         }
         #expect(names.contains("./Gra [1] *test*2/Library/zostaje.txt"), "only exactly that project's folders")
         #expect(names.contains("./Notatki/Library/zostaje.txt"), "no ProjectSettings: not a Unity project")
-        #expect(r.stderrText.contains("Pominięto foldery podręczne Unity (Library, Temp, Logs, obj) w: Druga gra"))
+        #expect(r.stderrText.contains("Pominięto pliki, które program odtworzy sam (Library, Logs, Temp, obj) w: Druga gra"))
 
         // The collected folder itself is a Unity project; and without the option nothing is skipped.
         let solo = root.appendingPathComponent("projekt")
@@ -279,7 +281,7 @@ private func lineCount(_ url: URL) -> Int {
         try write("p", solo.appendingPathComponent("ProjectSettings/p.asset"))
         try write("x", solo.appendingPathComponent("Library/x.bin"))
         _ = await runLocally(Scripts.pullArchive(source: solo.path, asRoot: false,
-                                                 options: CollectOptions(compress: false, skipUnityCaches: true)),
+                                                 options: CollectOptions(compress: false, projectFilesOnly: true)),
                              in: root, stdoutFile: packed)
         let soloList = await ProcessRunner.run("/usr/bin/tar", ["-tf", packed.path])
         #expect(!soloList.stdoutText.contains("./Library/") && soloList.stdoutText.contains("./Assets/a.cs"))
@@ -298,7 +300,7 @@ private func lineCount(_ url: URL) -> Int {
         let solo = root.appendingPathComponent("MojaGra")
         try write("p", solo.appendingPathComponent("ProjectSettings/ProjectVersion.txt"))
         try write("a", solo.appendingPathComponent("Assets/Gracz.cs"))
-        for cache in CollectOptions.unityCacheFolders {
+        for cache in Self.unityCacheFolders {
             try write("x", solo.appendingPathComponent("\(cache)/cache.bin"))
         }
         let work = ["Assets/Library/Narzedzia.cs", "Assets/Temp", "Assets/Skrypty/Logs/Dziennik.cs", "Assets/obj/model.obj",
@@ -310,7 +312,7 @@ private func lineCount(_ url: URL) -> Int {
         let packed = root.appendingPathComponent("packed.bin")
         for compress in [false, true] {
             let r = await runLocally(Scripts.pullArchive(source: solo.path, asRoot: false,
-                                                         options: CollectOptions(compress: compress, skipUnityCaches: true)),
+                                                         options: CollectOptions(compress: compress, projectFilesOnly: true)),
                                      in: root, stdoutFile: packed)
             #expect(r.succeeded, "\(r.stderrText)")
             let list = await ProcessRunner.run("/usr/bin/tar", ["-tf", packed.path])
@@ -318,25 +320,24 @@ private func lineCount(_ url: URL) -> Int {
             for file in work + ["Assets/Gracz.cs", "ProjectSettings/ProjectVersion.txt"] {
                 #expect(names.contains("./\(file)"), "\(file) is student work (compress: \(compress))")
             }
-            for cache in CollectOptions.unityCacheFolders {
+            for cache in Self.unityCacheFolders {
                 #expect(!names.contains { $0.hasPrefix("./\(cache)/") }, "\(cache) was collected")
             }
             #expect(!names.contains { $0.hasPrefix("./Gra/Library/") }, "the nested project's Library was collected")
         }
     }
 
-    @Test func skippingUnityCachesIsOffUnlessChosen() throws {
-        #expect(!CollectOptions().skipUnityCaches)
-        #expect(!LessonEndConfig().collectSkipUnityCaches)
-        #expect(!FilesPreferences().collectSkipUnityCaches)
-        let old = try JSONDecoder().decode(LessonEndConfig.self, from: Data(#"{"collect":true}"#.utf8))
-        #expect(!old.collectSkipUnityCaches)
+    @Test func onlyProjectFilesAreCollectedUnlessSwitchedOff() throws {
+        #expect(!CollectOptions().projectFilesOnly, "cmcr-pull and the file browser copy everything")
+        #expect(LessonEndConfig().collectProjectFilesOnly && FilesPreferences().collectProjectFilesOnly)
+        // A file of an older version, where the Unity caches were a choice that was off by default.
+        let old = try JSONDecoder().decode(LessonEndConfig.self, from: Data(#"{"collect":true,"collectSkipUnityCaches":false}"#.utf8))
+        #expect(old.collectProjectFilesOnly && old.collectDesktop)
         var c = LessonEndConfig()
-        #expect(!LessonPlan.end(c, settings: AppSettings()).collectOptions.skipUnityCaches)
-        c.collectSkipUnityCaches = true
+        #expect(LessonPlan.end(c, settings: AppSettings()).collectOptions.projectFilesOnly)
+        c.collectProjectFilesOnly = false
         let back = try JSONDecoder().decode(LessonEndConfig.self, from: JSONEncoder().encode(c))
-        #expect(back.collectSkipUnityCaches)
-        #expect(LessonPlan.end(back, settings: AppSettings()).collectOptions.skipUnityCaches)
+        #expect(!LessonPlan.end(back, settings: AppSettings()).collectOptions.projectFilesOnly)
     }
 
     // MARK: - progress

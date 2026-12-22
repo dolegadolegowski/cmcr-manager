@@ -11,11 +11,13 @@ enum BrowseCLI {
       cmcrctl rename nr ścieżka nowa-nazwa [--root]   zmień nazwę pliku lub folderu
       cmcrctl get nr ścieżka… katalog [--root]  pobierz wybrane elementy (z jednego folderu)
       cmcrctl collect KOMP [--from folder] [--to katalog] [--no-date] [--clean] [--root] [--no-compress]
-                   [--skip-unity-cache] [--ignore-space] [--no-progress]
+                   [--project-files|--all-files] [--ignore-space] [--no-progress]
                                                 zbierz prace do <katalog>/<data godzina>/<host> (z folderów
                                                 prywatnych konta, np. Biurka, zawsze jako root – jak w aplikacji);
                                                 --no-compress: bez kompresji gzip mimo ustawienia w aplikacji;
-                                                --skip-unity-cache: bez Library, Temp, Logs i obj projektów Unity;
+                                                --project-files: tylko pliki projektów, bez tego, co program odtworzy
+                                                (Library i buildy Unity, node_modules, build Gradle…); --all-files:
+                                                wszystko; bez nich – jak w aplikacji (Pliki › Zbierz prace);
                                                 najpierw sprawdzane jest wolne miejsce na tym Macu
                                                 (--ignore-space: zbieraj mimo jego braku);
                                                 w terminalu co 5 s postęp (pobieranie, czyszczenie),
@@ -29,12 +31,19 @@ enum BrowseCLI {
         "rm": ModuleSpec(flags: ["--dry-run", "--root"], parallel: true),
         "rename": ModuleSpec(flags: ["--root"], maxPositional: 3),
         "get": ModuleSpec(flags: ["--root"]),
-        "collect": ModuleSpec(flags: ["--no-date", "--clean", "--root", "--no-compress", "--skip-unity-cache",
+        "collect": ModuleSpec(flags: ["--no-date", "--clean", "--root", "--no-compress", "--project-files", "--all-files", "--skip-unity-cache",
                                       "--no-progress", "--ignore-space"],
                               values: ["--from", "--to"],
                               maxPositional: 1,
                               parallel: true),
     ]
+
+    /// `--project-files` / `--all-files`; nil: as saved in the app. `--skip-unity-cache` is the older name of the first.
+    static func projectFiles(_ a: ModuleArguments) -> Bool? {
+        let only = a.has("--project-files") || a.has("--skip-unity-cache")
+        if only && a.has("--all-files") { moduleUsageError(a.command, "Podaj albo --project-files, albo --all-files.") }
+        return only ? true : a.has("--all-files") ? false : nil
+    }
 
     struct Context {
         var settings: AppSettings
@@ -139,7 +148,7 @@ enum BrowseCLI {
 
         case "collect":
             guard a.positional.count == 1 else {
-                use("cmcrctl collect KOMP [--from folder] [--to katalog] [--no-date] [--clean] [--root] [--no-compress] [--skip-unity-cache] [--ignore-space] [--no-progress]")
+                use("cmcrctl collect KOMP [--from folder] [--to katalog] [--no-date] [--clean] [--root] [--no-compress] [--project-files|--all-files] [--ignore-space] [--no-progress]")
             }
             // Collecting takes the work off the list of outstanding work.
             ClassroomCLI.warnAboutDamagedLists()
@@ -150,15 +159,15 @@ enum BrowseCLI {
                                                      timestamped: !a.has("--no-date") && prefs.collectTimestamped)
             let clean = a.has("--clean")
             let options = CollectOptions(compress: prefs.compressTransfers && !a.has("--no-compress"),
-                                         skipUnityCaches: prefs.collectSkipUnityCaches || a.has("--skip-unity-cache"))
+                                         projectFilesOnly: projectFiles(a) ?? prefs.collectProjectFilesOnly)
             // As in the app: an account's private folders (Desktop, Documents…) are read as root.
             let collectAsRoot = asRoot || RemotePaths.collectNeedsRoot(source, settings: s)
             if clean {
                 CLI.confirm("Zebrać prace z \(source) i usunąć zebrane pliki z komputerów: \(ModuleHosts.names(list))?",
                             yes: a.yes)
             }
-            await ClassroomCLI.checkSpace(source: source, folder: folder, hosts: list, asRoot: collectAsRoot,
-                                          skipUnityCaches: options.skipUnityCaches, parallel: a.jobs ?? 1,
+            await ClassroomCLI.checkSpace(sources: { _ in [LessonSource(path: source)] }, folder: folder, hosts: list, asRoot: collectAsRoot,
+                                          options: options, parallel: a.jobs ?? 1,
                                           ignore: a.has("--ignore-space"), ssh: ssh)
             logAction(list)
             Console.out("Zbieranie prac z \(source) do \(folder.path)"

@@ -34,14 +34,14 @@ extension AppModel {
 final class CollectPreflight: ObservableObject {
     struct Request {
         var targets: [Machine]
-        /// The student's folder on the iMacs (resolved); nil: nothing is collected, only the Macs are probed.
-        var source: String?
+        /// The student's folders on each iMac (resolved); nil: nothing is collected, only the Macs are probed.
+        var sources: (@Sendable (UUID) -> [LessonSource])?
         var asRoot = true
         /// Read again after the teacher changed something.
         var folder: () -> URL = { FileManager.default.temporaryDirectory }
-        var skipsUnityCaches: () -> Bool = { false }
+        var projectFilesOnly: () -> Bool = { false }
         /// nil: this choice is not offered.
-        var skipUnityCaches: (() -> Void)?
+        var useProjectFilesOnly: (() -> Void)?
         var chooseFolder: (() -> Void)?
         /// Runs with the Macs that still do not answer.
         var proceed: ([Machine]) -> Void
@@ -50,7 +50,7 @@ final class CollectPreflight: ObservableObject {
     struct Question: Identifiable {
         let id = UUID()
         let shortage: SpaceShortage
-        let canSkipUnityCaches: Bool
+        let canCollectProjectFilesOnly: Bool
         let canChooseFolder: Bool
     }
 
@@ -78,9 +78,9 @@ final class CollectPreflight: ObservableObject {
         let off = Set(silent.map(\.id))
         let hosts = request.targets.filter { !off.contains($0.id) }
         var shortage: SpaceShortage?
-        if let source = request.source, !hosts.isEmpty {
+        if let sources = request.sources, !hosts.isEmpty {
             phase = "Sprawdzam, czy prace zmieszczą się na tym Macu…"
-            let sizes = await model.folderSizes(source, hosts, request.asRoot, request.skipsUnityCaches(), handle)
+            let sizes = await model.folderSizes(sources, hosts, request.asRoot, request.projectFilesOnly(), handle)
             guard !handle.isCancelled else { return }
             shortage = CollectSpace.shortage(sizes: hosts.map { ($0.name, sizes[$0.id]) }, folder: request.folder(),
                                              parallel: model.settings.maxParallel, disk: model.diskSpace)
@@ -92,7 +92,7 @@ final class CollectPreflight: ObservableObject {
         }
         pending = (model, request, silent)
         question = Question(shortage: shortage,
-                            canSkipUnityCaches: request.skipUnityCaches != nil && !request.skipsUnityCaches(),
+                            canCollectProjectFilesOnly: request.useProjectFilesOnly != nil && !request.projectFilesOnly(),
                             canChooseFolder: request.chooseFolder != nil)
     }
 
@@ -111,7 +111,7 @@ final class CollectPreflight: ObservableObject {
         p.request.proceed(p.silent)
     }
 
-    func skipUnityCaches() { changeAndCheckAgain { $0.skipUnityCaches?() } }
+    func useProjectFilesOnly() { changeAndCheckAgain { $0.useProjectFilesOnly?() } }
     func chooseFolder() { changeAndCheckAgain { $0.chooseFolder?() } }
 
     private func changeAndCheckAgain(_ change: @escaping (Request) -> Void) {
@@ -140,8 +140,8 @@ private struct SpaceQuestionModifier: ViewModifier {
         content.alert("Za mało miejsca na zebrane prace",
                       isPresented: Binding(get: { preflight.question != nil }, set: { if !$0 { preflight.question = nil } }),
                       presenting: preflight.question) { q in
-            if q.canSkipUnityCaches {
-                Button("Pomiń foldery podręczne Unity") { preflight.skipUnityCaches() }
+            if q.canCollectProjectFilesOnly {
+                Button("Zbieraj tylko pliki projektów") { preflight.useProjectFilesOnly() }
             }
             if q.canChooseFolder {
                 Button("Wybierz inny folder…") { preflight.chooseFolder() }

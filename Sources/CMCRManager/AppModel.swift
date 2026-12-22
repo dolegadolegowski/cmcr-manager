@@ -889,10 +889,10 @@ final class AppModel: ObservableObject {
     var statusProbe: @Sendable (Machine, String?, SSHSettings, TimeInterval) async -> CommandResult = { m, password, settings, timeout in
         await SSH.run(Scripts.status(), on: m, password: password, settings: settings, timeout: timeout)
     }
-    lazy var folderSizes: @MainActor (_ source: String, _ hosts: [Machine], _ asRoot: Bool, _ skipUnityCaches: Bool,
-                                      _ handle: ProcessHandle) async -> [UUID: Int64] = { [unowned self] source, hosts, asRoot, skip, handle in
-        await CollectSpace.measure(source, on: hosts.map { ($0, self.password(for: $0)) }, asRoot: asRoot,
-                                   skipUnityCaches: skip, settings: self.sshSettings, handle: handle)
+    lazy var folderSizes: @MainActor (_ sources: @escaping @Sendable (UUID) -> [LessonSource], _ hosts: [Machine], _ asRoot: Bool, _ projectFilesOnly: Bool,
+                                      _ handle: ProcessHandle) async -> [UUID: Int64] = { [unowned self] sources, hosts, asRoot, projectFilesOnly, handle in
+        await CollectSpace.measure(sources, on: hosts.map { ($0, self.password(for: $0)) }, asRoot: asRoot,
+                                   options: CollectOptions(projectFilesOnly: projectFilesOnly), settings: self.sshSettings, handle: handle)
     }
     /// Replaces the measurement in the app's tests.
     var speedRunnerOverride: ((Machine, Int, Bool, ProcessHandle?) async -> SpeedTestOutcome)?

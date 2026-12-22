@@ -95,7 +95,7 @@ case "$gz|$raw" in *[kK]B\|*MB) pass "lab-archive: przez sieć poszło $gz zamia
 xattr -p com.apple.quarantine "$LA/gz/imac01/zażółć.txt" >/dev/null 2>&1 \
   && pass "lab-archive: pliki ze skompresowanego archiwum mają kwarantannę" || fail "lab-archive: brak kwarantanny po gzip"
 
-section "Zbierz prace – pomijanie folderów podręcznych Unity (domyślnie wyłączone)"
+section "Zbierz prace – tylko pliki projektów (domyślnie włączone)"
 S4="$LA/unity"
 mkdir -p "$S4/Gra [1]/Assets/Sceny" "$S4/Gra [1]/ProjectSettings" "$S4/Gra [1]/Library/PackageCache" "$S4/Gra [1]/Temp" \
   "$S4/Gra [1]/obj" "$S4/Gra [1]/Logs" "$S4/Notatki/Library"
@@ -104,18 +104,18 @@ echo "6000.0" > "$S4/Gra [1]/ProjectSettings/ProjectVersion.txt"
 echo "cache" > "$S4/Gra [1]/Library/PackageCache/pakiet.bin"
 echo "t" > "$S4/Gra [1]/Temp/t.tmp"; echo "o" > "$S4/Gra [1]/obj/o.dll"; echo "l" > "$S4/Gra [1]/Logs/l.log"
 echo "moje" > "$S4/Notatki/Library/notatka.txt"
-out="$(ctlpw collect 1 --from "$S4" --to "$LA/unity-domyslnie" --no-date)"
-[ -f "$LA/unity-domyslnie/imac01/Gra [1]/Library/PackageCache/pakiet.bin" ] \
-  && pass "lab-archive: domyślnie foldery Unity są zbierane" || fail "lab-archive: domyślnie pominięto Library" "$out"
-out="$(ctlpw collect 1 --from "$S4" --to "$LA/unity-bez" --no-date --skip-unity-cache --clean --yes)"; code=$?
-expect_code "lab-archive: --skip-unity-cache --clean – kod 0" "$code" 0 "$out"
+out="$(ctlpw collect 1 --from "$S4" --to "$LA/unity-wszystko" --no-date --all-files)"
+[ -f "$LA/unity-wszystko/imac01/Gra [1]/Library/PackageCache/pakiet.bin" ] \
+  && pass "lab-archive: --all-files zbiera też foldery Unity" || fail "lab-archive: --all-files pominęło Library" "$out"
+out="$(ctlpw collect 1 --from "$S4" --to "$LA/unity-bez" --no-date --clean --yes)"; code=$?
+expect_code "lab-archive: domyślnie tylko pliki projektów, --clean – kod 0" "$code" 0 "$out"
 C4="$LA/unity-bez/imac01"
 [ -f "$C4/Gra [1]/Assets/Sceny/Main.unity" ] && [ -f "$C4/Gra [1]/ProjectSettings/ProjectVersion.txt" ] \
   && [ -f "$C4/Notatki/Library/notatka.txt" ] && pass "lab-archive: projekt i inne foldery zebrane" \
   || fail "lab-archive: brak części pracy" "$(find "$C4" 2>&1)"
 [ ! -e "$C4/Gra [1]/Library" ] && [ ! -e "$C4/Gra [1]/Temp" ] && [ ! -e "$C4/Gra [1]/obj" ] && [ ! -e "$C4/Gra [1]/Logs" ] \
   && pass "lab-archive: Library, Temp, obj, Logs pominięte" || fail "lab-archive: zebrano foldery podręczne" "$(find "$C4" 2>&1)"
-expect "lab-archive: informacja o pominięciu" "$out" "Pominięto foldery podręczne Unity (Library, Temp, Logs, obj) w: Gra [1]"
+expect "lab-archive: informacja o pominięciu" "$out" "Pominięto pliki, które program odtworzy sam (Library, Logs, Temp, obj) w: Gra [1]"
 [ -f "$S4/Gra [1]/Library/PackageCache/pakiet.bin" ] && [ -f "$S4/Gra [1]/Temp/t.tmp" ] \
   && pass "lab-archive: foldery podręczne zostały u ucznia (nie zebrane = nie usunięte)" || fail "lab-archive: usunięto niezebrane" "$out"
 [ ! -e "$S4/Gra [1]/Assets/Sceny/Main.unity" ] && [ ! -e "$S4/Notatki" ] \
@@ -135,7 +135,7 @@ import json, sys, os
 p = sys.argv[1]
 cfg = json.load(open(p)) if os.path.exists(p) else {}
 cfg.setdefault("end", {})
-cfg["end"].update({"warn": False, "collect": True, "collectLabel": "lab-archive", "collectSkipUnityCaches": True,
+cfg["end"].update({"warn": False, "collect": True, "collectLabel": "lab-archive", "collectProjectFilesOnly": True,
                    "quitApps": False, "cleanShared": True, "cleanDownloads": False, "logout": False, "power": "none"})
 json.dump(cfg, open(p, "w"), ensure_ascii=False)
 PY
@@ -199,7 +199,7 @@ import json, sys, os
 p = sys.argv[1]
 cfg = json.load(open(p)) if os.path.exists(p) else {}
 cfg.setdefault("end", {})
-cfg["end"].update({"warn": False, "collect": True, "collectLabel": "lab-archive-postep", "collectSkipUnityCaches": False,
+cfg["end"].update({"warn": False, "collect": True, "collectLabel": "lab-archive-postep", "collectProjectFilesOnly": False,
                    "quitApps": False, "cleanShared": True, "cleanDownloads": False, "logout": False, "power": "none"})
 json.dump(cfg, open(p, "w"), ensure_ascii=False)
 PY

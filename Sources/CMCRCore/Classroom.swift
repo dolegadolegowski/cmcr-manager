@@ -309,8 +309,10 @@ public struct LessonEndConfig: Codable, Equatable, Sendable {
     public var collectLabel = ""
     /// When `collectLabel` was typed; nil once a lesson ended with it (and in files from older versions).
     public var collectLabelDate: Date?
-    /// „Pomijaj foldery podręczne Unity” (Library, Temp, Logs, obj of a Unity project): off unless chosen.
-    public var collectSkipUnityCaches = false
+    /// „Zbieraj tylko pliki projektów” (`CollectOptions.projectFilesOnly`).
+    public var collectProjectFilesOnly = true
+    /// „Zbierz też Biurko” of the Macs prepared from a template that day, without its „old” folder.
+    public var collectDesktop = true
     public var quitApps = false
     public var quitAllApps = true
     public var apps = ""
@@ -330,8 +332,9 @@ public struct LessonEndConfig: Codable, Equatable, Sendable {
         collect = try c.decodeIfPresent(Bool.self, forKey: .collect) ?? d.collect
         collectLabel = try c.decodeIfPresent(String.self, forKey: .collectLabel) ?? d.collectLabel
         collectLabelDate = try c.decodeIfPresent(Date.self, forKey: .collectLabelDate)
-        collectSkipUnityCaches = try c.decodeIfPresent(Bool.self, forKey: .collectSkipUnityCaches)
-            ?? d.collectSkipUnityCaches
+        collectProjectFilesOnly = try c.decodeIfPresent(Bool.self, forKey: .collectProjectFilesOnly)
+            ?? d.collectProjectFilesOnly
+        collectDesktop = try c.decodeIfPresent(Bool.self, forKey: .collectDesktop) ?? d.collectDesktop
         quitApps = try c.decodeIfPresent(Bool.self, forKey: .quitApps) ?? d.quitApps
         quitAllApps = try c.decodeIfPresent(Bool.self, forKey: .quitAllApps) ?? d.quitAllApps
         apps = try c.decodeIfPresent(String.self, forKey: .apps) ?? d.apps
@@ -382,6 +385,9 @@ public struct ClassroomConfig: Codable, Equatable, Sendable {
     /// Dashboard table column layout (visibility, order, widths) as encoded by SwiftUI.
     public var dashboardTableState = ""
     public var lastAppVersionQuery = ""
+    /// „Szablony zajęć” and the one chosen in Zajęcia › Przygotowanie.
+    public var templates: [LessonTemplate] = []
+    public var chosenTemplate: UUID?
 
     public init() {}
 
@@ -404,6 +410,8 @@ public struct ClassroomConfig: Codable, Equatable, Sendable {
         questionTimeoutMinutes = try c.decodeIfPresent(Int.self, forKey: .questionTimeoutMinutes) ?? d.questionTimeoutMinutes
         dashboardTableState = try c.decodeIfPresent(String.self, forKey: .dashboardTableState) ?? d.dashboardTableState
         lastAppVersionQuery = try c.decodeIfPresent(String.self, forKey: .lastAppVersionQuery) ?? d.lastAppVersionQuery
+        templates = try c.decodeIfPresent([LessonTemplate].self, forKey: .templates) ?? d.templates
+        chosenTemplate = try c.decodeIfPresent(UUID.self, forKey: .chosenTemplate)
     }
 
     /// The macOS dialog shows at most this many buttons.

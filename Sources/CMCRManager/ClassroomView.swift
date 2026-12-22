@@ -4,12 +4,13 @@ import SwiftUI
 
 /// Parts of the "Zajęcia" section, switched with a segmented control (each fits on one screen).
 enum ClassroomTab: String, CaseIterable, Identifiable {
-    case start, end, attention, questions
+    case prepare, start, end, attention, questions
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .prepare: return "Przygotowanie"
         case .start: return "Początek lekcji"
         case .end: return "Koniec lekcji"
         case .attention: return "Tryb uwagi"
@@ -19,6 +20,7 @@ enum ClassroomTab: String, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
+        case .prepare: return "menubar.dock.rectangle"
         case .start: return "play.circle"
         case .end: return "flag.checkered"
         case .attention: return "lock.display"
@@ -28,6 +30,7 @@ enum ClassroomTab: String, CaseIterable, Identifiable {
 
     var help: String {
         switch self {
+        case .prepare: return "Szablony zajęć: folder z plikami na Biurko ucznia, reszta Biurka do folderu „old”"
         case .start: return "Scenariusz na początek lekcji: budzenie, materiały, aplikacje, powitanie"
         case .end: return "Scenariusz na koniec lekcji: zbieranie prac, porządki, wylogowanie, uśpienie"
         case .attention: return "Zablokuj ekrany uczniów komunikatem, np. „Proszę patrzeć na tablicę”"
@@ -68,6 +71,9 @@ struct ClassroomView: View {
             ScrollViewReader { proxy in
                 Form {
                     switch tab {
+                    case .prepare:
+                        PrepareLessonSection(confirm: $confirm)
+                        progress(.prepare)
                     case .start:
                         StartLessonSection(confirm: $confirm)
                         progress(.start)
@@ -88,7 +94,7 @@ struct ClassroomView: View {
                 .formStyle(.grouped)
                 .onChange(of: classroom.run?.id) { _, id in
                     guard id != nil, let kind = classroom.run?.plan.kind else { return }
-                    tab = kind == .start ? .start : .end
+                    tab = kind == .prepare ? .prepare : kind == .start ? .start : .end
                     withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo("progress", anchor: .top) }
                 }
             }
@@ -318,6 +324,10 @@ private struct StartLessonSection: View {
 
 // MARK: - End of lesson
 
+/// The same choice in Pliki › Zbierz prace and at the end of the lesson.
+let projectFilesCaption = "Bez tego, co program odtworzy lub pobierze sam: Library i zbudowane gry Unity, node_modules, build… Zostaje na komputerze ucznia."
+let projectFilesHelp = "Projekty są rozpoznawane po ich plikach: Unity (Assets i ProjectSettings), Android Studio i Gradle, Xcode, Node.js, Python, Java, .NET, Unreal i Godot. Zbierane są m.in. Assets, Packages i ProjectSettings, więc projekt otworzy się normalnie – Unity za pierwszym razem dłużej. Pominięte foldery są wymienione w dzienniku zadania i nie są usuwane przy czyszczeniu."
+
 /// „Kompresuj przesyłanie” at the end of the lesson: the same setting as in Pliki › Zbierz prace (files.json).
 private struct CompressTransfersToggle: View {
     @ObservedObject var files: FilesState
@@ -423,11 +433,17 @@ private struct EndLessonSection: View {
             if c.wrappedValue.collect {
                 CollectLabelRow()
                     .padding(.leading, 28)
-                Toggle(isOn: c.collectSkipUnityCaches) {
-                    Text("Pomijaj foldery podręczne Unity")
-                    Text("Library, Temp, Logs i obj w projektach Unity – Unity odtworzy je sam. Zostają na komputerze ucznia.")
+                Toggle(isOn: c.collectProjectFilesOnly) {
+                    Text("Zbieraj tylko pliki projektów")
+                    Text(projectFilesCaption)
                 }
-                .help("W folderze, który ma Assets i ProjectSettings, nie są zbierane foldery Library, Temp, Logs i obj – zwykle to większość plików projektu. Nie są też usuwane przy czyszczeniu folderu ucznia.")
+                .help(projectFilesHelp)
+                .padding(.leading, 28)
+                Toggle(isOn: c.collectDesktop) {
+                    Text("Zbierz też Biurko")
+                    Text("Tylko z komputerów przygotowanych z szablonu, bez folderu „\(LessonTemplate.oldFolder)”.")
+                }
+                .help("Uczniowie pracują wtedy w folderze na Biurku. Kopia trafi do osobnego folderu „<komputer> – Biurko”.")
                 .padding(.leading, 28)
                 CompressTransfersToggle(files: model.files)
                     .padding(.leading, 28)
@@ -652,7 +668,7 @@ private struct LessonProgressSection: View {
                     GridRow {
                         Text(m.name).fontWeight(.medium)
                         ForEach(Array(run.plan.steps.enumerated()), id: \.offset) { i, step in
-                            if step == .materials, let t = run.materialsTransfer(m.id, i) {
+                            if step == .materials || step == .prepareDesktop, let t = run.materialsTransfer(m.id, i) {
                                 // The upload of the materials: a ring that fills, bytes, speed and time in the tooltip.
                                 ProgressView(value: t.fraction)
                                     .progressViewStyle(.circular)

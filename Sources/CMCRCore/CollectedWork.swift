@@ -26,14 +26,22 @@ public struct CollectedWork: Equatable, Sendable {
         }
     }
 
+    /// The folders of one Mac as one result: work in any of them is work.
+    static func together(_ parts: [CollectedWork]) -> CollectedWork {
+        let verdicts = parts.map(\.verdict)
+        return CollectedWork(files: parts.reduce(0) { $0 + $1.files }, bytes: parts.reduce(0) { $0 + $1.bytes },
+                             verdict: verdicts.contains(.work) ? .work : verdicts.contains(.onlyMaterials) ? .onlyMaterials : .empty)
+    }
+
+    /// `under`: the folder of the copy that the materials were put into (nil: the copy itself).
     /// The copy in `folder` (nil: the student's folder was empty), compared with the materials of the lesson start.
-    static func examine(_ folder: URL?, manifest: CollectManifest?, materials: URL?) -> CollectedWork {
+    static func examine(_ folder: URL?, manifest: CollectManifest?, materials: URL?, under: String? = nil) -> CollectedWork {
         guard let folder, let manifest else { return CollectedWork(files: 0, bytes: 0, verdict: .empty) }
         let files = manifest.files.filter { !MaterialsComparison.isClutter($0.path) }
         let verdict: Verdict
         if files.isEmpty {
             verdict = .empty
-        } else if let materials, MaterialsComparison(materials: materials).covers(files, in: folder) {
+        } else if let materials, MaterialsComparison(materials: materials, under: under).covers(files, in: folder) {
             verdict = .onlyMaterials
         } else {
             verdict = .work
@@ -72,13 +80,13 @@ struct MaterialsComparison {
 
     private static func key(_ path: String) -> String { path.precomposedStringWithCanonicalMapping.lowercased() }
 
-    init(materials: URL) {
+    init(materials: URL, under: String? = nil) {
         root = materials
         var index: [String: String] = [:]
         if let e = FileManager.default.enumerator(atPath: materials.path) {
             while let rel = e.nextObject() as? String {
                 guard let type = e.fileAttributes?[.type] as? FileAttributeType, type != .typeDirectory else { continue }
-                index[Self.key(rel)] = rel
+                index[Self.key(under.map { $0 + "/" + rel } ?? rel)] = rel
             }
         }
         self.index = index
@@ -173,18 +181,20 @@ public struct LessonMemory: Sendable {
     public var outstanding: OutstandingStore
     public var materials: SentMaterialsStore
     public var started: StartedLessonStore
+    public var prepared: PreparedDesktopStore
 
     public init(directory: URL) {
         outstanding = .at(directory)
         materials = .at(directory)
         started = .at(directory)
+        prepared = .at(directory)
     }
 
     public static var shared: LessonMemory { LessonMemory(directory: ConfigStore.directory) }
 
-    /// Reads the three lists and says which of them are damaged: the first change of such a list replaces the file.
+    /// Reads the lists and says which of them are damaged: the first change of such a list replaces the file.
     public func damage() -> [String] {
-        _ = (outstanding.load(), materials.load(), started.load())
-        return ConfigStore.issues(with: [outstanding.url, materials.url, started.url])
+        _ = (outstanding.load(), materials.load(), started.load(), prepared.load())
+        return ConfigStore.issues(with: [outstanding.url, materials.url, started.url, prepared.url])
     }
 }

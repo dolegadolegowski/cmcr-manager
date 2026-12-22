@@ -97,7 +97,9 @@ s.connect((host, port))
 fin, fout = sys.stdin.fileno(), sys.stdout.fileno()
 passed, start, reading = 0, time.monotonic(), True
 def note():
-    with open(control + ".count", "w") as f: f.write(str(passed))
+    # Replaced whole: ssh may stop the proxy at any moment, also between emptying the file and writing it.
+    with open(control + ".count.new", "w") as f: f.write(str(passed))
+    os.replace(control + ".count.new", control + ".count")
 while passed < cut:
     allowed = min(65536, int(rate * (time.monotonic() - start)) - passed, cut - passed)
     ready = select.select(([fin] if reading else []) + ([s] if allowed > 0 else []), [], [], 0.01)[0]

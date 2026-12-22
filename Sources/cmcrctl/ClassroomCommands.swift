@@ -12,7 +12,16 @@ enum ClassroomCLI {
                                                       go wyłącza; start: pliki zmienione przez ucznia zostają,
                                                       a materiały trafiają obok („projekt (materiały RRRR-MM-DD).txt”);
                                                       --replace-materials zastępuje pliki uczniów (z potwierdzeniem)
-      cmcrctl lesson end KOMP [--to katalog] [--skip-unity-cache] [--ignore-space] [--no-wait] [--yes]
+      cmcrctl lesson templates                        szablony zajęć zapisane w aplikacji (Zajęcia › Przygotowanie)
+      cmcrctl lesson prepare KOMP --template "Nazwa" [--yes] [--no-progress]
+                                                      przygotuj Biurka uczniów: folder szablonu trafia na Biurko,
+                                                      a wszystko, co na nim było, do Biurko/old/<data_godzina>
+                                                      (nic nie jest usuwane)
+      cmcrctl lesson end KOMP [--to katalog] [--project-files|--all-files] [--ignore-space] [--no-wait] [--yes]
+                                                      --project-files: bez plików, które program odtworzy sam
+                                                      (Library i buildy Unity, node_modules…), --all-files: wszystko;
+                                                      z komputerów przygotowanych z szablonu zbierane jest
+                                                      też Biurko (bez folderu old);
                                                       prace trafiają do folderu wybranego w Pliki › Zbierz prace
                                                       (--to: do innego), najpierw sprawdzane jest wolne miejsce na tym
                                                       Macu (--ignore-space: zbieraj mimo jego braku); gdy zbieranie się
@@ -49,8 +58,8 @@ enum ClassroomCLI {
     """
 
     static let specs: [String: ModuleSpec] = [
-        "lesson": ModuleSpec(flags: ["--no-wait", "--no-progress", "--replace-materials", "--skip-unity-cache",
-                                     "--ignore-space"], values: ["--to"], maxPositional: 2),
+        "lesson": ModuleSpec(flags: ["--no-wait", "--no-progress", "--replace-materials", "--project-files", "--all-files",
+                                     "--skip-unity-cache", "--ignore-space"], values: ["--to", "--template"], maxPositional: 2),
         "outstanding": ModuleSpec(flags: ["--no-progress"], maxPositional: 2, parallel: true),
         "lock": ModuleSpec(values: ["--message", "--mode", "--minutes"], maxPositional: 1, parallel: true),
         "unlock": ModuleSpec(maxPositional: 1, parallel: true),
@@ -90,9 +99,11 @@ enum ClassroomCLI {
 
         switch command {
         case "lesson":
-            guard let kind = a[0], kind == "start" || kind == "end" else {
-                use("Użycie: cmcrctl lesson start|end KOMP [--no-wait] [--replace-materials] [--no-progress]")
+            guard let kind = a[0], ["start", "end", "prepare", "templates"].contains(kind) else {
+                use("Użycie: cmcrctl lesson start|end|prepare KOMP albo cmcrctl lesson templates – szczegóły: cmcrctl lesson --help")
             }
+            if a.value("--template") != nil && kind != "prepare" { use("Opcja --template działa tylko z „lesson prepare”.") }
+            if a.has("--no-wait") && ["prepare", "templates"].contains(kind) { use("Opcja --no-wait nie dotyczy „lesson \(kind)”.") }
             let replace = a.has("--replace-materials")
             if replace && kind != "start" { use("Opcja --replace-materials działa tylko z „lesson start”.") }
             // Read before the hosts: a damaged file is reported before „Wykonać na wszystkich?” (AUDIT REV-46), as
@@ -105,16 +116,37 @@ enum ClassroomCLI {
                 }
                 config.start.replaceMaterials = true
             }
-            for option in ["--skip-unity-cache", "--ignore-space", "--to"]
+            for option in ["--project-files", "--all-files", "--skip-unity-cache", "--ignore-space", "--to"]
             where kind != "end" && (a.has(option) || a.value(option) != nil) {
                 use("Opcja \(option) działa tylko z „lesson end”.")
             }
-            for option in ["--to", "--skip-unity-cache", "--ignore-space"]
+            for option in ["--to", "--project-files", "--all-files", "--skip-unity-cache", "--ignore-space"]
             where kind == "end" && !config.end.collect && (a.has(option) || a.value(option) != nil) {
                 use("Opcja \(option): scenariusz końca zajęć nie zbiera prac (włącz ten krok w aplikacji: Zajęcia).")
             }
-            if a.has("--skip-unity-cache") { config.end.collectSkipUnityCaches = true }
-            return await lesson(start: kind == "start", config: config, hosts: ModuleHosts.changing(a[1], "lesson \(kind)"),
+            if let only = BrowseCLI.projectFiles(a) { config.end.collectProjectFilesOnly = only }
+            if kind == "templates" {
+                if a[1] != nil { use("„lesson templates” nie przyjmuje listy komputerów.") }
+                if config.templates.isEmpty { Console.out("Nie ma szablonów – dodasz je w aplikacji: Zajęcia › Przygotowanie.") }
+                for t in config.templates {
+                    var problem = ""
+                    if case .failure(let p) = t.items() { problem = " – ⚠ \(p.message)" }
+                    Console.out("\(t.name): \(t.folder) → Biurko/\(t.folderOnDesktop)\(problem)")
+                }
+                return ExitCode.success
+            }
+            var template: LessonTemplate?
+            if kind == "prepare" {
+                guard let name = a.value("--template") else { use("Podaj szablon: --template \"Nazwa\" (lista: cmcrctl lesson templates).") }
+                let found = config.templates.filter { $0.name.compare(name, options: .caseInsensitive) == .orderedSame }
+                guard let one = found.first else {
+                    use("Nie ma szablonu „\(name)”" + (config.templates.isEmpty ? " (żaden nie jest zapisany)."
+                        : ". Zapisane: \(config.templates.map(\.name).joined(separator: ", "))."))
+                }
+                guard found.count == 1 else { use("Jest kilka szablonów „\(name)” – zmień ich nazwy w aplikacji.") }
+                template = one
+            }
+            return await lesson(start: kind != "end", template: template, config: config, hosts: ModuleHosts.changing(a[1], "lesson \(kind)"),
                                 wait: !a.has("--no-wait"), yes: a.yes, to: a.value("--to"), ignoreSpace: a.has("--ignore-space"),
                                 settings: settings, ssh: ssh)
 
@@ -512,27 +544,29 @@ enum ClassroomCLI {
 
     /// Before anything is closed or collected: whether the work fits on this Mac. With too little space it asks at a
     /// terminal; a script stops with the numbers and the ways out (`--yes` answers another question).
-    static func checkSpace(source: String, folder: URL, hosts: [Machine], asRoot: Bool, skipUnityCaches: Bool, parallel: Int,
+    static func checkSpace(sources: @escaping @Sendable (UUID) -> [LessonSource], folder: URL, hosts: [Machine], asRoot: Bool,
+                           options: CollectOptions, parallel: Int,
                            ignore: Bool, ssh: SSHSettings) async {
         guard !ignore, !hosts.isEmpty else { return }
-        let sizes = await CollectSpace.measure(source, on: hosts.map { ($0, Keychain.password(for: $0)) }, asRoot: asRoot,
-                                               skipUnityCaches: skipUnityCaches, settings: ssh)
+        let sizes = await CollectSpace.measure(sources, on: hosts.map { ($0, Keychain.password(for: $0)) }, asRoot: asRoot,
+                                               options: options, settings: ssh)
         guard let shortage = CollectSpace.shortage(sizes: hosts.map { ($0.name, sizes[$0.id]) }, folder: folder,
                                                    parallel: parallel) else { return }
         Console.err("⚠ Za mało miejsca na zebrane prace. \(shortage.message)")
-        Console.err("  Możesz pominąć foldery podręczne Unity (--skip-unity-cache), wybrać inny folder (--to katalog) "
+        Console.err("  Możesz " + (options.projectFilesOnly ? "" : "zbierać tylko pliki projektów (--project-files), ") + "wybrać inny folder (--to katalog) "
                     + "albo zbierać mimo to (--ignore-space).")
         guard isatty(STDIN_FILENO) != 0 else { fail("✘ Niczego nie zebrano ani nie zamknięto.") }
         CLI.confirm("Zbierać mimo to?", yes: false)
     }
 
-    static func lesson(start: Bool, config: ClassroomConfig, hosts: [Machine], wait: Bool, yes: Bool, to: String? = nil,
+    static func lesson(start: Bool, template: LessonTemplate? = nil, config: ClassroomConfig, hosts: [Machine], wait: Bool, yes: Bool, to: String? = nil,
                        ignoreSpace: Bool = false, settings: AppSettings, ssh: SSHSettings) async -> Int32 {
         // The folder for collected work and „Kompresuj przesyłanie” of the app (Pliki › Zbierz prace) apply to the
         // lesson's collection too.
         let prefs = FilesPreferences.load()
         var routine = start ? LessonPlan.start(config.start, settings: settings)
             : LessonPlan.end(config.end, settings: settings, collectBase: to ?? prefs.collectBase(settings))
+        if let template { routine = LessonPlan.prepare(template, start: config.start, settings: settings) }
         routine.collectOptions.compress = prefs.compressTransfers
         let plan = routine
         guard !plan.steps.isEmpty else {
@@ -561,6 +595,13 @@ enum ClassroomCLI {
             CLI.confirm("Rozpocząć zajęcia na: \(ModuleHosts.names(hosts)) i zastąpić pliki uczniów materiałami? "
                         + "Pliki o tych samych nazwach w \(plan.materialsDestination) zostaną nadpisane, także te, które uczniowie zmienili.", yes: yes)
         }
+        if let template {
+            let waiting = memory.prepared.uncollected(on: hosts, besides: left)
+            if !waiting.isEmpty { Console.err("⚠ \(PreparedDesktop.uncollectedNote(waiting))") }
+            CLI.confirm("Przygotować Biurka na: \(ModuleHosts.names(hosts))? Pojawi się na nich folder „\(template.folderOnDesktop)”, "
+                        + "a wszystko inne trafi do „\(LessonTemplate.oldFolder)/\(plan.setAsideStamp)” (nic nie zostanie usunięte). "
+                        + "Projekty otwarte teraz przez uczniów zmienią miejsce.", yes: yes)
+        }
         /// The Macs whose ssh port does not answer: they would only hold up the others for the connection limits.
         func silent(_ list: [Machine]) async -> [Machine] {
             let answers = await CollectSpace.answering(list) { m in await SSH.portAnswers(m, settings: ssh) != false }
@@ -571,9 +612,10 @@ enum ClassroomCLI {
             off = await silent(hosts)
             if !off.isEmpty { Console.err("⚠ Nie odpowiadają: \(off.map(\.name).joined(separator: ", ")).") }
             if let folder = plan.collectFolder {
-                await checkSpace(source: settings.studentFolder, folder: folder,
+                let prepared = memory.prepared.load()
+                await checkSpace(sources: { plan.collectSources(on: $0, prepared: prepared) }, folder: folder,
                                  hosts: hosts.filter { h in !off.contains { $0.id == h.id } }, asRoot: true,
-                                 skipUnityCaches: plan.collectOptions.skipUnityCaches, parallel: settings.maxParallel,
+                                 options: plan.collectOptions, parallel: settings.maxParallel,
                                  ignore: ignoreSpace, ssh: ssh)
             }
         }
@@ -583,9 +625,9 @@ enum ClassroomCLI {
             Console.out("Zebrane prace: \(folder.path)")
         }
         var payload: URL?
-        if plan.steps.contains(.materials) {
+        if plan.steps.contains(.materials) || template != nil {
             // Never the current directory (an empty setting) and never silently nothing: stop before any step runs.
-            switch LessonMaterials.items(in: config.start.materialsFolder) {
+            switch template?.items() ?? LessonMaterials.items(in: config.start.materialsFolder) {
             case .failure(let problem):
                 fail("✘ Materiały: \(problem.message) Nic nie zostało uruchomione.")
             case .success(let items) where !items.isEmpty:
@@ -603,7 +645,7 @@ enum ClassroomCLI {
         }
         defer { if let payload { Interruption.shared.discard(payload) } }
         logAction(hosts)
-        if start, let problem = memory.started.started(on: hosts) { Console.err("⚠ \(problem)") }
+        if start, template == nil, let problem = memory.started.started(on: hosts) { Console.err("⚠ \(problem)") }
         // Also when a step fails: such work is on the list of outstanding work then.
         // Not on the Macs left alone: the lesson has not ended there.
         var late: [UUID: String] = [:]

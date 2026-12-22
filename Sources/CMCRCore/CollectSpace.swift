@@ -63,14 +63,20 @@ public enum CollectSpace {
             .flatMap { Int64($0.dropFirst("CMCR-SIZE ".count)) }.map { $0 * 1024 }
     }
 
-    /// Measures `source` on every Mac at once (up to 16), nil where that failed or took too long.
-    public static func measure(_ source: String, on hosts: [(machine: Machine, password: String?)], asRoot: Bool,
-                               skipUnityCaches: Bool, settings: SSHSettings, handle: ProcessHandle? = nil) async -> [UUID: Int64] {
+    /// Measures what `sources` gives for every Mac, all at once (up to 16), nil where that failed or took too long.
+    public static func measure(_ sources: @escaping @Sendable (UUID) -> [LessonSource],
+                               on hosts: [(machine: Machine, password: String?)], asRoot: Bool,
+                               options: CollectOptions, settings: SSHSettings, handle: ProcessHandle? = nil) async -> [UUID: Int64] {
         await forEach(hosts) { host in
-            let r = await SSH.run(Scripts.folderSize(source: source, asRoot: asRoot, skipUnityCaches: skipUnityCaches),
-                                  on: host.machine, password: host.password, settings: settings, timeout: timeout,
-                                  handle: handle)
-            return (host.machine.id, r.succeeded ? parse(r.stdoutText) : nil)
+            var total: Int64 = 0
+            for s in sources(host.machine.id) {
+                let r = await SSH.run(Scripts.folderSize(source: s.path, asRoot: asRoot, options: s.options(options)),
+                                      on: host.machine, password: host.password, settings: settings, timeout: timeout,
+                                      handle: handle)
+                guard r.succeeded, let size = parse(r.stdoutText) else { return (host.machine.id, nil) }
+                total += size
+            }
+            return (host.machine.id, total)
         }
     }
 

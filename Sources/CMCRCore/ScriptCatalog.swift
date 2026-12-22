@@ -85,7 +85,10 @@ public enum ScriptCatalog {
             Sample(name: "receiveUpload", script: Scripts.receiveUpload(dir: UploadTarget.make().dir, expectedBytes: 123_456)),
             Sample(name: "pullArchive", script: Scripts.pullArchive(source: "/Users/{console}/\(a)", asRoot: false)),
             Sample(name: "pullArchive(unity,plain)", script: Scripts.pullArchive(
-                source: "/Users/{console}/\(a)", asRoot: true, options: CollectOptions(compress: false, skipUnityCaches: true))),
+                source: "/Users/{console}/\(a)", asRoot: true, options: CollectOptions(compress: false, projectFilesOnly: true, leaveOut: ["old", a]))),
+            Sample(name: "pushFinalize(desktop)", script: Scripts.pushFinalize(
+                remoteTar: "/tmp/\(a).tar", destination: "/Users/{console}/\(a)", owner: a, mode: "", asRoot: true,
+                existing: .setAside(folder: a, stamp: "2026-12-22_10-15"))),
             Sample(name: "cleanFolder", script: Scripts.cleanFolder("/Users/student/\(a)/")),
             Sample(name: "listFolder", script: Scripts.listFolder("/Users/{console}/\(a)", asRoot: false)),
             Sample(name: "prepareSharedFolder", script: Scripts.prepareSharedFolder("/Users/student/\(a)", owner: a)),
@@ -162,9 +165,9 @@ public enum ScriptCatalog {
             Sample(name: "renameComputer", script: Scripts.renameComputer(computerName: a, localHostName: "imac04")),
             Sample(name: "appVersion", script: Scripts.appVersion(a)),
             Sample(name: "quitAllApps", script: Scripts.quitAllApps()),
-            Sample(name: "folderSize", script: Scripts.folderSize(source: a, asRoot: true, skipUnityCaches: true)),
+            Sample(name: "folderSize", script: Scripts.folderSize(source: a, asRoot: true, options: CollectOptions(projectFilesOnly: true, leaveOut: ["old", a]))),
             Sample(name: "folderSize(all)", script: Scripts.folderSize(source: "/Users/{console}/Desktop", asRoot: false,
-                                                                       skipUnityCaches: false)),
+                                                                       options: CollectOptions())),
             Sample(name: "ping", script: Scripts.ping()),
             // App updates through Homebrew casks (Scripts+CaskUpdates.swift)
             Sample(name: "caskStatus", script: Scripts.caskStatus([.androidStudio, CaskApp(token: "visual-studio-code",
