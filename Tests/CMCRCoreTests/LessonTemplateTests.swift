@@ -54,15 +54,15 @@ import Testing
     @Test func dependenciesOfOtherProjectsStayBehind() throws {
         let l = try KeepMaterialsTests.Lesson()
         let rebuilt = ["www/node_modules/react/index.js", "Apka/build/out.bin", "Apka/app/build/x.apk", "Apka/.gradle/a", "py/env/lib/python3.13/a.py", "py/env/bin/python3", "py/env/include/python3.13/a.h",
-                       "Gra/bin/activate", "Gra/lib/python3.13/a.py",
+                       "Gra/bin/activate", "Gra/bin/python3.13", "Gra/lib/python3.13/a.py", "Czysty/bin/pip3", "Czysty/lib/python3.9/a.py",
                        "py/__pycache__/a.pyc", "Java/out/production/A.class", "Mvn/target/a.jar", "Net/bin/a.dll", "Net/obj/a.dll", "iOS/Pods/a",
                        "Godot/.godot/a", "Ue/Intermediate/a", "Ue/Saved/a"]
-        let work = ["www/package.json", "www/index.html", "Apka/settings.gradle.kts", "Apka/app/build.gradle", "Apka/app/src/Main.kt", "py/env/moje.py", "Gra/main.py", "Gra/lib2/a.py", "Gra/share/a.txt",
+        let work = ["www/package.json", "www/index.html", "Apka/settings.gradle.kts", "Apka/app/build.gradle", "Apka/app/src/Main.kt", "py/env/moje.py", "Gra/main.py", "Gra/lib/moje.py", "Czysty/a.py", "Czysty/bin2/a", "Java2/.idea/a", "Java2/out/production/A.class", "Java2/out/wynik.txt", "Gra/lib2/a.py", "Gra/share/a.txt",
                     "PyCharm/.idea/misc.xml", "PyCharm/out/wykres.png", "Strona/node_modules/moj.js",
                     "Unity/Assets/a", "Unity/ProjectSettings/a", "Unity/Logs",
                     "py/main.py", "Java/A.java", "Java/A.iml", "Mvn/pom.xml", "Net/a.csproj", "iOS/Podfile", "Godot/project.godot", "Ue/Gra.uproject",
                     "luźne/target/cel.txt", "luźne/out/a.txt", "luźne/bin/a.txt", "luźne/env/a.txt"]
-        for f in rebuilt + work + ["py/env/pyvenv.cfg", "Gra/pyvenv.cfg"] { try l.write(l.student, f, "x") }
+        for f in rebuilt + work + ["py/env/pyvenv.cfg", "Gra/pyvenv.cfg", "Czysty/pyvenv.cfg"] { try l.write(l.student, f, "x") }
         let r = try collect(l, CollectOptions(projectFilesOnly: true))
         for f in rebuilt { #expect(!r.names.contains(f), "\(f)") }
         for f in work { #expect(r.names.contains(f), "\(f)") }
@@ -193,7 +193,7 @@ import Testing
         #expect(LessonPlan.prepare(LessonTemplate(name: "x"), settings: AppSettings()).steps == [.wake, .prepareDesktop])
     }
 
-    @Test func aPreparedDesktopIsCollectedUntilTheNextLesson() throws {
+    @Test func aPreparedDesktopIsCollectedUntilTheNextPreparation() throws {
         let id = UUID(), now = try #require(Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date()))
         func prepared(_ date: Date) -> [PreparedDesktop] {
             [PreparedDesktop(machineID: id, desktop: "/Users/student/Desktop", name: "Gra", folder: "/tmp/x", date: date)]
@@ -206,9 +206,8 @@ import Testing
         #expect(plan.collectSources(on: id, prepared: prepared(now.addingTimeInterval(-86_400))).count == 2, "prepared the day before")
         var done = prepared(now.addingTimeInterval(-90_000))
         done[0].collectedAt = now.addingTimeInterval(-600)
-        #expect(plan.collectSources(on: id, prepared: done).count == 2, "the end repeated")
-        done[0].collectedAt = now.addingTimeInterval(-86_400)
-        #expect(plan.collectSources(on: id, prepared: done).count == 1)
+        #expect(plan.collectSources(on: id, prepared: done).count == 2, "the next lesson with the same folder")
+        #expect(plan.collectSources(on: id, prepared: prepared(now.addingTimeInterval(60))).count == 1, "prepared for a later one")
         #expect(plan.collectSources(on: UUID(), prepared: prepared(now)).count == 1)
         c.collectDesktop = false
         #expect(LessonPlan.end(c, settings: AppSettings(), date: now).collectSources(on: id, prepared: prepared(now)).count == 1)
@@ -243,13 +242,19 @@ import Testing
         let e = try #require(memory.outstanding.load().first)
         #expect(e.source == desk + "/old/2026-12-22_10-15 2" && e.place == "imac05 – Biurko")
 
-        // Collected, then a lesson without a template: the Desktop is not collected into its folder.
-        memory.prepared.nextLesson(on: m.id)
-        #expect(memory.prepared.load().count == 1, "not collected yet: kept")
+        // The entry of class A in „old” does not hide that class B's Desktop was not collected either.
+        #expect(memory.prepared.uncollected(on: [m], besides: memory.outstanding.load()) == [m])
         memory.prepared.collected(m.id)
         #expect(memory.prepared.uncollected(on: [m]).isEmpty)
-        memory.prepared.nextLesson(on: m.id)
-        #expect(memory.prepared.load().isEmpty)
+        memory.prepared.lessonStarted(on: m.id)
+        #expect(memory.prepared.uncollected(on: [m]) == [m])
+        memory.outstanding.add([m], plan: plan, reason: "x", sources: [LessonSource(path: desk, isDesktop: true)])
+        #expect(memory.prepared.uncollected(on: [m], besides: memory.outstanding.load()).isEmpty)
+
+        // Cut off during the preparation: both places are listed, once; the repeat redirects only the Desktop's entry.
+        for _ in 0..<2 { memory.outstanding.movedAside(m.id, desktop: desk, to: desk + "/old/S", perhaps: true) }
+        memory.outstanding.movedAside(m.id, desktop: desk, to: desk + "/old/S 2")
+        #expect(Set(memory.outstanding.load().map(\.source)) == [desk + "/old/S", desk + "/old/S 2", desk + "/old/2026-12-22_10-15 2"])
     }
 
     @Test func unchangedTemplateFilesAreNotWork() throws {
