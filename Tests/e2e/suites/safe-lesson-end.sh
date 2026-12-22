@@ -73,6 +73,19 @@ expect "i trafia na listę" "$(sl outstanding show)" "imac99: off, " "komputer n
 out="$(sl outstanding remove 99 --yes)"; code=$?
 expect_code "outstanding remove --yes: kod 0" "$code" 0 "$out"
 
+section "Zajęcia: uszkodzone listy"
+sl_config 'collect=true'
+for cmd in "lesson end 1 --no-wait" "outstanding show" "collect 1"; do
+  for f in outstanding-work lesson-started lesson-materials; do printf '[{"machineName":"imac05"' > "$SL/$f.json"; done
+  out="$(sl $cmd)"
+  expect "uszkodzone listy: ostrzeżenia ($cmd)" "$out" "⚠ Lista niezebranych prac: plik outstanding-work.json jest uszkodzony" \
+    "⚠ Komputery rozpoczętych zajęć: plik lesson-started.json jest uszkodzony" \
+    "⚠ Materiały ostatnich zajęć: plik lesson-materials.json jest uszkodzony"
+done
+[ -n "$(ls "$SL"/outstanding-work.json.*bak 2>/dev/null)" ] && pass "uszkodzona lista: oryginał zachowany jako .bak" || fail "brak kopii .bak" "$(ls "$SL")"
+rm -f "$SL"/outstanding-work.json* "$SL"/lesson-started.json* "$SL"/lesson-materials.json*
+expect_not "listy w porządku: bez ostrzeżeń" "$(sl outstanding show)" "⚠"
+
 section "Zajęcia: komputer, na którym nie pokazano ostrzeżenia"
 sl_config 'warn=true' 'quitApps=true' 'apps="Kalkulator Test"' 'logout=true' 'power="shutdown"' 'collectLabel="bez ostrzeżenia"'
 sl lesson start 1 >/dev/null; echo "praca" > "$SLST/praca.txt"

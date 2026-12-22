@@ -74,6 +74,12 @@ enum ClassroomCLI {
         return config
     }
 
+    /// outstanding-work.json, lesson-started.json and lesson-materials.json: reported before a command that changes them
+    /// replaces a damaged file with what could be read.
+    static func warnAboutDamagedLists() {
+        for issue in LessonMemory.shared.damage() { Console.err("⚠ \(issue)") }
+    }
+
     /// Runs a classroom command (`rawArgs` without the command word).
     static func run(_ command: String, _ rawArgs: [String], settings: AppSettings, ssh: SSHSettings) async -> Int32 {
         let a = ModuleArguments.parse(command, rawArgs, specs[command] ?? ModuleSpec())
@@ -89,6 +95,7 @@ enum ClassroomCLI {
             // Read before the hosts: a damaged file is reported before „Wykonać na wszystkich?” (AUDIT REV-46), as
             // in lock, ask and schedule set.
             var config = loadConfig()
+            warnAboutDamagedLists()
             if replace {
                 guard config.start.sendMaterials else {
                     use("Opcja --replace-materials: scenariusz początku zajęć nie wysyła materiałów (włącz ten krok w aplikacji: Zajęcia).")
@@ -446,8 +453,8 @@ enum ClassroomCLI {
     /// `outstanding show|collect|remove [KOMP]`: work the end of a lesson could not collect (OutstandingStore).
     static func outstanding(_ action: String, _ a: ModuleArguments, ssh: SSHSettings) async -> Int32 {
         let store = OutstandingStore.shared
+        warnAboutDamagedLists()
         var entries = store.load()
-        for issue in ConfigStore.loadIssues where issue.contains(store.url.lastPathComponent) { Console.err("⚠ \(issue)") }
         if let spec = a[1] {
             let ids = Set(ModuleHosts.readOnly(spec).map(\.id))
             entries = entries.filter { ids.contains($0.machineID) }

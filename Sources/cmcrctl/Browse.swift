@@ -141,6 +141,8 @@ enum BrowseCLI {
             guard a.positional.count == 1 else {
                 use("cmcrctl collect KOMP [--from folder] [--to katalog] [--no-date] [--clean] [--root] [--no-compress] [--skip-unity-cache] [--ignore-space] [--no-progress]")
             }
+            // Collecting takes the work off the list of outstanding work.
+            ClassroomCLI.warnAboutDamagedLists()
             let list = legacyCLI.targets(a[0])
             let prefs = FilesPreferences.load()
             let source = path(a.value("--from") ?? s.studentFolder)
