@@ -42,6 +42,12 @@ enum AppTestEnvironment {
         return model
     }
 
+    /// An answer of the status script (`AppModel.statusProbe`): who is at the screen, nil for a Mac that cannot be asked.
+    static func status(user: String?) -> CommandResult {
+        guard let user else { return CommandResult(exitCode: 1, stderr: Data("sudo: a password is required\n".utf8)) }
+        return CommandResult(exitCode: 0, stdout: Data("console=\(user)\nsessions=\(user)\n".utf8))
+    }
+
     /// Polls `condition` on the main actor until it holds or `timeout` passes.
     @MainActor
     /// Returns as soon as `condition` holds, so a generous limit costs nothing when the test passes. 120 s (the longest

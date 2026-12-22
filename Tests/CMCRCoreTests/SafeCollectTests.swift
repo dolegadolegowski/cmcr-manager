@@ -216,6 +216,19 @@ private func write(_ files: [String: String], in root: URL) throws {
         #expect(OutstandingStore.at(dir).load().count == 20)
     }
 
+    @Test func aMacThatAnsweredTooLateIsLeftAloneUnlessItIsEmpty() {
+        func why(_ out: String, code: Int32 = 0) -> String? {
+            OutstandingWork.lateReason(CommandResult(exitCode: code, stdout: Data(out.utf8)), unwarned: true)
+        }
+        #expect(why("console=\nsessions=\n") == nil)
+        #expect(why("console=uczen\nsessions=uczen\n")?.hasSuffix("a ktoś jest na nim zalogowany") == true)
+        #expect(why("console=\nsessions=uczen\n")?.hasSuffix("a ktoś jest na nim zalogowany") == true)      // in the background
+        // Failed, or cut short before it said who is there.
+        for unknown in [why("console=\nsessions=\n", code: 255), why("name=imac01\n"), why("")] {
+            #expect(unknown?.hasSuffix("a nie udało się sprawdzić, czy ktoś jest zalogowany") == true)
+        }
+    }
+
     /// A Mac whose work was not collected gets on the list by itself.
     @Test func aFailedCollectionOfALessonIsRemembered() async throws {
         let dir = try temporaryFolder()

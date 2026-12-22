@@ -119,6 +119,7 @@ extension AppLogicTests {
         let model = model(off: [a, b], [a, b], probe: probe)
         defer { cleanUp(model) }
         collectPlan(warn: true)
+        model.statusProbe = { _, _, _, _ in AppTestEnvironment.status(user: "") }
         try await finishEndLesson(model) {
             classroom.endLesson(model, targets: [a, b])
             probe.wake(a)
@@ -127,6 +128,99 @@ extension AppLogicTests {
         #expect(rest.jobs.first { $0.machine.id == a.id }?.state == .failed, "komputer, który odpowiada, pominięto")
         #expect(rest.jobs.first { $0.machine.id == b.id }?.state == .skipped)
         #expect(classroom.run?.unreachableNames == ["imac02"])
+        #expect(classroom.run?.late.isEmpty == true)
+    }
+
+    /// Back after the warning with a student (who saw none), or impossible to ask: nothing is closed there, whatever the
+    /// teacher chose about logged-in students, and its work waits on the list.
+    @Test func aMacBackAfterTheWarningWithAStudentIsLeftAlone() async throws {
+        let macs = ["imac01", "imac05", "imac06", "imac07"].map { AppTestEnvironment.closedHost($0) }
+        let probe = Probe()
+        let model = model(off: Array(macs[1...]), macs, probe: probe)
+        defer { cleanUp(model); StartedLessonStore.shared.update { $0 = [] } }
+        collectPlan(warn: true)
+        let empty = macs[0].id, student = macs[1].id, silent = macs[2].id
+        model.statusProbe = { m, _, _, _ in
+            AppTestEnvironment.status(user: m.id == student ? "uczen" : m.id == silent ? nil : "")
+        }
+        StartedLessonStore.shared.started(on: macs)
+        try await finishEndLesson(model) {
+            classroom.endLesson(model, targets: macs)
+            macs[1...].forEach { probe.wake($0) }
+        }
+        let run = try #require(classroom.run)
+        let rest = try #require(model.batches.first { $0.title == "Zakończenie zajęć" })
+        let states = rest.jobs.map(\.state)
+        #expect(states == [.failed, .skipped, .skipped, .failed], "\(states)")
+        #expect(rest.skippedLoggedIn)
+        #expect(run.unreachableNames.isEmpty && !run.outcome.clean)
+        #expect(run.outcome.text.contains("niczego nie zamknięto na: imac05, imac06."), "\(run.outcome.text)")
+        #expect(run.collectNote(student)?.text.contains("ktoś jest na nim zalogowany") == true)
+        let reasons = Dictionary(uniqueKeysWithValues: classroom.outstanding.map { ($0.machineID, $0.reason) })
+        #expect(reasons.count == 4)
+        #expect(reasons[student] == "na komputerze nie pokazano ostrzeżenia, a ktoś jest na nim zalogowany")
+        #expect(reasons[silent] == "na komputerze nie pokazano ostrzeżenia, a nie udało się sprawdzić, czy ktoś jest zalogowany")
+        // The lesson has not ended where it was left alone.
+        #expect(Set(classroom.started.map(\.machineID)) == [student, silent])
+        #expect(!classroom.started.contains { $0.machineID == empty })
+    }
+
+    /// „Pomiń niedostępne” off: the warning is tried on a Mac that is off and fails instead of being skipped.
+    @Test func aFailedWarningCountsAsNoWarning() async throws {
+        let a = AppTestEnvironment.closedHost("imac01")
+        let model = model(off: [a], [a], probe: Probe())
+        defer { cleanUp(model) }
+        model.skipUnreachable = false
+        endPlan()
+        model.statusProbe = { _, _, _, _ in AppTestEnvironment.status(user: "uczen") }
+        try await finishEndLesson(model) { classroom.endLesson(model, targets: [a]) }
+        let rest = try #require(model.batches.first { $0.title == "Zakończenie zajęć" })
+        #expect(rest.jobs.map(\.state) == [.skipped])
+        #expect(classroom.outstanding.isEmpty)      // the scenario does not collect
+        #expect(classroom.run?.outcome.text.contains("niczego nie zamknięto na: imac01.") == true)
+    }
+
+    /// Without a warning: only „Pomiń komputery, przy których ktoś jest zalogowany” asks for the check of the Macs the
+    /// question could say nothing about.
+    @Test func macsSilentInTheQuestionAreCheckedWhenStudentsAreToBeSkipped() async throws {
+        let a = AppTestEnvironment.closedHost("imac01"), b = AppTestEnvironment.closedHost("imac07")
+        let model = model(off: [b], [a, b], probe: Probe())
+        defer { cleanUp(model) }
+        collectPlan(warn: false)
+        model.statusProbe = { _, _, _, _ in AppTestEnvironment.status(user: "uczen") }
+        let question = try #require(classroom.endConfirmation(model, targets: [a, b], silent: [b]))
+        #expect(question.message.contains("przed końcem odliczania i nikt nie będzie na nich zalogowany"))
+        // Back while the question was on screen.
+        model.statuses[b.id] = HostStatus()
+        model.perform(skipping: [a.id], reason: .loggedInUser, question.action)
+        #expect(await AppTestEnvironment.wait { classroom.run?.finished == true })
+        let rest = try #require(model.batches.first { $0.title == "Zakończenie zajęć" })
+        #expect(rest.jobs.map(\.state) == [.skipped, .skipped])
+        #expect(classroom.outstanding.map(\.machineID) == [b.id])
+        #expect(classroom.outstanding.first?.reason
+                == "komputer odezwał się dopiero po pytaniu o zakończenie zajęć, a ktoś jest na nim zalogowany")
+
+        // Not asked to skip anybody: as before.
+        OutstandingStore.shared.update { $0 = [] }
+        model.statuses[b.id] = HostStatus()
+        classroom.endLesson(model, targets: [b], silent: [b])
+        #expect(await AppTestEnvironment.wait { classroom.run?.finished == true })
+        #expect(model.batches.first { $0.title == "Zakończenie zajęć" }?.jobs.map(\.state) == [.failed])
+    }
+
+    /// A scenario that only collects closes nothing: such a Mac takes part.
+    @Test func collectingAloneNeedsNoWarning() async throws {
+        let a = AppTestEnvironment.closedHost("imac01")
+        let probe = Probe(), model = model(off: [a], [a], probe: probe)
+        defer { cleanUp(model) }
+        collectPlan(warn: true)
+        classroom.config.end.logout = false
+        model.statusProbe = { _, _, _, _ in AppTestEnvironment.status(user: "uczen") }
+        try await finishEndLesson(model) {
+            classroom.endLesson(model, targets: [a])
+            probe.wake(a)
+        }
+        #expect(model.batches.first { $0.title == "Zakończenie zajęć" }?.jobs.map(\.state) == [.failed])
     }
 
     @Test func tooLittleSpaceIsAQuestionBeforeAnythingStarts() async throws {

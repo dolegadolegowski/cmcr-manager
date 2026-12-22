@@ -63,8 +63,15 @@ extension Job {
 }
 
 extension Batch {
-    /// The operator chose to leave out Macs with a logged-in user.
-    var skippedLoggedIn: Bool { jobs.contains { $0.skipReason == .loggedInUser } }
+    /// The operator chose to leave out Macs with a logged-in user, or the end of a lesson did (`Job.SkipReason.late`).
+    var skippedLoggedIn: Bool {
+        jobs.contains {
+            switch $0.skipReason {
+            case .loggedInUser, .late: return true
+            case .unreachable, nil: return false
+            }
+        }
+    }
 }
 
 extension AppModel {
@@ -164,8 +171,14 @@ extension AppModel {
     /// Nested calls (a lesson phase started inside the confirmed action) restore the outer values afterwards.
     func perform(skipping ids: Set<UUID>, reason: Job.SkipReason, confirmation: BatchConfirmation? = nil,
                  _ action: () -> Void) {
+        perform(skipping: Dictionary(ids.map { ($0, reason) }, uniquingKeysWith: { first, _ in first }),
+                confirmation: confirmation, action)
+    }
+
+    /// The same with a reason of its own for every Mac.
+    func perform(skipping reasons: [UUID: Job.SkipReason], confirmation: BatchConfirmation? = nil, _ action: () -> Void) {
         let outer = (pendingSkip, pendingConfirmation)
-        pendingSkip = ids.isEmpty ? nil : (ids, reason)
+        pendingSkip = reasons.isEmpty ? nil : reasons
         pendingConfirmation = confirmation
         defer { (pendingSkip, pendingConfirmation) = outer }
         action()

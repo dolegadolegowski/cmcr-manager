@@ -17,8 +17,10 @@ enum ClassroomCLI {
                                                       (--to: do innego), najpierw sprawdzane jest wolne miejsce na tym
                                                       Macu (--ignore-space: zbieraj mimo jego braku); gdy zbieranie się
                                                       nie uda, iMac zostaje włączony i zalogowany, a jego prace trafiają
-                                                      na listę outstanding; ostrzega, gdy dzisiejsze zajęcia
-                                                      rozpoczęto też na innych komputerach
+                                                      na listę outstanding; komputer, który odezwał się dopiero
+                                                      po ostrzeżeniu, bierze udział tylko wtedy, gdy nikt nie jest na
+                                                      nim zalogowany; ostrzega, gdy dzisiejsze zajęcia rozpoczęto też
+                                                      na innych komputerach
       cmcrctl outstanding show|collect|remove [KOMP] [--yes] [--no-progress]
                                                       niezebrane prace z zakończonych zajęć (bez KOMP: wszystkie);
                                                       collect tylko zbiera je do folderu tamtych zajęć, remove usuwa
@@ -588,7 +590,9 @@ enum ClassroomCLI {
         logAction(hosts)
         if start, let problem = memory.started.started(on: hosts) { Console.err("⚠ \(problem)") }
         // Also when a step fails: such work is on the list of outstanding work then.
-        defer { if !start, !Interruption.shared.isInterrupted { memory.started.ended(on: Set(hosts.map(\.id))) } }
+        // Not on the Macs left alone: the lesson has not ended there.
+        var late: [UUID: String] = [:]
+        defer { if !start, !Interruption.shared.isInterrupted { memory.started.ended(on: Set(hosts.map(\.id)).subtracting(late.keys)) } }
 
         // As in the app: Wake-on-LAN for the same MACs (status-cache.json), every Mac at once – packets go out to all
         // first, each Mac then only waits for itself – and the other steps share the usual number of connections
@@ -603,11 +607,15 @@ enum ClassroomCLI {
         let parallel = max(1, settings.maxParallel)
         let works = CollectedResults()
         func runAll(_ range: Range<Int>, materials: URL?, limiter: ConcurrencyLimiter?, jobs: Int) async -> [Int32] {
-            let skipped = Set(off.map(\.id))
+            let skipped = Set(off.map(\.id)), late = late
             return await runHosts(hosts, jobs: jobs, prefixLines: false) { io in
                 io.out("== \(io.host.name)")
                 if skipped.contains(io.host.id) {
                     io.err("✘ \(io.host.name): nie odpowiada – pominięto.")
+                    return ExitCode.failure
+                }
+                if let why = late[io.host.id] {
+                    io.err("✘ \(io.host.name): \(why) – pominięto, niczego nie zamknięto.")
                     return ExitCode.failure
                 }
                 // A registered job: Ctrl-C stops the step running on the iMac and skips the rest (AUDIT REV-36).
@@ -627,7 +635,7 @@ enum ClassroomCLI {
         }
         var first = 0
         if plan.steps.first == .warn {
-            _ = await runAll(0..<1, materials: nil, limiter: nil, jobs: parallel)
+            let shown = await runAll(0..<1, materials: nil, limiter: nil, jobs: parallel)
             // Interrupted during the warning: the other steps do not start (Ctrl-C during the pause ends at once).
             if Interruption.shared.isInterrupted { return ExitCode.failure }
             if wait {
@@ -636,10 +644,25 @@ enum ClassroomCLI {
                 try? await Task.sleep(nanoseconds: UInt64(secs) * 1_000_000_000)
             }
             first = 1
+            // As in the app: a Mac without the warning (off then, or it failed) may have a student who knows nothing.
+            // Unless nobody is logged in there now, nothing is closed on it, and its work waits on the list.
+            let unwarned = zip(hosts, shown).filter { $1 != ExitCode.success }.map(\.0)
+            if first < plan.steps.count, plan.end.isDisruptive, !unwarned.isEmpty {
+                off = await silent(unwarned)
+                let back = unwarned.filter { h in !off.contains { $0.id == h.id } }
+                for (h, r) in await statuses(of: back, ssh: ssh) {
+                    guard let why = OutstandingWork.lateReason(r, unwarned: true) else { continue }
+                    if !r.succeeded, SSH.diagnose(r).0 == .offline { off.append(h) } else { late[h.id] = why }
+                }
+                if Interruption.shared.isInterrupted { return ExitCode.failure }
+                for (why, list) in Dictionary(grouping: hosts.filter { late[$0.id] != nil }, by: { late[$0.id] ?? "" }) {
+                    if let problem = memory.outstanding.add(list, plan: plan, reason: why) { Console.err("⚠ \(problem)") }
+                }
+            }
         }
         // A Mac that has woken up during the pause takes part after all.
         if !off.isEmpty {
-            off = await silent(off)
+            if first == 0 || !plan.end.isDisruptive { off = await silent(off) }
             if plan.collectFolder != nil, !off.isEmpty,
                let problem = memory.outstanding.add(off, plan: plan, reason: OutstandingWork.unreachableReason) {
                 Console.err("⚠ \(problem)")
@@ -661,6 +684,22 @@ enum ClassroomCLI {
             if !missing.isEmpty { Console.err("Niezebrane prace zapamiętano – zbierzesz je poleceniem: cmcrctl outstanding collect") }
         }
         return codes.allSatisfy { $0 == ExitCode.success } ? ExitCode.success : ExitCode.failure
+    }
+
+    /// The status of each of `hosts` now, asked at once.
+    private static func statuses(of hosts: [Machine], ssh: SSHSettings) async -> [(Machine, CommandResult)] {
+        await withTaskGroup(of: (Machine, CommandResult).self) { group in
+            for h in hosts {
+                group.addTask {
+                    (h, await Interruption.shared.run(Scripts.status(), on: h, password: Keychain.password(for: h), settings: ssh,
+                                                      timeout: OperationTimeout.status(connectTimeout: ssh.connectTimeout),
+                                                      onOutput: nil))
+                }
+            }
+            var out: [(Machine, CommandResult)] = []
+            for await answer in group { out.append(answer) }
+            return out
+        }
     }
 
     static func inventoryReport(to path: String?, hosts: [Machine], ssh: SSHSettings) async -> Int32 {

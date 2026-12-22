@@ -229,6 +229,8 @@ launchctl() {
       local input=""
       if [ ! -t 0 ]; then input="$(cat)"; fi
       _e2e_log "gui-exec: $*"
+      # fake-no-dialog: a message cannot be shown in the student's session.
+      case "$input" in *"display dialog"*) [ -e "${CMCR_E2E_WORK:-/nonexistent}/fake-no-dialog" ] && return 1 ;; esac
       [ -n "$input" ] && _e2e_log "gui-stdin: $input"
       # fake-ae-denied: Apple Events refused (Automation/TCC), as the scripts' `on error` handler logs it.
       if [ "${1:-}" = /usr/bin/osascript ] && [ -e "${CMCR_E2E_WORK:-/nonexistent}/fake-ae-denied" ]; then

@@ -67,6 +67,8 @@ struct AppLogicTests {
         let model = AppTestEnvironment.makeModel([a, b])
         endPlan()
         let confirmation = BatchConfirmation(button: "Zakończ zajęcia", destructive: true)
+        // The warning fails on both (nothing listens there); after the countdown nobody is logged in.
+        model.statusProbe = { _, _, _, _ in AppTestEnvironment.status(user: "") }
         try await finishEndLesson(model) {
             model.perform(skipping: [a.id], reason: .loggedInUser, confirmation: confirmation) {
                 classroom.endLesson(model, targets: [a, b])

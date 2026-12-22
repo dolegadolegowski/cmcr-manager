@@ -21,6 +21,10 @@ final class LessonRun: ObservableObject, Identifiable, @unchecked Sendable {
     /// The end-of-lesson countdown (and the steps after it) was started. A repeated warning batch – "Powtórz na
     /// nieudanych" reuses its completion – must not start them a second time.
     var restScheduled = false
+    /// Macs on which the warning before the end of the lesson was not shown (off then, or it failed).
+    var unwarned: Set<UUID> = []
+    /// Macs left alone because they answered too late (`ClassroomModel.checkLate`), and why.
+    @Published var late: [UUID: String] = [:]
 
     init(plan: LessonPlan, machines: [Machine]) {
         self.plan = plan
@@ -56,6 +60,7 @@ final class LessonRun: ObservableObject, Identifiable, @unchecked Sendable {
     /// marks a student who handed in nothing.
     func collectNote(_ host: UUID) -> (text: String, warning: Bool)? {
         if let work = works[host] { return (work.text, !work.handedIn) }
+        if let why = late[host] { return ("pominięto: " + why, true) }
         guard let i = plan.steps.firstIndex(of: .collect), case .failed = state(host, i) else { return nil }
         let keepsOn = plan.steps.contains { [.logout, .sleep, .shutdown].contains($0) }
         return ("nie zebrano prac" + (keepsOn ? " – komputer zostawiono włączony" : ""), true)
@@ -121,6 +126,11 @@ final class LessonRun: ObservableObject, Identifiable, @unchecked Sendable {
         .skipped(leftOutPrefix + (loggedIn ? "zalogowany użytkownik" : "komputer niedostępny"))
     }
 
+    static func leftOut(_ reason: Job.SkipReason?) -> StepState {
+        if case .late(let why) = reason { return .skipped(leftOutPrefix + why) }
+        return leftOut(loggedIn: reason == .loggedInUser)
+    }
+
     private static let leftOutPrefix = "pominięto – "
 
     /// Macs that a phase of the routine left out (`leftOut`) and where nothing failed (those count as problems).
@@ -153,12 +163,20 @@ final class LessonRun: ObservableObject, Identifiable, @unchecked Sendable {
         } else if !unreachableNames.isEmpty {
             all += " Nie odpowiadały: \(unreachableNames.joined(separator: ", "))."
         }
+        if let text = lateText { all += " " + text }
         return (all, false)
+    }
+
+    /// „Bez uprzedzenia nic nie zamknięto na: imac07.”; nil when no Mac answered too late.
+    var lateText: String? {
+        let names = machines.filter { late[$0.id] != nil }.map(\.name)
+        guard !names.isEmpty else { return nil }
+        return "Ktoś może nadal pracować, więc niczego nie zamknięto na: \(names.joined(separator: ", "))."
     }
 
     /// Macs left out because they did not answer.
     var unreachableNames: [String] {
-        machines.filter { states[$0.id]?.contains(Self.leftOut(loggedIn: false)) ?? false }.map(\.name)
+        machines.filter { late[$0.id] == nil && states[$0.id]?.contains(Self.leftOut(loggedIn: false)) ?? false }.map(\.name)
     }
 }
 
@@ -496,18 +514,20 @@ final class ClassroomModel: ObservableObject {
         }
         if !silent.isEmpty {
             lines.append("\nNie odpowiadają: \(silent.map(\.name).joined(separator: ", ")). Zostaną pominięte, chyba że zaczną odpowiadać "
-                         + "przed końcem odliczania." + (plan.steps.contains(.collect) ? " Ich prace trafią na listę niezebranych." : ""))
+                         + "przed końcem odliczania" + (disruptive ? " i nikt nie będzie na nich zalogowany." : ".") + (plan.steps.contains(.collect) ? " Ich prace trafią na listę niezebranych." : ""))
         }
         var request = ConfirmRequest(
             title: scope.isComplete ? "Zakończyć zajęcia \(Polish.onComputers(reached.count))?"
                 : "Zakończyć zajęcia tylko na \(targets.count) z \(Polish.ofComputers(model.machines.count))?",
             message: lines.joined(separator: "\n"),
             button: "Zakończ zajęcia", destructive: disruptive, targets: reached.isEmpty ? targets : reached) { [weak self] in
-            self?.endLesson(model, targets: targets)
+            self?.endLesson(model, targets: targets, silent: silent)
         }
         guard !scope.isComplete else { return request }
         let chosen = Set((targets + scope.leftOut).map(\.id))
         let all = model.machines.filter { chosen.contains($0.id) }
+        // Nobody could tell in the question whether a student is logged in there.
+        let unknown = all.filter { off.contains($0.id) || model.willSkip($0) }
         request.wider = .init(
             narrowLabel: "Tylko zaznaczone (\(targets.count))",
             label: (scope.started.isEmpty ? "Także pozostałe z zalogowanymi uczniami"
@@ -516,8 +536,8 @@ final class ClassroomModel: ObservableObject {
             // The added Macs were not checked yet. The choices of the sheet hold only during this call: kept for later.
             let skip = model.pendingSkip, confirmation = model.pendingConfirmation
             self?.checkBeforeEnd(model, targets: all) { silent in
-                model.perform(skipping: skip?.ids ?? [], reason: skip?.reason ?? .loggedInUser, confirmation: confirmation) {
-                    self?.endLesson(model, targets: all)
+                model.perform(skipping: skip ?? [:], confirmation: confirmation) {
+                    self?.endLesson(model, targets: all, silent: unknown + silent)
                 }
                 model.tellSilent(silent)
             }
@@ -538,12 +558,12 @@ final class ClassroomModel: ObservableObject {
         reloadOutstanding()
     }
 
-    /// The lesson ended on every Mac of `run` that was not left out for its logged-in student: they are no longer
+    /// The lesson ended on every Mac of `run` that was not left out for its (possible) student: they are no longer
     /// expected at the next end, and the class label belongs to an earlier lesson from now on.
     private func lessonEnded(_ model: AppModel, _ run: LessonRun) {
         guard !run.cancelled else { return }
         let kept = LessonRun.leftOut(loggedIn: true)
-        let ids = run.machines.map(\.id).filter { !(run.states[$0]?.contains(kept) ?? false) }
+        let ids = run.machines.map(\.id).filter { run.late[$0] == nil && !(run.states[$0]?.contains(kept) ?? false) }
         model.reportSaveProblem(StartedLessonStore.shared.ended(on: Set(ids), before: run.startedAt), in: "lesson-started.json")
         reloadOutstanding()
         // Not a label typed for the next class while this lesson was ending.
@@ -636,7 +656,26 @@ final class ClassroomModel: ObservableObject {
         reloadOutstanding()
     }
 
-    func endLesson(_ model: AppModel, targets: [Machine]) {
+    /// What to do now with `machines`, which nobody warned or asked about because they did not answer then. A student may
+    /// have come back with one of them (a short loss of Wi-Fi, a Mac woken up), so each is asked who is logged in:
+    /// with nobody there it takes part; otherwise nothing may be closed, logged out or switched off on it.
+    private func checkLate(_ model: AppModel, _ machines: [Machine], run: LessonRun) async -> [UUID: Job.SkipReason] {
+        // Known to be off: not worth a connection timeout, and not to be woken into the steps meanwhile either.
+        var skips = Dictionary(machines.map { ($0.id, Job.SkipReason.unreachable(model.knownReachability($0))) },
+                               uniquingKeysWith: { first, _ in first })
+        let back = machines.filter { !model.willSkip($0) }
+        for (id, r) in await model.checkStatus(back) {
+            if let why = OutstandingWork.lateReason(r, unwarned: run.unwarned.contains(id)) {
+                skips[id] = !r.succeeded && SSH.diagnose(r).0 == .offline ? .unreachable(.offline) : .late(why)
+            } else {
+                skips[id] = nil
+            }
+        }
+        return skips
+    }
+
+    /// `silent`: Macs that did not answer when the question was asked, so it did not say who is logged in there.
+    func endLesson(_ model: AppModel, targets: [Machine], silent: [Machine] = []) {
         var routine = LessonPlan.end(config.end, settings: model.settings, collectBase: model.files.collectBase)
         routine.collectOptions.compress = model.files.prefs.compressTransfers
         let plan = routine
@@ -646,8 +685,9 @@ final class ClassroomModel: ObservableObject {
         }
         // What the confirmation sheet decided ("Pomiń komputery z zalogowanym użytkownikiem", the confirmed
         // button) is set only while this call runs; the steps after the countdown start later and need it too.
-        let skip = model.pendingSkip
+        let skip = model.pendingSkip ?? [:]
         let confirmation = model.pendingConfirmation
+        let askedToSkip = skip.values.contains(.loggedInUser)
         let run = LessonRun(plan: plan, machines: targets)
         self.run = run
         syncLessonState(model)
@@ -657,22 +697,37 @@ final class ClassroomModel: ObservableObject {
             self?.syncLessonState(model)
             model.refreshStatus(targets)
         }
-        let rest = { [weak self] in
+        let rest = { [weak self] (late: [UUID: Job.SkipReason]) in
             guard let self, !run.cancelled else { finish(); return }
             let first = plan.steps.first == .warn ? 1 : 0
             guard first < plan.steps.count else { finish(); return }
             run.phase = "W toku"
-            model.perform(skipping: skip?.ids ?? [], reason: skip?.reason ?? .loggedInUser, confirmation: confirmation) {
+            model.perform(skipping: skip.merging(late) { chosen, _ in chosen }, confirmation: confirmation) {
                 self.launch(plan, run: run, title: "Zakończenie zajęć", range: first..<plan.steps.count, model: model,
                             completion: { batch in
                     self.rememberInterrupted(model, batch, run)
                     finish()
                 })
             }
+            if let text = run.lateText {
+                model.showToast(ActionToast(message: text + (plan.steps.contains(.collect) ? " Prace zbierzesz przyciskiem „Zbierz teraz”." : ""),
+                                            icon: "exclamationmark.triangle.fill"))
+            }
         }
-        guard plan.steps.first == .warn else { rest(); return }
+        // Nothing is closed or lost where the scenario only collects.
+        let checkedRest = { [weak self] in
+            let ids = run.unwarned.union(askedToSkip ? silent.map(\.id) : [])
+            let machines = targets.filter { ids.contains($0.id) && skip[$0.id] == nil }
+            guard let self, plan.end.isDisruptive, !run.cancelled, !machines.isEmpty else { rest([:]); return }
+            run.phase = "Sprawdzanie komputerów"
+            Task { @MainActor in rest(await self.checkLate(model, machines, run: run)) }
+        }
+        guard plan.steps.first == .warn else { checkedRest(); return }
         run.phase = "Ostrzeżenie"
-        launch(plan, run: run, title: "Zakończenie zajęć – ostrzeżenie", range: 0..<1, model: model) { _ in
+        launch(plan, run: run, title: "Zakończenie zajęć – ostrzeżenie", range: 0..<1, model: model) { batch in
+            for job in batch.jobs where job.skipReason != .loggedInUser {
+                if job.state == .succeeded { run.unwarned.remove(job.machine.id) } else { run.unwarned.insert(job.machine.id) }
+            }
             // A retry of the warning only shows the message again: the countdown and the steps after it run once.
             guard !run.restScheduled else { return }
             run.restScheduled = true
@@ -685,10 +740,10 @@ final class ClassroomModel: ObservableObject {
                     try? await Task.sleep(nanoseconds: 500_000_000)
                 }
                 run.countdownEnd = nil
-                // A Mac that was off for the warning and answers now takes part; nobody's work is left behind for a
-                // state that is out of date.
+                // A Mac that was off for the warning and answers now takes part if nobody is logged in there; nobody's
+                // work is left behind for a state that is out of date.
                 if !run.cancelled { _ = await model.recheckUnreachable(targets) }
-                rest()
+                checkedRest()
             }
         }
     }
@@ -725,6 +780,8 @@ final class ClassroomModel: ObservableObject {
                                    includeUnreachable: plan.steps.contains(.wake), operation: { m, job in
             // A retry passes the batch's copy of the Mac; the host list entry may have changed since.
             let host = self.lessonHost(model.machine(m.id) ?? m, model)
+            // Repeated on purpose, after a question that named who is logged in.
+            if range?.contains(plan.steps.count - 1) == true { run.late[m.id] = nil }
             if plan.kind == .start, run.batches.first?.jobs.contains(where: { $0 === job }) != true {
                 // „Powtórz na nieudanych” may start the lesson on a Mac left out at first.
                 model.reportSaveProblem(StartedLessonStore.shared.started(on: [m]), in: "lesson-started.json")
@@ -766,22 +823,24 @@ final class ClassroomModel: ObservableObject {
         batch.onCancel = { [weak run] in run?.cancel() }
         // Macs left out on purpose or known to be off never run their steps: say why in the lesson table.
         for job in batch.jobs where job.state == .skipped {
-            let state = LessonRun.leftOut(loggedIn: job.skipReason == .loggedInUser)
+            let state = LessonRun.leftOut(job.skipReason)
+            if case .late(let why) = job.skipReason { run.late[job.machine.id] = why }
             for i in range ?? 0..<plan.steps.count { run.update(job.machine.id, i, state) }
         }
         let steps = range ?? 0..<plan.steps.count
-        guard let collect = plan.steps.firstIndex(of: .collect), steps.contains(collect) else { return }
-        // Its work stays on the Mac: remembered, so that it can be collected once the Mac answers.
-        let silent = batch.jobs.filter { $0.state == .skipped && $0.skipReason != .loggedInUser }.map(\.machine)
-        model.reportSaveProblem(OutstandingStore.shared.add(silent, plan: plan, reason: OutstandingWork.unreachableReason),
-                                in: "outstanding-work.json")
-        reloadOutstanding()
         // Back after the warning: it was not left out of the lesson.
         for job in batch.jobs where job.state != .skipped {
             for i in 0..<steps.lowerBound where run.state(job.machine.id, i) == LessonRun.leftOut(loggedIn: false) {
                 run.update(job.machine.id, i, .skipped("komputer nie odpowiadał"))
             }
         }
+        guard let collect = plan.steps.firstIndex(of: .collect), steps.contains(collect) else { return }
+        // Its work stays on the Mac: remembered, so that it can be collected once the Mac answers.
+        let left = batch.jobs.filter { $0.state == .skipped && $0.skipReason != .loggedInUser }.map(\.machine)
+        for (reason, machines) in Dictionary(grouping: left, by: { run.late[$0.id] ?? OutstandingWork.unreachableReason }) {
+            model.reportSaveProblem(OutstandingStore.shared.add(machines, plan: plan, reason: reason), in: "outstanding-work.json")
+        }
+        reloadOutstanding()
     }
 
     /// Files and folders inside the materials folder (the folder itself is not sent), or why it cannot be read;

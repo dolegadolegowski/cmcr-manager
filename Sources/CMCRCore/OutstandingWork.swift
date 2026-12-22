@@ -90,6 +90,19 @@ public struct OutstandingWork: Codable, Equatable, Identifiable, Sendable {
     public static let unreachableReason = "komputer nie odpowiadał na koniec zajęć"
     public static let interruptedReason = "zbieranie prac przerwano"
 
+    /// Why a Mac that answered only after the warning – or, without one, after the question about the end of the lesson –
+    /// has to be left alone, from its status now (`Scripts.status`); nil: nobody is logged in there, it can take part.
+    /// `unwarned`: the lesson warns the students, and this Mac did not show the warning.
+    public static func lateReason(_ status: CommandResult, unwarned: Bool) -> String? {
+        let what = unwarned ? "na komputerze nie pokazano ostrzeżenia" : "komputer odezwał się dopiero po pytaniu o zakończenie zajęć"
+        var now = HostStatus()
+        now.info = Parsers.keyValues(status.stdoutText)
+        guard status.succeeded, now.info["console"] != nil, now.info["sessions"] != nil else {
+            return what + ", a nie udało się sprawdzić, czy ktoś jest zalogowany"
+        }
+        return now.loggedInUsers.isEmpty ? nil : what + ", a ktoś jest na nim zalogowany"
+    }
+
     /// „3A Unity, 21.12.2026 14:30”.
     public var lesson: String {
         let f = DateFormatter()

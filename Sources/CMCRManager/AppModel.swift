@@ -51,6 +51,8 @@ final class Job: ObservableObject, Identifiable, @unchecked Sendable {
     enum SkipReason: Equatable {
         case unreachable(Reachability)
         case loggedInUser
+        /// It answered too late in the end of a lesson for its student to be warned (`OutstandingWork.lateReason`).
+        case late(String)
 
         var text: String {
             switch self {
@@ -60,6 +62,8 @@ final class Job: ObservableObject, Identifiable, @unchecked Sendable {
                 return "Pominięto – komputer był niedostępny przy ostatnim sprawdzeniu."
             case .loggedInUser:
                 return "Pominięto – na komputerze był zalogowany użytkownik."
+            case .late(let why):
+                return "Pominięto – \(why)."
             }
         }
     }
@@ -517,7 +521,7 @@ final class AppModel: ObservableObject {
     var isAppActive: () -> Bool = { NSApp.isActive }
     /// Batch the Jobs view should show (set by "Pokaż" in the toast or the activity popover).
     @Published var focusedBatchID: UUID?
-    var pendingSkip: (ids: Set<UUID>, reason: Job.SkipReason)?
+    var pendingSkip: [UUID: Job.SkipReason]?
     var pendingConfirmation: BatchConfirmation?
     var pendingOrigin: PagePart?
     /// Confirmation asked before repeating a confirmed batch (presented by ContentView).
@@ -702,8 +706,8 @@ final class AppModel: ObservableObject {
         guard !targets.isEmpty else { return nil }
         let jobs = targets.map { Job(machine: $0) }
         for job in jobs {
-            if let skip = pendingSkip, skip.ids.contains(job.machine.id) {
-                job.skip(skip.reason)
+            if let reason = pendingSkip?[job.machine.id] {
+                job.skip(reason)
             } else if !includeUnreachable, willSkip(job.machine) {
                 job.skip(.unreachable(knownReachability(job.machine)))
             }
@@ -878,6 +882,10 @@ final class AppModel: ObservableObject {
     // Checks before collecting work (CollectPreflight); the app's tests replace them.
     var portProbe: @Sendable (Machine, SSHSettings) async -> Bool? = { await SSH.portAnswers($0, settings: $1) }
     var diskSpace = DiskSpace.live
+    /// The status script on one Mac (`checkStatus`).
+    var statusProbe: @Sendable (Machine, String?, SSHSettings, TimeInterval) async -> CommandResult = { m, password, settings, timeout in
+        await SSH.run(Scripts.status(), on: m, password: password, settings: settings, timeout: timeout)
+    }
     lazy var folderSizes: @MainActor (_ source: String, _ hosts: [Machine], _ asRoot: Bool, _ skipUnityCaches: Bool,
                                       _ handle: ProcessHandle) async -> [UUID: Int64] = { [unowned self] source, hosts, asRoot, skip, handle in
         await CollectSpace.measure(source, on: hosts.map { ($0, self.password(for: $0)) }, asRoot: asRoot,
@@ -936,6 +944,25 @@ final class AppModel: ObservableObject {
                 }
             }
         }
+    }
+
+    /// The full status of `targets` as it is now, whatever other check is running: for a decision that must not rest on
+    /// what was known before. The answers are kept like those of any other check.
+    func checkStatus(_ targets: [Machine]) async -> [UUID: CommandResult] {
+        let ss = sshSettings, probe = statusProbe
+        let timeout = OperationTimeout.status(connectTimeout: settings.connectTimeout)
+        let jobs = targets.map { ($0, password(for: $0)) }
+        let answers = await withTaskGroup(of: (UUID, CommandResult).self) { group in
+            var out: [UUID: CommandResult] = [:]
+            for (i, (m, pw)) in jobs.enumerated() {
+                if i >= 16, let (id, r) = await group.next() { out[id] = r }
+                group.addTask { (m.id, await probe(m, pw, ss, timeout)) }
+            }
+            for await (id, r) in group { out[id] = r }
+            return out
+        }
+        for m in targets { if let r = answers[m.id] { applyStatus(m, r) } }
+        return answers
     }
 
     /// Returns whether to run the full check now (the port answered and no other check has started meanwhile).
