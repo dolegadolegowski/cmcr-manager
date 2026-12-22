@@ -425,6 +425,8 @@ public enum SSH {
     ///   does not stop it.
     /// - Failures before the remote session started are retried according to `retry`.
     /// - At most `HostGate.limit` sessions run per Mac at a time (sshd allows 10 per connection).
+    /// - A `stdinFile` follows the password line into the script's input (a model sent to an iMac); `onFileBytes` gets
+    ///   how much of it was handed over, 0 at the start of every attempt.
     /// - A `stdinChannel` keeps the session's input open after the password line, for data sent while the script runs
     ///   (the speed test); the password still goes first and only on stdin.
     public static func run(
@@ -437,6 +439,8 @@ public enum SSH {
         handle: ProcessHandle? = nil,
         retry: SSHRetryPolicy = .transient,
         maxCapture: Int = ProcessRunner.defaultMaxCapture,
+        stdinFile: URL? = nil,
+        onFileBytes: (@Sendable (Int64) -> Void)? = nil,
         stdinChannel: StdinChannel? = nil,
         onOutput: (@Sendable (OutputChannel, Data) -> Void)? = nil
     ) async -> CommandResult {
@@ -494,9 +498,12 @@ public enum SSH {
                                    started: started, onOutput: onOutput) { mux, output in
             let shared = mux && settings.reuseConnections && controlDirectory() != nil
             attempt.withValue { $0 = shared }
+            let stream = stdinFile.map { StdinStream(prefix: stdin, file: $0) { onFileBytes?($0) } }
+            if stream != nil { onFileBytes?(0) }
             return await ProcessRunner.run(sshPath, options(settings, password: password, mux: mux)
                                         + ["-T", "-p", String(host.port), "--", host.destination, command],
-                                    environment: environment(settings, password: password), stdin: stdin,
+                                    environment: environment(settings, password: password),
+                                    stdin: stream == nil ? stdin : nil, stdinStream: stream,
                                     stdoutFile: stdoutFile, timeout: timeout, maxCapture: maxCapture,
                                     handle: handle, stdinChannel: stdinChannel, onOutput: output)
         }

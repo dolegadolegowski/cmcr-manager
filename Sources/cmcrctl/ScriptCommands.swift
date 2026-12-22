@@ -262,6 +262,13 @@ enum ScriptCommands {
             }
             return await runInstalls(legacyCLI.targets(spec), jobs: 1, prefix: false, settings: settings, ssh: sshSettings,
                                      keepCode: true, limits: l, install).max() ?? 0
+        case "lms-receive":
+            // _builder lms-receive HOST FOLDER MANIFEST-FILE BYTES TAR – what lms send does on the receiving Mac.
+            let files = ((try? String(contentsOfFile: arg(1), encoding: .utf8)) ?? "").trimmingCharacters(in: .newlines)
+            script = Scripts.lmStudioModelReceive(folder: arg(0), manifest: files, bytes: Int64(arg(2)) ?? 0, studentUser: settings.studentUser)
+            guard let h = legacyCLI.targets(spec).first else { fail("Podaj komputer.") }
+            return rawCode(await SSH.run(script, on: h, password: Keychain.password(for: h), settings: sshSettings,
+                                         stdinFile: URL(fileURLWithPath: arg(3)), onOutput: Console.printer))
         case "upload-space": script = Scripts.uploadSpace(bytes: Int64(arg(0)) ?? 0)
         case "cask-inventory": script = Scripts.caskInventory(updateSeconds: option("--update-timeout", 90))
         case "cask-upgrade":

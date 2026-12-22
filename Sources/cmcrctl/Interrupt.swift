@@ -8,7 +8,7 @@ import Foundation
 /// Every command that changes something on the iMacs runs its remote work as a registered job (AUDIT REV-36) – `run`
 /// for one script, `job` for the file, install and lesson operations that take a ProcessHandle: exec, push, pull,
 /// clean, open-app, quit-app, open-url, kill, uninstall, brew, updates install, cask-update install, message, logout,
-/// power, install, install-url, unity install|modules, mkdir, rm, rename, get, collect, lock, unlock, ask, schedule set/clear, power-later,
+/// power, install, install-url, unity install|modules, lms send, mkdir, rm, rename, get, collect, lock, unlock, ask, schedule set/clear, power-later,
 /// power-cancel, rename-computer, lesson, screen-agent install|permission|remove and setup (and `ls ŚCIEŻKA KOMP` and updates
 /// history, which share runScript; updates status too, where an interruption stops only the watching – the update
 /// goes on). Their

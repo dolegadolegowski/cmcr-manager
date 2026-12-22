@@ -30,19 +30,20 @@ extension Scripts {
         fi
         APPS="${CMCR_APPS_DIR:-/Applications}"
         # cmcr_lms_as BODY – BODY (bash) as the student account: HOME is its home folder, the environment is clean (no
-        # password, no LMS_SERVER_HOST), stdin closed. The library's link guards go along (declare -f).
+        # password, no LMS_SERVER_HOST), stdin closed – or, with CMCR_LMS_STDIN=/dev/stdin, what the session still sends
+        # (lmStudioModelReceive). The library's link guards go along (declare -f).
         cmcr_lms_as() {
           local code e
-          code="$(declare -f cmcr_walk cmcr_link_refusal cmcr_walk_refusal cmcr_pin_dir)"$'\n'"$1"
+          code="$(declare -f cmcr_walk cmcr_link_refusal cmcr_walk_refusal cmcr_pin_dir cmcr_pin_create)"$'\n'"$1"
           e=(PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$H" USER="$U" LOGNAME="$U" LC_ALL=C TMPDIR=/tmp
              CMCR_LMS_APPS="$APPS" CMCR_LMS_BUNDLED="${CMCR_LMS_BUNDLED:-}" CMCR_LMS_STALL="${CMCR_LMS_STALL:-}")
           if [ -n "${CMCR_E2E_WORK:-}" ]; then
             e=("${e[@]}" BASH_ENV="${BASH_ENV:-}" CMCR_E2E_WORK="$CMCR_E2E_WORK" CMCR_E2E_LOG="${CMCR_E2E_LOG:-}")
           fi
           if [ "$(id -un)" = "$U" ]; then
-            ( cd "$H" 2>/dev/null || cd /; /usr/bin/env -i "${e[@]}" /bin/bash --noprofile --norc -c "$code" ) </dev/null
+            ( cd "$H" 2>/dev/null || cd /; /usr/bin/env -i "${e[@]}" /bin/bash --noprofile --norc -c "$code" ) <"${CMCR_LMS_STDIN:-/dev/null}"
           else
-            ( cd /; asroot sudo -H -u "$U" -- /usr/bin/env -i "${e[@]}" /bin/bash --noprofile --norc -c "$code" ) </dev/null
+            ( cd /; asroot sudo -H -u "$U" -- /usr/bin/env -i "${e[@]}" /bin/bash --noprofile --norc -c "$code" ) <"${CMCR_LMS_STDIN:-/dev/null}"
           fi
         }
         """#
@@ -397,6 +398,122 @@ extension Scripts {
         return lmStudioScript(studentUser, body: body)
     }
 
+    // MARK: Sending a model (LMStudioShare)
+
+    /// Part of a student's body: `cmcr_model_enter` goes into the folder of the model (1: it is not there), refusing links;
+    /// `cmcr_model_same` compares the current folder with MANIFEST (lines „SHA256 SIZE PATH”): sizes first, then checksums.
+    private static func lmStudioModelFolder(_ folder: String) -> String {
+        let parts = folder.split(separator: "/", maxSplits: 1).map(String.init)
+        return #"""
+        PUB=\#(shQuote(parts.first ?? "")); REPO=\#(shQuote(parts.count > 1 ? parts[1] : "")); F="$PUB/$REPO"
+        case "$F" in ""/*|*/""|.*|*/.*|*..*|*/*/*) echo "✘ Nieprawidłowy folder modelu: $F" >&2; exit 2 ;; esac
+        cmcr_model_enter() {
+          local p rc
+          [ -e "$MODELS" ] || [ -L "$MODELS" ] || return 1
+          cmcr_pin_dir "$MODELS"; rc=$?
+          [ $rc != 2 ] || exit 1
+          if [ $rc != 0 ]; then echo "✘ Nie można otworzyć folderu modeli $MODELS." >&2; exit 1; fi
+          for p in "$PUB" "$REPO"; do
+            if [ -L "./$p" ]; then cmcr_link_refusal "$(/bin/pwd -P)/$p"; exit 1; fi
+            [ -e "./$p" ] || return 1
+            cmcr_walk "$p"; rc=$?
+            if [ $rc = 2 ]; then cmcr_walk_refusal "$MODELS/$F"; exit 1; fi
+            if [ $rc != 0 ]; then echo "✘ $MODELS/$F: „$p” nie jest dostępnym folderem." >&2; exit 1; fi
+          done
+        }
+        cmcr_model_odd() { find . ! -type d ! -type f 2>/dev/null | head -n 1; }
+        cmcr_model_same() {
+          local l rest
+          [ -z "$(cmcr_model_odd)" ] || return 1
+          while IFS= read -r l; do
+            rest="${l#* }"
+            [ -f "./${rest#* }" ] && [ "$(stat -f %z "./${rest#* }" 2>/dev/null)" = "${rest%% *}" ] || return 1
+          done <<< "$MANIFEST"
+          while IFS= read -r l; do
+            rest="${l#* }"
+            [ "$(shasum -a 256 < "./${rest#* }" | cut -c1-64)" = "${l%% *}" ] || return 1
+          done <<< "$MANIFEST"
+        }
+        """#
+    }
+
+    /// The files of a model folder on the source: with `archive` false a line „SHA256 SIZE PATH” per file on stdout
+    /// (LMStudioManifest), otherwise the same files as a tar on stdout. Links, special files, unfinished downloads and
+    /// names other than printable ASCII are refused. Read-only.
+    public static func lmStudioModelFiles(folder: String, archive: Bool, studentUser: String) -> RemoteScript {
+        lmStudioScript(studentUser, body: lmStudioModelFolder(folder) + "\n" + #"""
+        if ! cmcr_model_enter; then echo "✘ Modelu $F nie ma na koncie $USER." >&2; exit 1; fi
+        ODD="$(cmcr_model_odd)"
+        if [ -n "$ODD" ]; then echo "✘ W folderze modelu $F jest dowiązanie symboliczne albo plik specjalny: $ODD – takiego modelu nie wysyłam." >&2; exit 1; fi
+        L="$CMCR_LMS_T/files"
+        find . -type f ! -name .DS_Store | sort > "$L"
+        N="$(wc -l < "$L" | tr -d ' ')"
+        if [ "$N" = 0 ] || [ "$N" -gt \#(LMStudioManifest.maxFiles) ]; then echo "✘ W folderze modelu $F jest $N plików – to nie wygląda na model." >&2; exit 1; fi
+        while IFS= read -r P; do
+          case "$P" in
+            *[!\ -~]*|*\\*) echo "✘ Nietypowa nazwa pliku w folderze modelu $F – nie wysyłam." >&2; exit 1 ;;
+            *.part|*/downloading_*) echo "✘ Model $F nie jest jeszcze pobrany do końca (${P#./}) – poczekaj na koniec pobierania w LM Studio." >&2; exit 1 ;;
+          esac
+          if [ ! -f "$P" ] || [ ! -r "$P" ]; then echo "✘ Nie można odczytać pliku modelu: ${P#./}" >&2; exit 1; fi
+        done < "$L"
+        if [ \#(archive ? 1 : 0) = 1 ]; then COPYFILE_DISABLE=1 tar -cf - -T "$L"; exit $?; fi
+        while IFS= read -r P; do
+          SUM="$(shasum -a 256 < "$P" | cut -c1-64)"
+          printf '%s %s %s\n' "$SUM" "$(stat -f %z "$P")" "${P#./}"
+        done < "$L"
+        """#)
+    }
+
+    /// Whether the model is on this Mac: `model=already` (every file of the manifest with its size and checksum; other
+    /// files may be there too), `model=different` (the folder holds something else) or `model=ready`. Read-only.
+    public static func lmStudioModelCheck(folder: String, manifest: String, studentUser: String) -> RemoteScript {
+        lmStudioScript(studentUser, body: lmStudioModelFolder(folder) + "\nMANIFEST=\(shQuote(manifest))\n" + #"""
+        if ! cmcr_model_enter || [ -z "$(ls -A . | grep -vx .DS_Store)" ]; then echo "model=ready"; exit 0; fi
+        if cmcr_model_same; then echo "model=already"; else echo "model=different"; fi
+        """#)
+    }
+
+    /// Unpacks the tar of a model that follows the password on stdin (`bytes` long) for the student account: into a
+    /// private folder in the models folder (same volume, hidden, so LM Studio does not list it), where the list of files,
+    /// sizes and SHA-256 are compared with the manifest; only then it is renamed to WYDAWCA/MODEL. The archive comes
+    /// from another student's Mac: it is unpacked as this Mac's student, and whatever is not in the manifest – a
+    /// link, another file – refuses it. On any failure, and when the connection ends, the private folder is removed. An
+    /// existing model is never overwritten (rename(2) onto a folder that is not empty fails).
+    public static func lmStudioModelReceive(folder: String, manifest: String, bytes: Int64, studentUser: String) -> RemoteScript {
+        lmStudioScript(studentUser, before: "CMCR_LMS_STDIN=/dev/stdin",
+                       body: lmStudioModelFolder(folder) + "\nMANIFEST=\(shQuote(manifest)); BYTES=\(max(0, bytes))\n" + #"""
+        umask 077
+        trap '' PIPE    # the connection may be gone: messages then go nowhere, the clean-up still runs
+        cmcr_pin_create "$MODELS"; RC=$?
+        if [ $RC != 0 ]; then [ $RC = 2 ] || echo "✘ Nie można otworzyć ani utworzyć folderu modeli $MODELS." >&2; exit 1; fi
+        # What a Mac switched off during an earlier transfer left behind.
+        find . -maxdepth 1 -name '.cmcr-send-*' -type d -mmin +1440 -exec rm -rf {} + 2>/dev/null
+        S="$(mktemp -d "$CMCR_PINNED/.cmcr-send-XXXXXX")" || { echo "✘ Nie można pisać w folderze modeli $MODELS." >&2; exit 1; }
+        trap 'rm -rf "$CMCR_LMS_T" "$S"' EXIT
+        trap 'exit 143' TERM INT
+        head -c "$BYTES" 2>/dev/null | { COPYFILE_DISABLE=1 tar -xf - -C "$S" 2>"$CMCR_LMS_T/tar.err"; RC=$?; [ $RC = 0 ] && cat >/dev/null; exit $RC; }
+        if [ ${PIPESTATUS[1]} != 0 ]; then
+          echo "✘ Model nie dotarł w całości – niepełne pliki usunięto. $(tail -n 1 "$CMCR_LMS_T/tar.err" | cut -c1-200)" >&2; exit 1
+        fi
+        echo "→ Sprawdzanie sum SHA-256…"
+        if ! ( cd "$S" && [ "$(find . -type f | sed 's|^\./||' | sort)" = "$(printf '%s\n' "$MANIFEST" | cut -d' ' -f3- | sort)" ] && cmcr_model_same ); then
+          echo "✘ Pliki modelu różnią się od źródła (lista plików lub suma SHA-256) – usunięto je, model nie został dodany." >&2; exit 1
+        fi
+        find "$S" -type d -exec chmod 755 {} + && find "$S" -type f -exec chmod 644 {} +
+        cmcr_walk "$PUB" create; RC=$?
+        if [ $RC = 2 ]; then cmcr_walk_refusal "$MODELS/$PUB"; exit 1; fi
+        if [ $RC != 0 ]; then echo "✘ Nie można utworzyć folderu $MODELS/$PUB." >&2; exit 1; fi
+        chmod 755 . 2>/dev/null
+        rm -f "./$REPO/.DS_Store" 2>/dev/null
+        if ! perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$S" "./$REPO"; then
+          echo "✘ W folderze $MODELS/$F pojawiło się w międzyczasie coś innego – niczego nie nadpisano." >&2
+          cd .. && rmdir "./$PUB" 2>/dev/null
+          exit 1
+        fi
+        echo "✔ Model $F jest na koncie $USER (sumy SHA-256 plików zgodne ze źródłem)."
+        """#)
+    }
+
     /// Makes `lms` usable for the student account: `lms bootstrap` from the app (when ~/.lmstudio/bin/lms is missing),
     /// then `lms daemon up` – LM Studio's service without a window.
     public static func lmStudioPrepare(studentUser: String) -> RemoteScript {
@@ -445,6 +562,10 @@ extension ScriptCatalog {
             Sample(name: "lmStudioDelete", script: Scripts.lmStudioDelete(folder: "lmstudio-community/Qwen3-4B-GGUF", dryRun: false,
                                                                           studentUser: a)),
             Sample(name: "lmStudioDelete(dryRun)", script: Scripts.lmStudioDelete(folder: a, dryRun: true, studentUser: "student")),
+            Sample(name: "lmStudioModelFiles", script: Scripts.lmStudioModelFiles(folder: a, archive: false, studentUser: a)),
+            Sample(name: "lmStudioModelFiles(archive)", script: Scripts.lmStudioModelFiles(folder: "pub/M", archive: true, studentUser: "student")),
+            Sample(name: "lmStudioModelCheck", script: Scripts.lmStudioModelCheck(folder: a, manifest: a, studentUser: a)),
+            Sample(name: "lmStudioModelReceive", script: Scripts.lmStudioModelReceive(folder: "pub/M", manifest: a, bytes: 10_240, studentUser: a)),
             Sample(name: "lmStudioPrepare", script: Scripts.lmStudioPrepare(studentUser: a)),
         ]
     }

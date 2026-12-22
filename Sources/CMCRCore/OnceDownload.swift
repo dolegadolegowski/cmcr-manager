@@ -99,7 +99,7 @@ enum DownloadWatch {
 
     /// Runs `body` with a handle of its own, cancelled with `handle` or by a limit; then the reason is returned.
     static func run(_ file: URL, total: Int64, limits: Limits?, handle: ProcessHandle?, onProgress: TransferHandler?,
-                    _ body: (ProcessHandle) async -> CommandResult) async -> (CommandResult, ShareError?) {
+                    stallHint: String = "Sprawdź internet na tym Macu", _ body: (ProcessHandle) async -> CommandResult) async -> (CommandResult, ShareError?) {
         let inner = ProcessHandle()
         let token = handle?.addCancelAction {
             inner.cancel()
@@ -129,8 +129,8 @@ enum DownloadWatch {
                 guard let limits else { continue }
                 var why: ShareError?
                 if now - changed >= limits.stall {
-                    why = ShareError("Pobieranie stoi od \(TransferText.duration(limits.stall)) – przerwano. Sprawdź internet "
-                                     + "na tym Macu i spróbuj ponownie. Na komputery nic nie wysłano.")
+                    why = ShareError("Pobieranie stoi od \(TransferText.duration(limits.stall)) – przerwano. \(stallHint) "
+                                     + "i spróbuj ponownie. Na komputery nic nie wysłano.")
                 } else if now - start >= limits.total {
                     why = ShareError("Pobieranie trwa ponad \(TransferText.duration(limits.total)) – przerwano. "
                                      + "Na komputery nic nie wysłano.")
@@ -417,6 +417,9 @@ public struct ShareEstimate: Equatable, Sendable {
         return "Z internetu: szacunkowo \(TransferText.bytes(bytes)) raz na ten Mac"
             + (computers > 1 ? " (zamiast \(all), gdyby każdy z \(Polish.ofComputers(computers)) pobierał sam)." : ".")
     }
+
+    /// A model that is in the school already.
+    public static let nothingFromInternet = "Z internetu: nic – model jest już w szkole."
 
     /// „Rozsyłanie w sieci szkoły: razem ok. 75 GB, szacunkowo ok. 1 h 40 min…”
     public var sending: String {
