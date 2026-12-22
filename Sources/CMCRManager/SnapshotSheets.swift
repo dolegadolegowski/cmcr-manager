@@ -1,4 +1,5 @@
 import AppKit
+import CMCRCore
 import SwiftUI
 
 /// Extra state and sheets for SnapshotRenderer (UI review of Pliki, Przeglądarka plików, Polecenia, Aplikacje,
@@ -6,7 +7,8 @@ import SwiftUI
 /// - CMCR_SNAPSHOT_BROWSE=<remote folder> opens it in the file browser (and the folder picker) first;
 /// - CMCR_SNAPSHOT_PRELOAD=updates,installed,command,advanced fills the pages first: checks macOS updates, reads the
 ///   installed apps, runs `echo` from Polecenia (only with a demo or test configuration: Tests/ui/demo-env.sh),
-///   opens the advanced push options;
+///   opens the advanced push options; `outcomes`: made-up uploads and failures (results box, toasts, badges) – nothing
+///   is sent to any Mac;
 /// - CMCR_SNAPSHOT_SHEETS=folder-picker,save-snippet,lesson-end also renders those sheets on their own: a sheet is a separate
 ///   window, so the snapshot of the main window does not include it. Files: sheet-<name>-light/dark.png.
 @MainActor
@@ -29,7 +31,31 @@ enum SnapshotSheets {
             model.section = .commands
             model.runCommand("echo \"Gotowe na $(hostname -s)\"", asRoot: false, on: targets)
         }
+        if preload.contains("outcomes") { prepareOutcomes(model, targets) }
         model.section = section
+    }
+
+    /// Jobs that never connect anywhere: two actions that failed on one Mac each, and an upload half-way.
+    private static func prepareOutcomes(_ model: AppModel, _ targets: [Machine]) {
+        func run(_ title: String, _ part: PagePart, done: String?, _ operation: @escaping @MainActor (Machine, Job) async -> CommandResult) {
+            model.from(part) {
+                _ = model.runBatch(title, on: targets, includeUnreachable: true, doneTitle: done, operation: operation)
+            }
+        }
+        for (title, part, done) in [("Instalacja: Scratch.pkg", PagePart.installLocal, "Zakończono instalację" as String?),
+                                    ("Wyczyść /Users/student/Public/cmcr", .filesClean, nil)] {
+            run(title, part, done: done) { m, job in
+                job.note("Gotowe.")
+                return m.id == targets.last?.id ? .failure("Brak miejsca na dysku.") : CommandResult(exitCode: 0)
+            }
+        }
+        run("Wysyłanie 3 el. → /Users/student/Public/cmcr", .filesPush, done: "Wysłano pliki") { m, job in
+            let n = Int64((targets.firstIndex { $0.id == m.id } ?? 0) + 1)
+            job.setTransfer(TransferProgress(phase: .sending, sent: 15_000_000 * n, total: 120_000_000,
+                                             bytesPerSecond: 11_000_000, eta: 7))
+            while !job.handle.isCancelled { try? await Task.sleep(nanoseconds: 200_000_000) }
+            return .cancelledResult
+        }
     }
 
     static func renderRequested(_ model: AppModel, env: [String: String], into output: URL, wait: Double) async {

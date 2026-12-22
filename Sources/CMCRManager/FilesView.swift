@@ -25,19 +25,17 @@ private struct FilesPage: View {
                 .padding([.horizontal, .top], 20)
             Form {
                 pushSection
+                PlacedResult(section: .files, part: .filesPush)
                 collectSection
+                PlacedResult(section: .files, part: .filesCollect)
                 cleanSection
+                PlacedResult(section: .files, part: .filesClean)
                 conventionSection
-                if let batch = model.lastBatch[.files] {
-                    Section {
-                        BatchResultsView(batch: batch)
-                    } header: {
-                        Label("Wynik ostatniego działania", systemImage: "list.bullet.rectangle")
-                    }
-                    .id(batch.id)
-                }
+                PlacedResult(section: .files, part: .filesConvention)
+                PlacedResult(section: .files, part: nil)
             }
             .formStyle(.grouped)
+            .scrollsToNewResult(of: .files)
         }
         .groupedFormPageBackground()
         .sheet(item: $picker) { request in
@@ -100,7 +98,9 @@ private struct FilesPage: View {
                 Spacer(minLength: 12)
                 Button {
                     let list = targets
-                    confirm = state.pushConfirmation(to: state.destination, on: list) { state.push(to: list) }
+                    confirm = state.pushConfirmation(to: state.destination, on: list) {
+                        model.from(.filesPush) { state.push(to: list) }
+                    }
                 } label: {
                     // The ellipsis: the question about replaced files comes first.
                     Label(reachable.isEmpty ? "Wyślij pliki…" : "Wyślij na \(Polish.computers(reachable.count))…",
@@ -294,7 +294,7 @@ private struct FilesPage: View {
         let off = Set(silent.map(\.id))
         let affected = list.filter { !off.contains($0.id) }
         guard state.collectClean else {
-            state.collect(from: list)
+            model.from(.filesCollect) { state.collect(from: list) }
             model.tellSilent(silent)
             return
         }
@@ -306,7 +306,7 @@ private struct FilesPage: View {
                 + (silent.isEmpty ? "" : " Nie odpowiadają i zostaną pominięte: \(silent.map(\.name).joined(separator: ", "))."),
             button: "Zbierz i wyczyść", targets: affected) {
             // Only the Macs listed in the question: one that wakes up meanwhile is not cleaned unasked.
-            state.collect(from: affected)
+            model.from(.filesCollect) { state.collect(from: affected) }
         }
     }
 
@@ -335,8 +335,10 @@ private struct FilesPage: View {
                 .help("Pokazuje ten folder w dziale Przeglądarka plików (na pierwszym zaznaczonym komputerze)")
                 TargetButton(title: "Pokaż listę plików", icon: "list.bullet", prominent: false) {
                     let path = model.settings.resolve(state.cleanPath)
-                    model.runScript("Zawartość \(path)", on: targets, section: .files) { _ in
-                        Scripts.listFolder(path, asRoot: true)
+                    model.from(.filesClean) {
+                        model.runScript("Zawartość \(path)", on: targets, section: .files) { _ in
+                            Scripts.listFolder(path, asRoot: true)
+                        }
                     }
                 }
                 Spacer(minLength: 12)
@@ -361,7 +363,9 @@ private struct FilesPage: View {
             title: "Wyczyścić folder „\(title)”?",
             message: "Cała zawartość \(path) zostanie trwale usunięta \(Polish.onComputers(affected.count)): \(names(affected)). Tej operacji nie można cofnąć.",
             button: "Usuń zawartość") {
-            model.runScript("Wyczyść \(path)", on: list, section: .files) { _ in Scripts.cleanFolder(path) }
+            model.from(.filesClean) {
+                model.runScript("Wyczyść \(path)", on: list, section: .files) { _ in Scripts.cleanFolder(path) }
+            }
         }
     }
 
@@ -370,7 +374,7 @@ private struct FilesPage: View {
     func confirmConvention(includeAll: Bool) {
         let list = targets
         confirm = state.pushConfirmation(to: model.settings.sharedFolder, on: list) {
-            model.pushConvention(on: list, includeAll: includeAll)
+            model.from(.filesConvention) { model.pushConvention(on: list, includeAll: includeAll) }
         }
     }
 
@@ -405,8 +409,10 @@ private struct FilesPage: View {
             FormActionRow("Pobierz z: \(shared)",
                           caption: "Jak cmcr-pull: do \(local)/<adres komputera>; pliki o tych samych nazwach zostaną zastąpione.") {
                 TargetButton(title: "Pobierz", icon: "arrow.down.circle", prominent: false) {
-                    model.pullFiles(source: model.settings.sharedFolder, localBase: model.settings.localFolder,
-                                    asRoot: false, on: targets)
+                    model.from(.filesConvention) {
+                        model.pullFiles(source: model.settings.sharedFolder, localBase: model.settings.localFolder,
+                                        asRoot: false, on: targets)
+                    }
                 }
             }
         } header: {

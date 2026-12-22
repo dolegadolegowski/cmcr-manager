@@ -569,6 +569,57 @@ struct BatchActions: View {
     }
 }
 
+/// Progress of a running batch, the same in the results box and in the Zadania header: while files are sent the bytes
+/// over the whole batch („Wysłano 1,2 GB z 3,6 GB (33%) · łącznie 38,4 MB/s…”), otherwise the finished computers.
+struct BatchProgress: View {
+    @ObservedObject var batch: Batch
+
+    var body: some View {
+        if let totals = batch.transferTotals, let summary = batch.transferSummary {
+            ProgressView(value: totals.fraction)
+                .accessibilityLabel("Postęp wysyłania")
+            Text(summary)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .lineLimit(2)
+        } else {
+            ProgressView(value: Double(batch.completed), total: Double(max(1, batch.jobs.count)))
+                .accessibilityLabel("Postęp: \(batch.completed) z \(batch.jobs.count)")
+        }
+    }
+}
+
+/// What a running job does now, the same in the results box and in the Zadania table: a bar with „45 MB z 120 MB · 38% ·
+/// 11 MB/s · ok. 7 s” while its files are sent, otherwise the last line of its output (`Job.runningDisplay`).
+struct JobRunningLabel: View {
+    @ObservedObject var job: Job
+
+    var body: some View {
+        let shown = job.runningDisplay
+        HStack(spacing: 6) {
+            if let fraction = shown.fraction {
+                ProgressView(value: fraction)
+                    .controlSize(.small)
+                    .frame(width: 90)
+            }
+            Text(shown.text)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .monospacedDigit()
+        }
+        .help(shown.text)
+    }
+}
+
+extension Job {
+    /// The row of this Mac for VoiceOver: name, state and the progress or the result.
+    var accessibilityText: String {
+        [machine.name, state.label, state == .running ? runningDisplay.text : summary]
+            .filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+}
+
 struct BatchResultsView: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject var batch: Batch
@@ -587,10 +638,7 @@ struct BatchResultsView: View {
                     HStack(spacing: 10) { controls }
                 }
             }
-            if !batch.finished {
-                ProgressView(value: Double(batch.completed), total: Double(max(1, batch.jobs.count)))
-                    .accessibilityLabel("Postęp: \(batch.completed) z \(batch.jobs.count)")
-            }
+            if !batch.finished { BatchProgress(batch: batch) }
             LazyVStack(alignment: .leading, spacing: 4) {
                 ForEach(batch.jobs) { job in
                     JobRow(job: job, expanded: Binding(
@@ -657,11 +705,16 @@ struct JobRow: View {
                         .fixedSize()
                         .frame(minWidth: 70, alignment: .leading)
                     CollectProgressOr(jobID: job.id, running: job.state == .running) {
-                        Text(job.state == .running ? job.lastLine : job.summary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .foregroundStyle(job.state == .failed ? Color.red : Color.secondary)
-                            .help(job.state == .running ? job.lastLine : job.summary)
+                        if job.state == .running {
+                            JobRunningLabel(job: job)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text(job.summary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .foregroundStyle(job.state == .failed ? Color.red : Color.secondary)
+                                .help(job.summary)
+                        }
                     }
                     Spacer()
                     if let duration = job.duration {
@@ -674,7 +727,7 @@ struct JobRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(job.machine.name), \(job.state.label), \(job.summary)")
+            .accessibilityLabel(job.accessibilityText)
             .accessibilityHint(expanded ? "Zwija wynik" : "Rozwija wynik")
             if expanded {
                 JobLogView(job: job)

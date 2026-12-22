@@ -28,24 +28,29 @@ struct InstallView: View {
                 .padding([.horizontal, .top], 20)
             Form {
                 localSection
+                PlacedResult(section: .install, part: .installLocal)
                 urlSection
+                PlacedResult(section: .install, part: .installURL)
                 brewSection
+                PlacedResult(section: .install, part: .installBrew)
                 unitySection
+                PlacedResult(section: .install, part: .installUnity)
                 LMStudioSection(panel: model.lmStudio)
+                PlacedResult(section: .install, part: .installLMStudio)
                 signatureSection
-                if let batch = model.lastBatch[.install] {
-                    Section {
-                        BatchResultsView(batch: batch)
-                    } header: {
-                        Label("Wynik ostatniego działania", systemImage: "list.bullet.rectangle")
-                    }
-                    .id(batch.id)
-                }
+                PlacedResult(section: .install, part: nil)
             }
             .formStyle(.grouped)
+            .scrollsToNewResult(of: .install)
         }
         .groupedFormPageBackground()
         .confirmation($confirm)
+    }
+
+    /// Runs `script` on `targets`, with the result under `part` of this page.
+    private func run(_ part: PagePart, _ title: String, on targets: [Machine],
+                     _ script: @escaping (Machine) -> RemoteScript) {
+        model.from(part) { _ = model.runScript(title, on: targets, script: script) }
     }
 
     // MARK: From files on this Mac
@@ -61,7 +66,7 @@ struct InstallView: View {
                     .help(".pkg → instalator systemowy, .dmg → zamontowanie i instalacja pakietu lub skopiowanie aplikacji, .zip → rozpakowanie, .app → skopiowanie do /Applications (z usunięciem kwarantanny). Instalacja z uprawnieniami administratora.")
                 Spacer(minLength: 12)
                 TargetButton(title: "Wyślij i zainstaluj", icon: "square.and.arrow.down.on.square.fill") {
-                    model.installPackages(model.installItems, on: model.selectedMachines)
+                    model.from(.installLocal) { model.installPackages(model.installItems, on: model.selectedMachines) }
                 }
                 .keyboardShortcut(.return, modifiers: [.command])
                 .disabled(model.installItems.isEmpty)
@@ -99,7 +104,7 @@ struct InstallView: View {
                     // A pasted address often has a space or a line break around it (AUDIT APL-12).
                     let url = downloadURL.trimmingCharacters(in: .whitespacesAndNewlines)
                     let allowUnsigned = model.installAllowUnsigned
-                    model.runScript("Instalacja z URL: \((url as NSString).lastPathComponent)", on: model.selectedMachines) { _ in
+                    run(.installURL, "Instalacja z URL: \((url as NSString).lastPathComponent)", on: model.selectedMachines) { _ in
                         Scripts.installFromURL(url, allowUnsigned: allowUnsigned)
                     }
                 }
@@ -139,24 +144,24 @@ struct InstallView: View {
                         title: "Odinstalować „\(brewName)” (Homebrew)?",
                         message: "Pakiet zostanie usunięty \(Polish.onComputers(model.actionTargets.count)).",
                         button: "Odinstaluj") {
-                        model.runScript("brew \(args)", on: model.selectedMachines) { _ in Scripts.brew(args) }
+                        run(.installBrew, "brew \(args)", on: model.selectedMachines) { _ in Scripts.brew(args) }
                     }
                 }
                 .disabled(brewName.trimmingCharacters(in: .whitespaces).isEmpty)
                 Spacer(minLength: 12)
                 TargetButton(title: "Zainstaluj pakiet", icon: "plus.circle") {
                     let args = "install \(brewCask ? "--cask " : "")\(brewArguments)"
-                    model.runScript("brew \(args)", on: model.selectedMachines) { _ in Scripts.brew(args) }
+                    run(.installBrew, "brew \(args)", on: model.selectedMachines) { _ in Scripts.brew(args) }
                 }
                 .disabled(brewName.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             FormActionRow("Przygotowanie komputerów",
                           caption: "Homebrew trzeba zainstalować raz na każdym komputerze. Java (Oracle JDK) – z Homebrew.") {
                 TargetButton(title: "Zainstaluj Homebrew", icon: "hammer", prominent: false) {
-                    model.runScript("Instalacja Homebrew", on: model.selectedMachines) { _ in Scripts.installHomebrew() }
+                    run(.installBrew, "Instalacja Homebrew", on: model.selectedMachines) { _ in Scripts.installHomebrew() }
                 }
                 TargetButton(title: "Zainstaluj Javę", icon: "cup.and.saucer", prominent: false) {
-                    model.runScript("brew install oracle-jdk", on: model.selectedMachines) { _ in Scripts.brew("install oracle-jdk") }
+                    run(.installBrew, "brew install oracle-jdk", on: model.selectedMachines) { _ in Scripts.brew("install oracle-jdk") }
                 }
             }
         } header: {
@@ -194,7 +199,7 @@ struct InstallView: View {
                               + "(dostają tylko brakujące moduły); bez wolnego miejsca na dysku nic nie jest pobierane.") {
                 TargetButton(title: "Pokaż zainstalowane", icon: "list.bullet", prominent: false) {
                     // --installed: only the editors on the iMac (--all also lists every release in the Hub, APL-14).
-                    model.runScript("Unity Hub: editors --installed", on: model.selectedMachines) { _ in
+                    run(.installUnity, "Unity Hub: editors --installed", on: model.selectedMachines) { _ in
                         Scripts.unityHub(["editors", "--installed"])
                     }
                 }
@@ -204,7 +209,7 @@ struct InstallView: View {
                     withUnityRelease("Nie można zainstalować edytora Unity", modules: mods) { v, release in
                         let script = Scripts.unityInstallEditor(version: v, modules: mods, changeset: release?.changeset ?? "",
                                                                 diskNeed: release?.diskNeed(modules: mods))
-                        model.runScript("Unity \(v)" + (mods.isEmpty ? "" : " + \(mods.joined(separator: ","))"), on: targets) { _ in
+                        run(.installUnity, "Unity \(v)" + (mods.isEmpty ? "" : " + \(mods.joined(separator: ","))"), on: targets) { _ in
                             script
                         }
                     }
@@ -217,7 +222,7 @@ struct InstallView: View {
                 TargetButton(title: "Dodaj moduły", icon: "plus.square", prominent: false) {
                     let mods = Array(unityModules).sorted()
                     guard let v = installedUnityVersion("Nie można dodać modułów Unity") else { return }
-                    model.runScript("Unity \(v): moduły \(mods.joined(separator: ","))", on: model.selectedMachines) { _ in
+                    run(.installUnity, "Unity \(v): moduły \(mods.joined(separator: ","))", on: model.selectedMachines) { _ in
                         Scripts.unityInstallModules(version: v, modules: mods)
                     }
                 }
@@ -233,7 +238,7 @@ struct InstallView: View {
                 TargetButton(title: "Zainstaluj Android SDK", icon: "cpu", prominent: false) {
                     let apis = androidAPIs.split(whereSeparator: { $0 == "," || $0 == " " }).map(String.init)
                     guard let v = installedUnityVersion("Nie można zainstalować Android SDK") else { return }
-                    model.runScript("sdkmanager API \(apis.joined(separator: ","))", on: model.selectedMachines) { _ in
+                    run(.installUnity, "sdkmanager API \(apis.joined(separator: ","))", on: model.selectedMachines) { _ in
                         Scripts.androidSDK(unityVersion: v, apiLevels: apis)
                     }
                 }
