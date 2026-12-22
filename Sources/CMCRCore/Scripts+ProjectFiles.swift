@@ -50,14 +50,16 @@ extension Scripts {
       $drop->("build") if defined $has{"pubspec.yaml"};
       $drop->("target") if defined $has{"pom.xml"} || defined $has{"cargo.toml"};
       $drop->(qw(bin obj)) if !$unity && $any->(qr/\.csproj\z/i);
-      # Not every IDE of the family makes "out": in PyCharm it is the student's folder.
-      $drop->("out") if $any->(qr/\A\.idea\z|\.iml\z/i) && (-d "$dir/out/production" || -d "$dir/out/test" || -d "$dir/out/artifacts");
-      # A Python environment. Its folder may be the project itself (python3 -m venv .), so only its own parts.
+      # "out" of IntelliJ holds only these; in PyCharm it is the student's folder.
+      $drop->("out") if $any->(qr/\A\.idea\z|\.iml\z/i) && only("$dir/out", qr/\A(?:production|test|artifacts)\z/);
+      # A Python environment. Its folder may be the project itself (python3 -m venv .), so only what venv puts there.
       if (defined $has{"pyvenv.cfg"}) {
-        $drop->("bin") if -e "$dir/bin/activate" || -l "$dir/bin/python3" || -e "$dir/bin/python3";
-        $drop->(qw(lib lib64)) if glob_python("$dir/lib");
-        my @inc = entries("$dir/include");
-        $drop->("include") if !@inc || glob_python("$dir/include");
+        $drop->("bin") if only("$dir/bin", qr/\Aactivate|\A(?:python|pip)[\d.]*\z|\A\xf0\x9d\x9c\x8bthon\z/i);
+        $drop->($_) for grep { only("$dir/$_", qr/\Apython\d/) } qw(lib lib64);
+        $drop->("include") if !names_in("$dir/include") || only("$dir/include", qr/\Apython\d/);
+      }
+      if (-e "$dir/../pyvenv.cfg" && $dir =~ m{/(?:lib|lib64|include)\z}) {
+        $drop->(grep { /\Apython\d/ } keys %has);
       }
       $drop->(qw(deriveddata build)) if $any->(qr/\.xcodeproj\z/i);
       $drop->("pods") if defined $has{podfile};
@@ -72,8 +74,14 @@ extension Scripts {
       return sort grep { $_ ne "." && $_ ne ".." } readdir $h;
     }
 
-    # Whether the folder holds "python3.12" or the like.
-    sub glob_python { return scalar grep { /\Apython\d/ } entries($_[0]) }
+    sub names_in { my @n = entries($_[0]); return scalar @n }
+
+    # Whether the folder has items and all their names match.
+    sub only {
+      my ($dir, $re) = @_;
+      my @n = grep { $_ ne ".DS_Store" } entries($dir);
+      return @n && !(grep { $_ !~ $re } @n);
+    }
 
     # The folders "Przygotuj komputery" made in "old" and named after the date.
     my $stamp = qr/\A(\d{4})-(\d\d)-(\d\d)_(\d\d)-(\d\d)(?: \d+)?\z/;

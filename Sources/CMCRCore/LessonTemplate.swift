@@ -69,8 +69,8 @@ public struct LessonTemplate: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// The Desktop of a Mac was prepared from a template: what is on it now (without „old”) belongs to the next lesson, also
-/// when the room was prepared the day before.
+/// The Desktop of a Mac was prepared from a template: what is on it now (without „old”) belongs to the lessons
+/// until the next preparation.
 public struct PreparedDesktop: Codable, Equatable, Sendable {
     public var machineID: UUID
     /// The student's Desktop on the iMac.
@@ -79,7 +79,8 @@ public struct PreparedDesktop: Codable, Equatable, Sendable {
     public var name: String
     public var folder: String
     public var date: Date
-    /// When the Desktop was collected; nil: its work is still only on the iMac.
+    /// When the Desktop was collected; nil: not since the preparation or the last start of a lesson. Only for the
+    /// question before the next preparation.
     public var collectedAt: Date?
 
     public init(machineID: UUID, desktop: String, name: String, folder: String, date: Date) {
@@ -125,16 +126,19 @@ public extension SharedListStore where Element == PreparedDesktop {
         }
     }
 
-    /// Another lesson starts on Mac `id`: a Desktop collected before belongs to the earlier one. One that was not
-    /// collected stays, whether it was prepared for this lesson or still holds work.
-    func nextLesson(on id: UUID) {
+    /// A lesson starts on Mac `id`: whatever was collected from its Desktop before, new work may appear there.
+    func lessonStarted(on id: UUID) {
         guard load().contains(where: { $0.machineID == id && $0.collectedAt != nil }) else { return }
-        update { $0.removeAll { $0.machineID == id && $0.collectedAt != nil } }
+        update { list in
+            for i in list.indices where list[i].machineID == id { list[i].collectedAt = nil }
+        }
     }
 
-    /// The Desktops of `machines` prepared earlier and never collected.
-    func uncollected(on machines: [Machine]) -> [Machine] {
-        let waiting = Set(load().filter { $0.collectedAt == nil }.map(\.machineID))
+    /// The Desktops of `machines` prepared earlier and not collected since, without the ones `outstanding` still points at.
+    func uncollected(on machines: [Machine], besides outstanding: [OutstandingWork] = []) -> [Machine] {
+        let waiting = Set(load().filter { p in
+            p.collectedAt == nil && !outstanding.contains { $0.machineID == p.machineID && $0.source == p.desktop && $0.date >= p.date }
+        }.map(\.machineID))
         return machines.filter { waiting.contains($0.id) }
     }
 }
@@ -193,12 +197,13 @@ public extension LessonPlan {
 
     /// What this lesson collects from Mac `id`: the cmcr folder and, when it was prepared from a template, the
     /// Desktop – the whole of it, so that a renamed lesson folder or a file saved beside it is not lost.
-    /// A collected Desktop is collected again only on the same day (the end of the lesson repeated).
+    /// Every lesson until the next preparation: the students may go on with the same folder for weeks, and a second copy
+    /// costs less than work that nobody collected.
     func collectSources(on id: UUID, prepared: [PreparedDesktop]) -> [LessonSource] {
         guard steps.contains(.collect) else { return [] }
         var sources = [LessonSource(path: settings.studentFolder)]
         if end.collectDesktop, let p = prepared.last(where: { $0.machineID == id }),
-           p.date <= startedAt, p.collectedAt.map({ Calendar.current.isDate($0, inSameDayAs: startedAt) }) ?? true {
+           p.date <= startedAt {
             sources.append(LessonSource(path: p.desktop, isDesktop: true,
                                         materials: (URL(fileURLWithPath: p.folder, isDirectory: true), p.name)))
         }
@@ -256,6 +261,7 @@ extension Scripts {
     use Errno qw(EEXIST);
     my ($desk, $old, $stamp, $lesson) = @ARGV;
     $| = 1;
+    $SIG{PIPE} = "IGNORE";      # a dropped connection must not stop it with half of the items moved
     sub shown { my $s = shift; $s =~ s/[\x00-\x1f\x7f]/?/g; return $s }
     sub stop { print STDERR "✘ $desk: $_[0]\n"; exit 2 }
     my @d = stat "." or stop("nie można otworzyć folderu ($!)");

@@ -596,8 +596,7 @@ enum ClassroomCLI {
                         + "Pliki o tych samych nazwach w \(plan.materialsDestination) zostaną nadpisane, także te, które uczniowie zmienili.", yes: yes)
         }
         if let template {
-            let listed = Set(left.filter(\.isDesktop).map(\.machineID))
-            let waiting = memory.prepared.uncollected(on: hosts).filter { !listed.contains($0.id) }
+            let waiting = memory.prepared.uncollected(on: hosts, besides: left)
             if !waiting.isEmpty { Console.err("⚠ \(PreparedDesktop.uncollectedNote(waiting))") }
             CLI.confirm("Przygotować Biurka na: \(ModuleHosts.names(hosts))? Pojawi się na nich folder „\(template.folderOnDesktop)”, "
                         + "a wszystko inne trafi do „\(LessonTemplate.oldFolder)/\(plan.setAsideStamp)” (nic nie zostanie usunięte). "

@@ -667,8 +667,7 @@ final class ClassroomModel: ObservableObject {
             lines.append("Z tych Biurek nie zebrano jeszcze prac: \(OutstandingWork.list(left)). Zbierzesz je przyciskiem "
                          + "„Zbierz teraz” – także później, bo lista będzie wskazywać folder „\(LessonTemplate.oldFolder)”.")
         }
-        let listed = Set(left.map(\.machineID))
-        let waiting = PreparedDesktopStore.shared.uncollected(on: targets).filter { !listed.contains($0.id) }
+        let waiting = PreparedDesktopStore.shared.uncollected(on: targets, besides: left)
         if !waiting.isEmpty {
             lines.append(PreparedDesktop.uncollectedNote(waiting))
         }

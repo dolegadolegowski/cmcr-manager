@@ -286,7 +286,7 @@ public enum LessonRunner {
                 break
             }
         }
-        if plan.kind == .start, !unreachable { memory?.prepared.nextLesson(on: host.machine.id) }
+        if plan.kind == .start, !unreachable { memory?.prepared.lessonStarted(on: host.machine.id) }
         if holdsSlot { await limiter?.release() }
         if handle?.isCancelled == true { return CommandResult(exitCode: 130, cancelled: true) }
         if failures.isEmpty { return CommandResult(exitCode: 0, stdout: Data("Wszystkie kroki wykonane.\n".utf8)) }
@@ -369,6 +369,11 @@ public enum LessonRunner {
             if let folder = old?.folder,
                let problem = context.memory?.outstanding.movedAside(m.id, desktop: plan.desktop, to: plan.desktop + "/" + folder) {
                 onOutput?(.stderr, Data("⚠︎ \(problem)\n".utf8))
+            }
+            // Cut off while the script ran: nobody knows how much it moved, so work not collected may be in both places.
+            if old == nil, uploaded.isSet, r.exitCode != 2 {
+                context.memory?.outstanding.movedAside(
+                    m.id, desktop: plan.desktop, to: "\(plan.desktop)/\(LessonTemplate.oldFolder)/\(plan.setAsideStamp)", perhaps: true)
             }
             // Also when it failed after the upload: the connection may have dropped with the folder already in place, and
             // the students work on that Desktop. One noted needlessly is only collected too.

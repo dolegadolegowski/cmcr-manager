@@ -173,13 +173,18 @@ public extension SharedListStore where Element == OutstandingWork {
     }
 
     /// The preparation of Mac `id` moved the Desktop's items to `folder`: work not collected from it is there now.
+    /// `perhaps`: it may be there or still on the Desktop, so both are listed.
     @discardableResult
-    func movedAside(_ id: UUID, desktop: String, to folder: String) -> String? {
+    func movedAside(_ id: UUID, desktop: String, to folder: String, perhaps: Bool = false) -> String? {
         guard load().contains(where: { $0.machineID == id && $0.source == desktop }) else { return nil }
         return update { list in
             for i in list.indices where list[i].machineID == id && list[i].source == desktop {
-                list[i].source = folder
-                list[i].isDesktop = true
+                var e = list[i]
+                e.source = folder
+                e.isDesktop = true
+                if !perhaps { list[i] = e; continue }
+                e.id = UUID()
+                if !list.contains(where: { $0.machineID == id && $0.source == folder && $0.folder == e.folder }) { list.append(e) }
             }
         }
     }
