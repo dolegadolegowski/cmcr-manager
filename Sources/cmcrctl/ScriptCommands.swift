@@ -10,16 +10,18 @@ enum ScriptCommands {
                                                 zainstaluj programy (.pkg/.dmg/.zip/.app) jako root; bez
                                                 --allow-unsigned tylko z ważnym podpisem i notaryzacją Apple;
                                                 --no-progress: bez wiersza postępu wysyłania w terminalu
-      cmcrctl install-url https://… KOMP [--sha256 SUMA] [--allow-unsigned]
+      cmcrctl install-url https://… KOMP [--sha256 SUMA] [--allow-unsigned] [--once]
                                                 pobierz instalator na iMacu (tylko https) i zainstaluj;
                                                 działa dalej mimo zerwanego połączenia, naraz pobierają
-                                                najwyżej 3 komputery (-j N: inna liczba)
+                                                najwyżej 3 komputery (-j N: inna liczba);
+                                                --once: pobierz raz na ten Mac, pokaż sumę SHA-256
+                                                i roześlij (najwyżej na 3 komputery naraz)
     """
 
     /// `--root` is accepted for compatibility: installing always runs as root.
     nonisolated static let specs: [String: ModuleSpec] = [
         "install": ModuleSpec(flags: ["--root", "--allow-unsigned", "--no-progress"], parallel: true),
-        "install-url": ModuleSpec(flags: ["--root", "--allow-unsigned"], values: ["--sha256"], maxPositional: 2, parallel: true),
+        "install-url": ModuleSpec(flags: ["--root", "--allow-unsigned", "--once", "--no-progress"], values: ["--sha256"], maxPositional: 2, parallel: true),
         "unity": UnityCLI.spec,
         "lms": LMStudioCLI.spec,
         "cask-update": CaskUpdateCLI.spec,
@@ -93,7 +95,7 @@ enum ScriptCommands {
 
     static func installURL(_ a: ModuleArguments) async -> Int32 {
         guard let url = a[0], url.contains("://") else {
-            moduleUsageError(a.command, "Użycie: cmcrctl install-url https://… KOMP [--sha256 SUMA] [--allow-unsigned]")
+            moduleUsageError(a.command, "Użycie: cmcrctl install-url https://… KOMP [--sha256 SUMA] [--allow-unsigned] [--once]")
         }
         guard Scripts.isSecureDownloadURL(url) else {
             moduleUsageError(a.command, "Dozwolone są tylko adresy https:// (lub file://) – przez http:// ktoś w sieci "
@@ -106,11 +108,44 @@ enum ScriptCommands {
             return hex
         }
         let allowUnsigned = a.has("--allow-unsigned")
+        if a.has("--once") {
+            do { return await installOnce(a, try OnceInstaller(url, sha256: sha256), allowUnsigned: allowUnsigned) } catch {
+                moduleUsageError(a.command, "--once: \(error.localizedDescription)")
+            }
+        }
         let targets = ModuleHosts.changing(a[1], a.command)
         logAction(targets)
         let codes = await runInstalls(targets, jobs: a.jobs, prefix: a.prefix, settings: settings, ssh: sshSettings,
                                       .url(url, sha256: sha256, allowUnsigned: allowUnsigned))
         return codes.allSatisfy { $0 == ExitCode.success } ? ExitCode.success : ExitCode.failure
+    }
+
+    /// `install-url --once`: one download to this Mac, then sent to the iMacs and installed like a local file.
+    static func installOnce(_ a: ModuleArguments, _ installer: OnceInstaller, allowUnsigned: Bool) async -> Int32 {
+        let targets = ModuleHosts.changing(a[1], a.command)
+        let estimate = ShareEstimate(bytes: await installer.size(), computers: targets.count, speeds: measuredSpeeds(targets))
+        Console.out(estimate.internet(once: true))
+        Console.out(estimate.sending)
+        logAction(targets)
+        let share = OnceShare(installer)
+        let ssh = sshSettings
+        var b = a
+        b.jobs = min(a.jobs ?? SendSlots.limit, SendSlots.limit)
+        let code = await eachHost(targets, b) { io in
+            let r = await Interruption.shared.job(on: io.host) { handle in
+                await share.install(on: io.host, allowUnsigned: allowUnsigned, password: Keychain.password(for: io.host), settings: ssh,
+                                    handle: handle, onOutput: io.stream, onProgress: io.transfer)
+            }
+            return io.report(r)
+        }
+        await share.discardNow()
+        return code
+    }
+
+    /// The last measured speed of each Mac (the app's speed tests are kept with the Mac's last status).
+    static func measuredSpeeds(_ hosts: [Machine]) -> [Double?] {
+        let known = ClassroomStore.loadSnapshots()
+        return hosts.map { known[$0.id]?.speed?.upMbps }
     }
 
     /// `_builder` only: the remote exit code is kept, the e2e suites check the codes of the script builders.
@@ -227,6 +262,7 @@ enum ScriptCommands {
             }
             return await runInstalls(legacyCLI.targets(spec), jobs: 1, prefix: false, settings: settings, ssh: sshSettings,
                                      keepCode: true, limits: l, install).max() ?? 0
+        case "upload-space": script = Scripts.uploadSpace(bytes: Int64(arg(0)) ?? 0)
         case "cask-inventory": script = Scripts.caskInventory(updateSeconds: option("--update-timeout", 90))
         case "cask-upgrade":
             var l = CaskUpgradeLimits()

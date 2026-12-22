@@ -78,6 +78,7 @@ public enum ScriptCatalog {
             Sample(name: "pushFinalize(upload)", script: Scripts.pushFinalize(remoteTar: UploadTarget.make().tar,
                                                                               destination: "~/Public", owner: "", mode: "",
                                                                               asRoot: false)),
+            Sample(name: "uploadSpace", script: Scripts.uploadSpace(bytes: 1_200_000_000)),
             Sample(name: "receiveUpload", script: Scripts.receiveUpload(dir: UploadTarget.make().dir, expectedBytes: 123_456)),
             Sample(name: "pullArchive", script: Scripts.pullArchive(source: "/Users/{console}/\(a)", asRoot: false)),
             Sample(name: "pullArchive(unity,plain)", script: Scripts.pullArchive(

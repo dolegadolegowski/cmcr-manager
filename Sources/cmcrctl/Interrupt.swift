@@ -170,6 +170,7 @@ final class Interruption: @unchecked Sendable {
         // The second Ctrl-C, or nothing runs: ends at once, as before – without leaving the packed files behind.
         guard let jobs, !jobs.isEmpty else {
             packed.forEach { unlink($0.path) }
+            PrivateTemp.discardAll()
             exit(128 + sig)
         }
         let hosts = jobs.compactMap(\.host?.name)

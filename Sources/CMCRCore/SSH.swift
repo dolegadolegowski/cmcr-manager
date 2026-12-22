@@ -890,14 +890,14 @@ public enum Payload {
     /// `handle` stops the packing (a large folder can take minutes) when the job is interrupted. `onProgress` gets
     /// `.packing` with the archive's size so far, at once and then every half second while tar writes, `.stopped`
     /// when the packing failed or was interrupted, and nothing more once this returns (przegląd LAB-11, LAB-19).
-    public static func make(_ items: [URL], handle: ProcessHandle? = nil,
+    public static func make(_ items: [URL], in folder: URL? = nil, handle: ProcessHandle? = nil,
                             onProgress: TransferHandler? = nil) async -> Result<URL, Error> {
         struct PayloadError: LocalizedError {
             let message: String
             var errorDescription: String? { message }
         }
         guard !items.isEmpty else { return .failure(PayloadError(message: "Nie wybrano plików.")) }
-        let out = FileManager.default.temporaryDirectory
+        let out = (folder ?? FileManager.default.temporaryDirectory)
             .appendingPathComponent("cmcr-payload-\(UUID().uuidString).tar")
         var args = ["-cf", out.path]
         for item in items {

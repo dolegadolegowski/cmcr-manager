@@ -7,6 +7,9 @@ public struct TransferProgress: Sendable, Equatable {
     public enum Phase: Sendable, Equatable {
         /// The local archive is being written; `sent` is its size so far, `total` 0 (unknown).
         case packing
+        /// The file is being fetched to this Mac, once for every iMac (from the internet, or a model from one iMac);
+        /// `total` 0 when the size is not known.
+        case downloading
         /// Bytes are being written into the ssh session.
         case sending
         /// Every byte was handed to ssh; the Mac is still receiving the last ones and checking the size.
@@ -55,6 +58,10 @@ public struct TransferProgress: Sendable, Equatable {
     }
 
     public var isSending: Bool { phase == .sending }
+    /// Work on this Mac before anything goes to the iMac: packing, or fetching the file every iMac will get.
+    public var isPreparing: Bool { phase == .packing || phase == .downloading }
+    /// How much of a bar to fill; nil when there is nothing to measure (packing, an unknown size, finishing).
+    public var barFraction: Double? { (isSending || phase == .downloading) && total > 0 ? fraction : nil }
     public var isDone: Bool { if case .done = phase { return true }; return false }
     public var isStopped: Bool { phase == .stopped }
     /// Packing, sending or finishing: something is on its way to the Mac now.
@@ -66,6 +73,16 @@ public struct TransferProgress: Sendable, Equatable {
         switch phase {
         case .packing:
             return sent > 0 ? "Pakowanie… \(TransferText.bytes(sent))" : "Pakowanie…"
+        case .downloading:
+            guard sent > 0 else { return "Pobieranie na ten Mac…" }
+            var parts = ["Pobieranie na ten Mac: \(TransferText.bytes(sent))"]
+            if total > 0 {
+                parts[0] += " z \(TransferText.bytes(total))"
+                parts.append("\(percent)%")
+            }
+            if let bytesPerSecond { parts.append(TransferText.rate(bytesPerSecond)) }
+            if let eta { parts.append(TransferText.eta(eta)) }
+            return parts.joined(separator: " · ")
         case .finishing:
             return TransferText.finishing
         case .done:
@@ -158,6 +175,9 @@ public enum TransferText {
             } else {
                 text += p.shortText
             }
+        } else if active.allSatisfy({ $0.progress.phase == .downloading }) {
+            // One download serves them all.
+            text = "↓ " + first.progress.shortText
         } else {
             let hosts = max(hostCount, entries.count)
             let t = TransferTotals(entries.map(\.progress), hosts: hosts)
@@ -196,8 +216,8 @@ public struct TransferTotals: Sendable, Equatable {
     public init(_ entries: [TransferProgress?], hosts: Int) {
         let stopped = entries.filter { $0?.isStopped == true }.count
         let live = entries.compactMap { $0 }.filter { !$0.isStopped }
-        let known = live.filter { $0.total > 0 }
-        let packing = live.filter { $0.phase == .packing }
+        let known = live.filter { $0.total > 0 && !$0.isPreparing }
+        let packing = live.filter(\.isPreparing)
         sent = known.reduce(0) { $0 + ($1.isDone ? $1.total : min($1.sent, $1.total)) }
         let knownTotal = known.reduce(Int64(0)) { $0 + $1.total }
         let missing = max(0, hosts - stopped - known.count)

@@ -146,7 +146,7 @@ final class Job: ObservableObject, Identifiable, @unchecked Sendable {
     /// packing („Pakowanie… 120 MB”) is over, also a report still on its way to the main thread (przegląd LAB-19).
     func packingEnded() {
         transferInbox.dropPacking()
-        if transfer?.phase == .packing || transfer?.isStopped == true { setTransfer(nil) }
+        if transfer?.isPreparing == true || transfer?.isStopped == true { setTransfer(nil) }
     }
 
     /// What the Wynik column shows while the job runs: the upload (bar and „45,2 MB z 120 MB · 38% · 11,3 MB/s ·
@@ -154,7 +154,7 @@ final class Job: ObservableObject, Identifiable, @unchecked Sendable {
     /// output line („→ Rozpakowywanie na komputerze…”). An upload that failed or was interrupted shows the last line
     /// too, also while its partial archive is being removed (przegląd LAB-12).
     var runningDisplay: (text: String, fraction: Double?) {
-        if let t = transfer, t.isActive { return (t.shortText, t.isSending ? t.fraction : nil) }
+        if let t = transfer, t.isActive { return (t.shortText, t.barFraction) }
         return (lastLine, nil)
     }
 
@@ -305,8 +305,8 @@ final class TransferInbox: @unchecked Sendable {
 
     func put(_ p: TransferProgress) -> Bool {
         lock.withLock {
-            if p.phase == .packing && uploading { return false }
-            if p.phase != .packing { uploading = true }
+            if p.isPreparing && uploading { return false }
+            if !p.isPreparing { uploading = true }
             latest = p
             if hopScheduled { return false }
             hopScheduled = true
@@ -325,7 +325,7 @@ final class TransferInbox: @unchecked Sendable {
     /// Forgets a packing report not yet taken (`Job.packingEnded`); a hop already scheduled then hands over nothing.
     func dropPacking() {
         lock.withLock {
-            if let p = latest, p.phase == .packing || p.isStopped { latest = nil }
+            if let p = latest, p.isPreparing || p.isStopped { latest = nil }
         }
     }
 }
