@@ -63,4 +63,24 @@ out="$(sz lesson end 1 --to "$SZO" --all-files --yes --no-wait)"
 [ -f "$(echo "$SZO"/*/*" – Biurko/Jan K/Gra/Library/cache")" ] && pass "lesson end --all-files: z Library" || fail "lesson end --all-files" "$out"
 out="$(sz lesson end 1 --all-files --project-files --yes --no-wait)"; code=$?
 expect_code "--all-files z --project-files odrzucone" "$code" 2 "$out"
+
+# Class A's Desktop could not be collected (its lesson folder cannot be written), the Mac is prepared for class B: the
+# entry follows the work into „old”, B's end leaves it on the list, and „outstanding collect” brings A's work.
+rm -rf "$SZO"; mkdir -p "$SZO"; chmod 555 "$SZO"
+echo "praca A" > "$SZD/klasa A.txt"
+out="$(sz lesson end 1 --to "$SZO" --yes --no-wait --ignore-space)"; code=$?
+chmod 755 "$SZO"
+expect_code "lesson end: brak zapisu na tym Macu to błąd" "$code" 1 "$out"
+expect "outstanding: folder cmcr i Biurko osobno" "$(sz outstanding show)" "$SZD" "$SZS"
+out="$(sz lesson prepare 1 --template "3A – gra" --yes)"; code=$?
+expect_code "lesson prepare dla klasy B: kod 0" "$code" 0 "$out"
+expect "lesson prepare: ostrzeżenie o niezebranych pracach" "$out" "niezebrane prace" "imac01 – Biurko"
+expect "outstanding: wpis wskazuje old" "$(sz outstanding show)" "$SZD/old/"
+out="$(sz lesson end 1 --to "$SZO/B" --yes --no-wait)"; code=$?
+expect_code "lesson end klasy B: kod 0" "$code" 0 "$out"
+expect "outstanding: praca klasy A nadal na liście" "$(sz outstanding show)" "$SZD/old/"
+out="$(sz outstanding collect --yes)"; code=$?
+expect_code "outstanding collect: kod 0" "$code" 0 "$out"
+[ -n "$(find "$SZO" -path "$SZO/B" -prune -o -name 'klasa A.txt' -print)" ] \
+  && pass "outstanding collect: praca klasy A z old zebrana" || fail "outstanding collect: praca klasy A" "$(find "$SZO")"
 rm -rf "$SZ" "$SZF" "$SZD" "$SZO" "$SZS"
