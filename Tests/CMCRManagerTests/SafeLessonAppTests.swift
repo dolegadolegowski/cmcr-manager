@@ -256,13 +256,13 @@ extension AppLogicTests {
         model.folderSizes = { _, _, _, skip, _ in [a.id: skip ? 1_000_000_000 : 40_000_000_000] }
         let preflight = CollectPreflight()
         var skip = false, started = 0
-        let request = CollectPreflight.Request(targets: [a, b], source: "/Users/student/Public/cmcr",
-                                               skipsUnityCaches: { skip }, skipUnityCaches: { skip = true },
+        let request = CollectPreflight.Request(targets: [a, b], sources: { _ in [LessonSource(path: "/Users/student/Public/cmcr")] },
+                                               projectFilesOnly: { skip }, useProjectFilesOnly: { skip = true },
                                                chooseFolder: {}) { _ in started += 1 }
         preflight.start(model, request)
         #expect(await AppTestEnvironment.wait { preflight.question != nil })
         let q = try #require(preflight.question)
-        #expect(q.shortage.unknown == ["imac02"] && q.canSkipUnityCaches && q.canChooseFolder)
+        #expect(q.shortage.unknown == ["imac02"] && q.canCollectProjectFilesOnly && q.canChooseFolder)
         #expect(started == 0 && model.batches.isEmpty)
         preflight.cancel()
         #expect(!preflight.isBusy && started == 0)
@@ -274,7 +274,7 @@ extension AppLogicTests {
 
         preflight.start(model, request)
         #expect(await AppTestEnvironment.wait { preflight.question != nil })
-        preflight.skipUnityCaches()
+        preflight.useProjectFilesOnly()
         #expect(await AppTestEnvironment.wait { started == 2 })
         #expect(skip && preflight.question == nil)
 

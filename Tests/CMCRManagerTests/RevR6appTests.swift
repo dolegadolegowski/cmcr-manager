@@ -41,6 +41,7 @@ extension RevR6appTests {
     static let sameActionAs: [LessonStepKind: (title: String, file: String)] = [
         .wake: ("Obudź", "PowerView.swift"),
         .materials: ("Wyślij pliki", "FilesView.swift"),
+        .prepareDesktop: ("Przygotuj komputery do zajęć", "LessonTemplatesSection.swift"),
         .openApps: ("Uruchom", "AppsView.swift"),                 // Scripts.launchApp
         .greet: ("Wyślij wiadomość", "PowerView.swift"),          // Scripts.message
         .warn: ("Uprzedź zalogowanych uczniów", "PowerView.swift"),

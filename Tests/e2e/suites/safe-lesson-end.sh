@@ -10,7 +10,7 @@ sl_config() { # sl_config KEY=JSON… – the end-of-lesson scenario: collecting
   python3 - "$SL/classroom.json" "$@" <<'PY'
 import json, sys
 end = {"warn": False, "collect": True, "collectLabel": "3A", "quitApps": False, "cleanShared": False,
-       "cleanDownloads": False, "logout": False, "power": "none", "collectSkipUnityCaches": False}
+       "cleanDownloads": False, "logout": False, "power": "none", "collectProjectFilesOnly": False}
 for pair in sys.argv[2:]:
     k, v = pair.split("=", 1); end[k] = json.loads(v)
 json.dump({"end": end}, open(sys.argv[1], "w"), ensure_ascii=False)
@@ -147,10 +147,10 @@ sl_config 'warn=true' 'logout=true' 'collectLabel="dysk"'
 rm -rf "$SLOUT"; clear_fakelog
 out="$(CMCR_TEST_FREE_BYTES="$WORK=1000000000" sl lesson end 1 --yes)"; code=$?
 expect_code "za mało miejsca: kod 1" "$code" 1 "$out"
-expect "za mało miejsca: liczby i wyjścia" "$out" "Za mało miejsca na zebrane prace" "zajmują około 3," "wolne tylko 1,0 GB" "--skip-unity-cache" "--ignore-space"
+expect "za mało miejsca: liczby i wyjścia" "$out" "Za mało miejsca na zebrane prace" "zajmują około 3," "wolne tylko 1,0 GB" "--project-files" "--ignore-space"
 [ -z "$(fakelog | grep -E 'bootout gui|osascript')" ] && [ -z "$(find "$SLOUT" -type f 2>/dev/null)" ] \
   && pass "za mało miejsca: bez ostrzeżenia uczniów i bez zbierania" || fail "za mało miejsca: coś wykonano" "$(fakelog)"
-out="$(CMCR_TEST_FREE_BYTES="$WORK=2001000000" sl lesson end 1 --yes --no-wait --skip-unity-cache)"; code=$?
+out="$(CMCR_TEST_FREE_BYTES="$WORK=2001000000" sl lesson end 1 --yes --no-wait --project-files)"; code=$?
 expect_code "bez folderów Unity miejsca wystarcza: kod 0" "$code" 0 "$out"
 out="$(CMCR_TEST_FREE_BYTES="$WORK=1000000000" sl lesson end 1 --yes --no-wait --ignore-space --to "$WORK/safe-inny")"; code=$?
 expect_code "--ignore-space: kod 0" "$code" 0 "$out"
