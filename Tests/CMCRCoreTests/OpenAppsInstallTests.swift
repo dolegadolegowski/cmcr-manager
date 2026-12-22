@@ -128,6 +128,30 @@ import Testing
         #expect(other.code == 0 && other.out.contains("INSTALLER -pkg \(pkg) -target /"), "\(other.out)")
     }
 
+    /// The package's payload is the inside of the application (`--install-location …/X.app`): no path names it. The same
+    /// component inside a distribution package.
+    @Test func aPackageInstalledAsTheApplicationIsSkipped() async throws {
+        let dir = try Self.scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let apps = dir.path + "/Applications"
+        try Self.app("Gra & Co.app", in: dir.appendingPathComponent("root"), version: "2")
+        let pkg = dir.path + "/Gra.pkg", dist = dir.path + "/Zestaw.pkg"
+        let built = await ProcessRunner.run("/usr/bin/pkgbuild", ["--quiet", "--root", dir.path + "/root/Gra & Co.app", "--identifier",
+                                                                  "pl.cmcr.unit.gra", "--version", "2", "--install-location",
+                                                                  apps + "/Gra & Co.app", pkg])
+        try #require(built.succeeded, "pkgbuild niedostępny")
+        let product = await ProcessRunner.run("/usr/bin/productbuild", ["--quiet", "--package", pkg, dist])
+        try #require(product.succeeded, "productbuild niedostępny")
+        for item in [pkg, dist] {
+            let call = "cmcr_install_item \(shQuote(item)); rc=$?; ls -d \"$CMCR_TMP\"/pkg-info.* 2>/dev/null; exit $rc"
+            let open = try await Self.bash(call, processes: "101 501 jan \(apps)/Gra & Co.app/Contents/MacOS/Gra\n", dir: dir)
+            #expect(open.code == ScriptCode.caskAppRunning && open.out.contains("Program Gra & Co jest otwarty u: jan"), "\(open.out)")
+            #expect(!open.out.contains("INSTALLER") && !open.out.contains("pkg-info."), "\(open.out)")
+            let other = try await Self.bash(call, processes: "101 501 jan \(apps)/Co.app/Contents/MacOS/Gra\n", dir: dir)
+            #expect(other.code == 0 && other.out.contains("INSTALLER -pkg \(item) -target /"), "\(other.out)")
+        }
+    }
+
     /// Several items: the rest is installed; a real failure is reported as 1, not as „open”.
     @Test func codesOfSeveralItems() async throws {
         let dir = try Self.scratch()

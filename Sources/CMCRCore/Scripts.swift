@@ -314,7 +314,8 @@ public enum Scripts {
     ///
     /// An application somebody has open is never replaced and never closed: the item is skipped with the account named
     /// and the script ends with `ScriptCode.caskAppRunning` (unless something else failed: 1). For a package the
-    /// applications in its payload are checked (`pkgutil --payload-files`); what its own scripts do is not known.
+    /// applications in its payload are checked (`pkgutil --payload-files`), and those its components are installed as
+    /// (`install-location="/Applications/X.app"`); what its own scripts do is not known.
     static let installLibrary = openAppsLibrary + "\n" + #"""
     CMCR_APPS="${CMCR_APPS_DIR:-/Applications}"
     # cmcr_worse CODE – the code of a failed item into the caller's `rc`: 10 (skipped, open at a student's) only while
@@ -326,12 +327,26 @@ public enum Scripts {
       [ -n "$users" ] || return 1
       echo "↷ Program ${1%.app} jest otwarty u: $users – pominięto, nic nie zmieniono (uczeń mógłby stracić niezapisaną pracę). Zainstaluj ponownie, gdy program będzie zamknięty."
     }
+    # cmcr_pkg_locations PKG – where each component of the package is installed. Only the PackageInfo files are unpacked,
+    # into a private folder.
+    cmcr_pkg_locations() {
+      local d info
+      d="$(mktemp -d "$CMCR_TMP/pkg-info.XXXXXX")" || return
+      xar -tf "$1" 2>/dev/null | grep -E '(^|/)PackageInfo$' | while IFS= read -r info; do
+        case "/$info/" in //*|*/../*) continue ;; esac
+        ( cd "$d" && xar -xf "$1" "$info" ) </dev/null >/dev/null 2>&1
+        [ -f "$d/$info" ] && [ ! -L "$d/$info" ] || continue
+        sed -n 's/.*install-location="\([^"]*\)".*/\1/p' "$d/$info" \
+          | sed -e "s/&apos;/'/g" -e 's/&quot;/"/g' -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&amp;/\&/g'
+      done
+      rm -rf "$d"
+    }
     # cmcr_pkg_skip_open PKG – the package would replace an application somebody has open: says which and who.
     cmcr_pkg_skip_open() {
       local open name rc=1
       open="$(cmcr_open_bundles "$CMCR_APPS" | cut -f 2 | sort -u)"
       [ -n "$open" ] || return 1
-      pkgutil --payload-files "$1" 2>/dev/null | iconv -c -f UTF-8-MAC -t UTF-8 | O="$open" awk '
+      { pkgutil --payload-files "$1" 2>/dev/null; cmcr_pkg_locations "$1"; } | iconv -c -f UTF-8-MAC -t UTF-8 | O="$open" awk '
         BEGIN { n = split(ENVIRON["O"], o, "\n") }
         {
           p = tolower($0) "/"; sub(/^\.\//, "", p)
